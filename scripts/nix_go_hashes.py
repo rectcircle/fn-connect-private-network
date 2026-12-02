@@ -17,7 +17,7 @@ FAKE_HASH = 'sha256-' + 'A' * 43 + '='
 
 
 def check(root, system, run=subprocess.run):
-    command = ['nix', '--extra-experimental-features', 'nix-command flakes', 'build', '--no-link', '--no-update-lock-file']
+    command = ['nix', '--extra-experimental-features', 'nix-command flakes', 'build', '--no-link', '--no-update-lock-file', '--keep-going']
     command += [f'.#packages.{system}.{part}.goModules' for part in ('core', 'ui')]
     result = run(command, cwd=root)
     if result.returncode == 0:

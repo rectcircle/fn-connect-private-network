@@ -13,6 +13,14 @@ import (
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
 )
 
+type staticNetworkStatus struct {
+	status model.ServerPrivilegedStatus
+}
+
+func (s staticNetworkStatus) NetworkSnapshot() model.ServerNetworkSnapshot {
+	return model.ServerNetworkSnapshot{Network: s.status, Fresh: true}
+}
+
 func TestSharedRelayHandoverKeepsUDPAndIsolatesClients(t *testing.T) {
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

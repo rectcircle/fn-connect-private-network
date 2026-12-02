@@ -45,7 +45,26 @@ curl --fail --silent --show-error --unix-socket "$TRIM_APPDEST/run/app.sock" \
     -d '{"name":"retained-ci-device","publicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}' \
     http://localhost/api/v1/devices > "$fixture/device.json"
 # Record actual old installation identity/configuration bytes before replacing it.
-(cd "$TRIM_PKGETC" && sha256sum control/state.json control/probe.key privileged/server.key) > "$fixture/before.sha256"
+cp "$TRIM_PKGETC/control/state.json" "$fixture/legacy-state.json"
+(cd "$TRIM_PKGETC" && sha256sum control/probe.key privileged/server.key) > "$fixture/before.sha256"
+verify_upgrade_state() {
+    (cd "$TRIM_PKGETC" && sha256sum -c "$fixture/before.sha256")
+    python3 - "$fixture/legacy-state.json" "$TRIM_PKGETC/control" <<'PY_STATE'
+import json
+from pathlib import Path
+import sys
+
+original = Path(sys.argv[1]).read_bytes()
+control = Path(sys.argv[2])
+old = json.loads(original)
+new = json.loads((control / "state.json").read_bytes())
+assert new["version"] > old["version"]
+assert (control / f'state.schema-{old["version"]}.backup.json').read_bytes() == original
+assert new["state"]["settings"]["cloudflare"]["enabled"] is True
+del new["state"]["settings"]["cloudflare"]
+assert new["state"] == old["state"], "migration changed historical configuration or devices"
+PY_STATE
+}
 # Atomic replacement also tests detection of the old executable's deleted inode.
 cp "$fixture/new-fncpn" "$TRIM_APPDEST/server/fncpn.new"
 mv "$TRIM_APPDEST/server/fncpn.new" "$TRIM_APPDEST/server/fncpn"
@@ -65,7 +84,7 @@ PY
 export fixture
 run_fixture() { ip netns exec "$namespace" bash -ec 'source "$fixture/functions.sh"; '"$1"; }
 run_fixture start_app
-(cd "$TRIM_PKGETC" && sha256sum -c "$fixture/before.sha256")
+verify_upgrade_state
 privileged_pid="$(systemctl show fncpn-server-privileged.service -p MainPID --value)"
 server_pid="$(systemctl show fncpn-server.service -p MainPID --value)"
 [[ "$(awk '/^Uid:/{print $3}' "/proc/$privileged_pid/status")" = 0 ]]
@@ -91,7 +110,7 @@ done
 [[ "$new_pid" != 0 && "$new_pid" != "$privileged_pid" ]]
 run_fixture units_healthy
 ip -n "$namespace" link show fncpn0
-(cd "$TRIM_PKGETC" && sha256sum -c "$fixture/before.sha256")
+verify_upgrade_state
 run_fixture stop_app
 ! systemctl is-active --quiet fncpn-server.service
 ! systemctl is-active --quiet fncpn-server-privileged.service

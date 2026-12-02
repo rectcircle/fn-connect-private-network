@@ -27,11 +27,22 @@ func reply(value, result any) error {
 }
 
 func TestVirtualDNSUDPAndTCPAndSuffixIsolation(t *testing.T) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var listener net.Listener
+	var packet net.PacketConn
+	var err error
+	// Windows allocates TCP and UDP ports independently. A port assigned
+	// by TCP may be reserved for UDP, so retry with another ephemeral port.
+	for range 16 {
+		listener, err = net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		packet, err = net.ListenPacket("udp4", listener.Addr().String())
+		if err == nil {
+			break
+		}
+		listener.Close()
 	}
-	packet, err := net.ListenPacket("udp4", listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}

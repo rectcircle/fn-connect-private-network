@@ -14,7 +14,7 @@ let
     inherit version;
     src = source + "/apps/shared/wails/frontend";
     nodejs = pkgs.nodejs_22;
-    npmDeps = pkgs.importNpmLock { npmRoot = source + "/apps/shared/wails/frontend"; };
+    npmDeps = pkgs.importNpmLock { npmRoot = ../apps/shared/wails/frontend; };
     npmConfigHook = pkgs.importNpmLock.npmConfigHook;
     installPhase = ''
       runHook preInstall
