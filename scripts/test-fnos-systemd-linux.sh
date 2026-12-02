@@ -88,7 +88,12 @@ verify_upgrade_state
 privileged_pid="$(systemctl show fncpn-server-privileged.service -p MainPID --value)"
 server_pid="$(systemctl show fncpn-server.service -p MainPID --value)"
 [[ "$(awk '/^Uid:/{print $3}' "/proc/$privileged_pid/status")" = 0 ]]
-[[ "$(awk '/^CapEff:/{print $2}' "/proc/$privileged_pid/status")" = 0000000000001000 ]]
+# NET_ADMIN applies WireGuard and handle policy; BPF and PERFMON load pacing.
+privileged_caps="$(awk '/^CapEff:/{print $2}' "/proc/$privileged_pid/status")"
+if [[ "$privileged_caps" != 000000c000001000 ]]; then
+    echo "Unexpected privileged daemon capability mask: $privileged_caps" >&2
+    exit 1
+fi
 [[ "$(awk '/^Uid:/{print $3}' "/proc/$server_pid/status")" = "$(id -u "$app_user")" ]]
 [[ "$(awk '/^CapEff:/{print $2}' "/proc/$server_pid/status")" = 0000000000000000 ]]
 [[ "$(stat -c %a "$TRIM_PKGVAR/run/server-privileged.sock")" = 660 ]]
