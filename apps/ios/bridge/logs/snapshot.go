@@ -15,7 +15,7 @@ import (
 const MaxFileSize = 2 << 20
 const ChunkSize = 64 << 10
 
-var Names = []string{"client.log", "client.log.1", "client.log.2", "privileged.log", "privileged.log.1", "privileged.log.2"}
+var Names = []string{"client.log", "client.log.1", "client.log.2", "client.log.entry", "privileged.log", "privileged.log.1", "privileged.log.2"}
 
 func Allowed(name string) bool {
 	for _, n := range Names {

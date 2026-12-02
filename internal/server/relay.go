@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
+	"github.com/rectcircle/fn-connect-private-network/internal/relaytransport"
+	"github.com/rectcircle/fn-connect-private-network/internal/version"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -20,11 +24,13 @@ const (
 )
 
 type relayHandler struct {
+	shared  sharedRelayRegistry
 	network interface {
 		NetworkSnapshot() model.ServerNetworkSnapshot
 	}
-	logger *slog.Logger
-	slots  chan struct{}
+	logger    *slog.Logger
+	slots     chan struct{}
+	anonymous bool
 }
 
 func newRelayHandler(
@@ -44,8 +50,15 @@ func newRelayHandler(
 }
 
 func (h *relayHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	writer.Header().Set("X-FnCPN-Version", version.Current)
+	if h.anonymous {
+		if err := version.Check(request.Header.Get("X-FnCPN-Client-Version"), version.Current); err != nil {
+			writeHTTPError(h.logger, writer, request, err)
+			return
+		}
+	}
 	userID := request.Header.Get("X-Trim-Userid")
-	if userID == "" {
+	if userID == "" && !h.anonymous {
 		writeHTTPError(h.logger, writer, request, model.NewError(model.ErrorAuthRequired, "authenticated user is required", false))
 		return
 	}
@@ -71,6 +84,11 @@ func (h *relayHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 
+	if request.Header.Get("X-FnCPN-Relay-Mode") == "shared" {
+		h.serveShared(writer, request, status.ListenPort)
+		return
+	}
+
 	udp, err := net.DialUDP("udp", nil, &net.UDPAddr{
 		IP:   net.IPv4(127, 0, 0, 1),
 		Port: int(status.ListenPort),
@@ -81,6 +99,7 @@ func (h *relayHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	defer udp.Close()
+	relaytransport.ConfigureReceiveBuffer(udp, h.logger)
 	logger := logging.FromContext(request.Context(), h.logger)
 	logger.Info("relay WebSocket upgrade requested", "wireguard_port", status.ListenPort)
 
@@ -111,16 +130,48 @@ func (h *relayHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
+	if h.anonymous {
+		service, ok := h.network.(*Service)
+		if !ok {
+			return
+		}
+		policyCtx, cleanup, err := service.registerCloudflareRelay(ctx, uint16(udp.LocalAddr().(*net.UDPAddr).Port))
+		if err != nil {
+			_ = connection.Close(websocket.StatusInternalError, "Cloudflare TCP policy unavailable")
+			return
+		}
+		defer cleanup()
+		ctx = policyCtx
+	}
 	errorsChannel := make(chan error, 2)
 	go func() {
 		errorsChannel <- relayWebSocketToUDP(
 			ctx,
 			connection,
 			udp,
+			func() time.Duration {
+				if h.anonymous {
+					return 90 * time.Second
+				}
+				return 0
+			}(),
 		)
 	}()
 	go func() {
-		errorsChannel <- relayUDPToWebSocket(ctx, connection, udp)
+		hooks := relayQueueHooks{}
+		if h.anonymous {
+			hooks.pressure = func(check func() bool) {
+				h.network.(*Service).setCloudflareQueuePressure(uint16(udp.LocalAddr().(*net.UDPAddr).Port), check)
+			}
+			hooks.beforeSend = func(packet []byte) error {
+				if len(packet) >= 4 && binary.LittleEndian.Uint32(packet[:4]) == 2 {
+					_, err := h.network.(*Service).applyCloudflarePolicy(context.WithValue(ctx, policyForceKey{}, true), h.network.(*Service).cfRuntimeSettings(), false)
+					return err
+				}
+				return nil
+			}
+		}
+		errorsChannel <- relayUDPToWebSocket(ctx, connection, udp, hooks)
 	}()
 	bridgeError := <-errorsChannel
 	cancel()
@@ -141,9 +192,16 @@ func relayWebSocketToUDP(
 	ctx context.Context,
 	connection *websocket.Conn,
 	udp *net.UDPConn,
+	idleTimeout ...time.Duration,
 ) error {
 	for {
-		messageType, payload, err := connection.Read(ctx)
+		readCtx := ctx
+		cancel := func() {}
+		if len(idleTimeout) > 0 && idleTimeout[0] > 0 {
+			readCtx, cancel = context.WithTimeout(ctx, idleTimeout[0])
+		}
+		messageType, payload, err := connection.Read(readCtx)
+		cancel()
 		if err != nil {
 			return fmt.Errorf("read relay websocket: %w", err)
 		}
@@ -163,33 +221,86 @@ func relayUDPToWebSocket(
 	ctx context.Context,
 	connection *websocket.Conn,
 	udp *net.UDPConn,
+	hooks ...relayQueueHooks,
 ) error {
-	buffer := make([]byte, maxRelayDatagramSize)
-	for {
-		if err := udp.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-			return err
-		}
-		size, err := udp.Read(buffer)
-		if err != nil {
-			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
-				if ctx.Err() != nil {
-					return ctx.Err()
+	ctx, cancel := context.WithCancel(ctx)
+	packets := make(chan relayQueuedPacket, 256)
+	if len(hooks) > 0 && hooks[0].pressure != nil {
+		hooks[0].pressure(func() bool { return len(packets)*100 >= cap(packets)*80 })
+	}
+	budget := semaphore.NewWeighted(relayQueueByteLimit)
+	readDone := make(chan struct{})
+	readError := make(chan error, 1)
+	wake := context.AfterFunc(ctx, func() { _ = udp.SetReadDeadline(time.Now()) })
+	go func() {
+		defer close(readDone)
+		defer close(packets)
+		buffer := make([]byte, maxRelayDatagramSize)
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := udp.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				readError <- err
+				return
+			}
+			size, err := udp.Read(buffer)
+			if err != nil {
+				if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+					continue
 				}
+				readError <- fmt.Errorf("read relay UDP datagram: %w", err)
+				return
+			}
+			if size == 0 {
 				continue
 			}
-			return fmt.Errorf("read relay UDP datagram: %w", err)
+			if err := budget.Acquire(ctx, int64(size)); err != nil {
+				return
+			}
+			packet := relayQueuedPacket{data: append([]byte(nil), buffer[:size]...)}
+			select {
+			case packets <- packet:
+			case <-ctx.Done():
+				budget.Release(int64(size))
+				return
+			}
 		}
-		writeContext, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err = connection.Write(
-			writeContext,
-			websocket.MessageBinary,
-			buffer[:size],
-		)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("write relay websocket: %w", err)
+	}()
+	defer func() { cancel(); _ = udp.SetReadDeadline(time.Now()); <-readDone; wake() }()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case packet, ok := <-packets:
+			if !ok {
+				select {
+				case err := <-readError:
+					return err
+				default:
+					return ctx.Err()
+				}
+			}
+			if len(hooks) > 0 && hooks[0].beforeSend != nil {
+				if err := hooks[0].beforeSend(packet.data); err != nil {
+					return err
+				}
+			}
+			writeContext, stop := context.WithTimeout(ctx, 10*time.Second)
+			err := connection.Write(writeContext, websocket.MessageBinary, packet.data)
+			stop()
+			budget.Release(int64(len(packet.data)))
+			if err != nil {
+				return fmt.Errorf("write relay websocket: %w", err)
+			}
 		}
 	}
+}
+
+const relayQueueByteLimit = 1 << 20
+
+type relayQueuedPacket struct {
+	data []byte
 }
 
 func expectedRelayClose(err error) bool {
@@ -199,4 +310,9 @@ func expectedRelayClose(err error) bool {
 	status := websocket.CloseStatus(err)
 	return status == websocket.StatusNormalClosure ||
 		status == websocket.StatusGoingAway
+}
+
+type relayQueueHooks struct {
+	beforeSend func([]byte) error
+	pressure   func(func() bool)
 }

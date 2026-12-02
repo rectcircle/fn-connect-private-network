@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def main():
-    env = dict(os.environ, GOOS="android", GOARCH="arm64", CGO_ENABLED="1", GOTOOLCHAIN="local")
+    env = dict(os.environ, GOOS="android", GOARCH="arm64", CGO_ENABLED="1")
     raw = subprocess.check_output(["go", "list", "-deps", "-e", "-json", "."],
                                   cwd=ROOT / "apps/shared/fyne", env=env, text=True)
     decoder = json.JSONDecoder()

@@ -1,0 +1,10 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const root=path.resolve(__dirname,'../../..'),pin=JSON.parse(fs.readFileSync(path.join(root,'apps/harmonyos/toolchains.json')));
+const cli=path.join(process.env.HOME,'.local/opt/harmonyos/command-line-tools',pin[process.platform==='linux'?'linuxCli':'cli'].version);
+const ts=require(path.join(cli,'hvigor/hvigor/node_modules/typescript'));
+const source=fs.readFileSync(path.join(root,'apps/harmonyos/entry/src/main/ets/platform/EntryCore.ets'),'utf8');
+const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
+let events=[];const bridge={async invoke(op){events.push(op);return JSON.stringify({version:1,ok:true});},clearSystem(){events.push('release-context');}};
+const sandbox={exports:{},require(name){if(name==='libfncpnbridge.so')return {default:bridge};if(name==='./SystemAdapter')return {SystemAdapter:class{register(){events.push('register');}async close(){events.push('close');}}};throw Error(name);}};
+vm.runInNewContext(code,sandbox);
+(async()=>{const core=sandbox.exports;core.configureEntryCore({});await Promise.all([core.startEntryCore('/app'),core.startEntryCore('/app')]);assert.deepEqual(events,['register',6]);await core.stopEntryCore();assert.deepEqual(events,['register',6,7,'close','release-context']);await core.stopEntryCore();assert.equal(events.length,5);console.log('Entry core starts without VPN and releases its own context before handoff.');})().catch(e=>{console.error(e);process.exitCode=1;});

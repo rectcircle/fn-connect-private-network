@@ -1,3 +1,4 @@
+import { NativeSettings } from '../components/NativeSettings';
 import { failureMessage, dnsStateName } from '../platform/FailureMessages';
 import { StatusRow } from '../components/StatusRow';
 import { initialLoginPage } from '../controller/LoginPolicy';
@@ -48,6 +49,7 @@ struct Index {
   private gestureProgress: number = 0;
   private drawerDragging: boolean = false;
   @State busy: boolean = false;
+  @State retrying: boolean = false;
   @State challenge: boolean = false;
   @State fnId: string = '';
   @State username: string = '';
@@ -57,6 +59,9 @@ struct Index {
   @State trust: boolean = false;
   @State privacyAccepted: boolean = false;
   @State adminURL: string = '';
+  @State settingsPage: string = '';
+  @State settingsForward: boolean = true;
+  @State webPageVisible: boolean = false;
   @State privacyURL: string = '';
   private privacyController: webview.WebviewController = new webview.WebviewController();
   @State viewportWidth: number = 360;
@@ -97,7 +102,9 @@ struct Index {
     this.uiDebug = AppStorage.get<boolean>('uiDebug') === true;
     this.client = new Client(AppStorage.get<string>('filesDir') ?? '', this.uiDebug);
     this.client.resume().then(() => this.refresh(true)).catch((error: Error) => { this.message = error.message || String(error); }).then(() => { hilog.info(0, 'FnCPNUI', 'UI ready; native transport call completed'); });
-    this.timer = setInterval(() => { if (!this.busy) { this.refresh(false); } }, 2000);
+    this.timer = setInterval(() => {
+      if (!this.busy || this.retrying) { this.refresh(false, this.retrying); }
+    }, 2000);
   }
   private resumeConnection(): void {
     if (!this.client.directory || this.busy) { return; }
@@ -106,12 +113,13 @@ struct Index {
   aboutToDisappear(): void { if (this.timer >= 0) { clearInterval(this.timer); this.timer = -1; } }
   onBackPress(): boolean {
     if (this.adminLoading) { this.cancelAdmin(); return true; }
-    if (this.busy) { return true; }
     if (this.networkDebug) { this.networkDebug = false; return true; }
     if (this.privacyURL) { this.closePrivacy(); return true; }
+    if (this.settingsPage) { this.settingsBack(); return true; }
     if (this.adminURL) { this.closeAdmin(); return true; }
     if (this.logsOpen) { this.logsOpen = false; return true; }
     if (this.menu) { this.closeMenu(); return true; }
+    if (this.busy) { return true; }
     if (this.loginPage && this.loginFromMenu) {
       this.cancelLogin(); return true;
     }
@@ -164,6 +172,7 @@ struct Index {
   }
   private navigate(): void {
     if (this.privacyURL) { this.closePrivacy(); }
+    else if (this.settingsPage) { this.settingsBack(); }
     else if (this.adminURL) { this.closeAdmin(); }
     else if (this.logsOpen) { this.logsOpen = false; }
     else if (this.loginPage && this.loginFromMenu) { this.cancelLogin(); }
@@ -174,7 +183,7 @@ struct Index {
   }
   private healthy(): boolean { return ['LOCAL','DIRECT','RELAY'].includes(this.state); }
   private directReason(value: string): string {
-    const labels: Record<string, string> = { "no_local_ipv6": '当前网络无可用 IPv6 路由', "no_server_ipv6": 'NAS 无公网 IPv6', "server_disabled": 'NAS 关闭 IPv6 直连', "handshake_failed": '直连握手失败，使用中继', "cooldown": '稍后自动重试直连', "connected": 'IPv6 直连已建立', "local_network": '局域网直达', "probing": '正在检测 IPv6', "discovery_failed": '地址发现失败' };
+    const labels: Record<string, string> = { "disabled": '已禁用 IPv6 直连', "no_local_ipv6": '当前网络无可用 IPv6 路由', "no_server_ipv6": 'NAS 无公网 IPv6', "server_disabled": 'NAS 关闭 IPv6 直连', "handshake_failed": '直连握手失败，使用中继', "cooldown": '稍后自动重试直连', "connected": 'IPv6 直连已建立', "local_network": '局域网直达', "probing": '正在检测 IPv6', "discovery_failed": '地址发现失败' };
     return tr(labels[value] ?? value) || '—';
   }
   private failureText(error: Failure): string {
@@ -195,26 +204,44 @@ struct Index {
       case 'UNCONFIGURED': return tr('尚未设置'); case 'AUTH_REQUIRED': return tr('需要登录');
       case 'AUTHORIZING': return tr('正在授权'); case 'PROBING': return tr('正在检测');
       case 'PAUSED': return tr('已断开连接'); case 'LOCAL': return tr('已连接 · 局域网');
-      case 'DIRECT': return tr('已连接 · IPv6 直连'); case 'RELAY': return tr('已连接 · FN Connect 中继');
+      case 'DIRECT': return tr('已连接 · IPv6 直连');
+      case 'RELAY': return this.path === 'cloudflare' ? tr('Cloudflare 隧道') : tr('已连接 · FN Connect 中继');
       case 'RECONNECTING': return tr('正在恢复连接'); case 'SERVER_UNAVAILABLE': return tr('服务端不可用');
       default: return tr('连接异常');
     }
   }
+  private pathName(): string {
+    switch (this.path) {
+      case 'local': return tr('局域网直达');
+      case 'ipv6': return tr('IPv6 直连');
+      case 'fn-connect': return tr('FN Connect 中继');
+      case 'cloudflare': return tr('Cloudflare 隧道');
+      default: return this.path || '—';
+    }
+  }
   private connected(): boolean { return ['LOCAL','DIRECT','RELAY','RECONNECTING','PROBING'].includes(this.state); }
-  private async refresh(showError: boolean): Promise<void> {
+  private applyConnectionStatus(status: Status): void {
+    this.state = status.state;
+    this.localWaiting = status.localNetworkWaiting ?? false;
+    this.path = status.path ?? '';
+    this.dnsDegraded = status.dns?.state === 'degraded';
+  }
+  private async refresh(showError: boolean, statusOnly: boolean = false): Promise<void> {
     if (this.reading) { return; } this.reading = true;
     const generation = this.sessionGeneration;
     try {
       let status = await this.client.inspectStatus();
       if (generation !== this.sessionGeneration) { return; }
+      if (statusOnly) {
+        if (status) { this.applyConnectionStatus(status); }
+        return;
+      }
       if (!status) { this.initialized = true; this.loginPage = true; return; }
-      this.state = status.state;
-      this.localWaiting = status.localNetworkWaiting ?? false;
-      this.path = status.path === 'local' ? tr('局域网直达') : status.path === 'ipv6' ? tr('IPv6 直连') : status.path === 'fn-connect' ? tr('FN Connect 中继') : '—';
+      this.applyConnectionStatus(status);
       const report = await this.client.call<Diagnostics>('diagnose');
       if (generation !== this.sessionGeneration) { return; }
       this.report = report;
-      if (report.status?.state) { status = report.status; this.state = status.state; this.localWaiting = status.localNetworkWaiting ?? false; }
+      if (report.status?.state) { status = report.status; this.applyConnectionStatus(status); }
       if (!this.initialized) {
         this.loginPage = initialLoginPage(status.state, report.fnId ?? '');
         this.fnId = report.fnId || this.fnId; this.username = report.username || this.username;
@@ -222,10 +249,8 @@ struct Index {
       }
       this.identity = [report.fnId || this.fnId, report.username || this.username].filter((v: string) => v.length > 0).join(' · ');
       this.clientAddress = report.clientAddress ?? '—'; this.nasAddress = report.nasAddress ?? '—';
-      this.path = status.path === 'local' ? tr('局域网直达') : status.path === 'ipv6' ? tr('IPv6 直连') : status.path === 'fn-connect' ? tr('FN Connect 中继') : status.path || '—';
       this.network = (status.interface || report.networkInterface || '—') + (status.mtu ? ' · MTU ' + status.mtu : '');
       this.handshake = status.lastHandshake ? new Date(status.lastHandshake).toLocaleTimeString() : '—';
-      this.dnsDegraded = status.dns?.state === 'degraded';
       this.dns = [dnsStateName(status.dns?.state ?? '—'), status.dns?.suffix ?? ''].filter((v: string) => v.length > 0).join(' · '); this.dnsSuffix = status.dns?.suffix ?? ''; this.direct = this.directReason(report.direct?.reason ?? '');
       if (!this.uiDebug && ['DIRECT','RELAY'].includes(this.state) && !report.privilegedActive) { this.state = 'ERROR'; }
       if (!report.administrator || ['UNCONFIGURED','AUTH_REQUIRED'].includes(status.state)) { AdminWindows.invalidate(); }
@@ -241,8 +266,21 @@ struct Index {
   }
   private async command(method: string): Promise<void> {
     if (this.busy) { return; } this.busy = true; this.message = '';
-    try { await this.client.ensure(); await this.client.call<Object>(method); await this.refresh(true); }
-    catch (error) { this.message = (error as Error).message || String(error); } finally { this.busy = false; }
+    const retry = method === 'retry';
+    this.retrying = retry;
+    if (retry) { this.sessionGeneration++; }
+    try {
+      await this.client.ensure();
+      const status = await this.client.call<Status>(method);
+      if (retry) { this.applyConnectionStatus(status); }
+    } catch (error) {
+      this.message = (error as Error).message || String(error);
+    } finally {
+      if (retry) { this.sessionGeneration++; }
+      this.retrying = false;
+      await this.refresh(!this.message);
+      this.busy = false;
+    }
   }
   private closePrivacy(): void {
     this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => { this.privacyURL = ''; });
@@ -267,10 +305,20 @@ struct Index {
       if (!this.challenge) { this.password = password; this.accessCode = accessCode; }
     } finally { this.busy = false; }
   }
+  private settingsBack(): void {
+    this.showSettings(this.settingsPage === 'menu' || isDesktop() ? '' : 'menu', false);
+  }
+  private showSettings(page: string, forward: boolean = true): void {
+    this.settingsForward = forward;
+    this.getUIContext().animateTo({ duration: 280, curve: Curve.EaseOut }, () => { this.settingsPage = page; });
+  }
   private closeAdmin(): void {
-    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => { this.adminURL = ''; });
+    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => { this.adminURL = ''; this.webPageVisible = false; });
   }
   private cancelAdmin(): void { this.adminGeneration++; this.adminLoading = false; this.busy = false; }
+  private openSettings(): void {
+    this.closeMenu(); this.showSettings(isDesktop() ? 'about' : 'menu');
+  }
   private async openAdmin(): Promise<void> {
     if (this.busy) { return; }
     const generation = ++this.adminGeneration;
@@ -286,7 +334,7 @@ struct Index {
         const owner = await this.client.call<Diagnostics>('diagnose');
         if (generation !== this.adminGeneration) { return; }
         await AdminWindows.open(getContext(this) as common.UIAbilityContext, result.url, this.client.directory, [owner.fnId ?? '', owner.username ?? ''].join('|'));
-      } else { this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => { this.adminURL = result.url; }); }
+      } else { this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => { this.webPageVisible = false; this.adminURL = result.url; }); }
     } catch (error) {
       if (generation !== this.adminGeneration) { return; }
       const failure = error as ClientError;
@@ -512,13 +560,13 @@ struct Index {
         .enabled(!this.busy && this.privacyAccepted && !vpnUnavailable(this.uiDebug) && this.fnId.trim().length > 0 && (this.challenge || (this.username.length > 0 && this.password.length > 0))).onClick(() => { this.login(); })
     }.width('100%').constraintSize({ maxWidth: this.tv ? 640 : 480 })
   }
-  @Builder menuItem(label: string, icon: Resource, action: () => void) {
+  @Builder menuItem(label: string, icon: Resource, action: () => void, whileBusy: boolean = false) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 16 }) {
         Image(icon).width(22).height(22).fillColor($r('app.color.foreground'))
         Text(tr(label)).fontSize(this.tv ? 22 : 16).fontColor($r('app.color.foreground')).layoutWeight(1).textAlign(TextAlign.Start)
       }.width('100%').padding({ left: 16, right: 16 })
-    }.id('menu-' + label).width('100%').height(this.tv ? 64 : 52).focusBox({ margin: LengthMetrics.vp(3), strokeWidth: LengthMetrics.vp(2), strokeColor: ColorMetrics.resourceColor($r('app.color.primary')) }).hoverEffect(HoverEffect.Highlight).borderRadius(BUTTON_RADIUS).backgroundColor(Color.Transparent).enabled(!this.busy).onClick(action)
+    }.id('menu-' + label).width('100%').height(this.tv ? 64 : 52).focusBox({ margin: LengthMetrics.vp(3), strokeWidth: LengthMetrics.vp(2), strokeColor: ColorMetrics.resourceColor($r('app.color.primary')) }).hoverEffect(HoverEffect.Highlight).borderRadius(BUTTON_RADIUS).backgroundColor(Color.Transparent).enabled(whileBusy || !this.busy).onClick(action)
   }
   @Builder menuPanel() {
     Column({ space: 4 }) {
@@ -530,6 +578,7 @@ struct Index {
       this.menuItem('重新登录', $r('app.media.menu_login'), () => { this.enterLogin(false); })
       this.menuItem('更换 NAS', $r('app.media.menu_storage'), () => { this.enterLogin(true); })
       this.menuItem('管理后台', $r('app.media.menu_computer'), () => { if (!this.busy) { this.openAdmin(); } })
+      this.menuItem('设置', $r('app.media.menu_computer'), () => { this.openSettings(); }, true)
       this.menuItem('官网 · 捐赠', $r('app.media.menu_help'), () => { this.closeMenu(); this.openBrowser('https://fncpn.rectcircle.cn/#donate').catch((error: Error) => { this.message = (error as Error).message || String(error); }); })
       this.menuItem('导出诊断与日志', $r('app.media.menu_download'), () => { this.exportReport(); })
       if (this.showDebugUI) { this.menuItem('应用内网络调试', $r('app.media.menu_computer'), () => { this.closeMenu(); this.probeTarget = this.nasAddress !== '—' ? 'http://' + this.nasAddress + '/' : ''; this.probeResult = ''; this.networkDebug = true; }) }
@@ -543,7 +592,7 @@ struct Index {
                 Text(this.identity).fontSize(this.tv ? 24 : 16).fontWeight(FontWeight.Bold).width('100%')
                 Text(this.stateName()).fontSize(this.tv ? 32 : 20).fontWeight(FontWeight.Bold).fontColor(this.healthy() ? (this.dnsDegraded ? $r('app.color.danger') : $r('app.color.success')) : $r('app.color.foreground')).width('100%')
                 Column() {
-                  StatusRow({ label: tr('连接路径'), value: this.path, tv: this.tv }); StatusRow({ label: tr('隧道地址'), value: this.clientAddress, tv: this.tv }); StatusRow({ label: tr('网络接口'), value: this.network, tv: this.tv });
+                  StatusRow({ label: tr('网络链路'), value: this.pathName(), tv: this.tv }); StatusRow({ label: tr('隧道地址'), value: this.clientAddress, tv: this.tv }); StatusRow({ label: tr('网络接口'), value: this.network, tv: this.tv });
                   StatusRow({ label: tr('最近握手'), value: this.handshake, tv: this.tv });
                   Row() {
                     Text('DNS').fontColor($r('app.color.secondary')).width('36%')
@@ -561,7 +610,8 @@ struct Index {
                 Row({ space: 12 }) {
                   Button(this.localWaiting ? tr('继续远程连接') : this.connected() ? tr('断开连接') : tr('连接')).type(ButtonType.Normal).height(this.controlHeight()).focusBox({ margin: LengthMetrics.vp(3), strokeWidth: LengthMetrics.vp(2), strokeColor: ColorMetrics.resourceColor($r('app.color.primary')) }).borderRadius(BUTTON_RADIUS).backgroundColor($r('app.color.primary')).fontColor($r('app.color.on_primary')).layoutWeight(1).defaultFocus(this.tv).enabled(!this.busy && !vpnUnavailable(this.uiDebug))
                     .onClick(() => { this.command(this.localWaiting ? 'continue-remote' : this.connected() ? 'disconnect' : 'connect'); })
-                  Column() { this.secondaryAction('重新检测', undefined, () => { this.command('retry'); }) }.layoutWeight(1)
+                  Column() { this.secondaryAction(this.retrying ? '正在检测网络' : '重新检测', undefined, () => { this.command('retry'); }) }.layoutWeight(1)
+                  Column() { this.secondaryAction('设置', undefined, () => { this.openSettings(); }) }.layoutWeight(1)
                 }
     }.width('100%')
   }
@@ -586,8 +636,11 @@ struct Index {
           .accessibilityLevel(this.embedded() ? 'auto' : 'no-hide-descendants')
           .border({ width: { right: this.embedded() ? 1 : 0 }, color: $r('app.color.divider') })
       Column() {
-        BrandHeader({ back: !!this.privacyURL || !!this.adminURL || this.logsOpen || (this.loginPage && this.loginFromMenu), debug: this.showDebugUI, busy: this.busy, tv: this.tv, navigate: () => { this.navigate(); } })
-        if (this.privacyURL) {
+        BrandHeader({ title: this.settingsPage && !isDesktop() ? tr(this.settingsPage === 'menu' ? '设置' : this.settingsPage === 'links' ? '网络链路' : '关于') : '', back: !!this.settingsPage || !!this.privacyURL || !!this.adminURL || this.logsOpen || (this.loginPage && this.loginFromMenu), debug: this.showDebugUI, busy: this.busy, tv: this.tv, navigate: () => { this.navigate(); } })
+        if (this.settingsPage) {
+          NativeSettings({ client: this.client, page: this.settingsPage, forward: this.settingsForward,
+            navigate: (page: string) => { this.showSettings(page); }, openLink: (url: string) => { this.openBrowser(url).catch((error: Error) => { this.getUIContext().getPromptAction().showToast({ message: error.message }); }); } }).layoutWeight(1)
+        } else if (this.privacyURL) {
           Web({ src: $rawfile('privacy/index.html'), controller: this.privacyController }).layoutWeight(1)
             .javaScriptAccess(true).fileAccess(true).domStorageAccess(false)
             .onPageEnd(() => {
@@ -595,7 +648,20 @@ struct Index {
             })
             .transition(TransitionEffect.move(TransitionEdge.END).combine(TransitionEffect.OPACITY))
         } else if (this.adminURL) {
-          Web({ src: this.adminURL, controller: this.adminController }).layoutWeight(1).javaScriptAccess(true).fileAccess(false).domStorageAccess(true).transition(TransitionEffect.move(TransitionEdge.END).combine(TransitionEffect.OPACITY))
+          Stack() {
+            Web({ src: this.adminURL, controller: this.adminController }).width('100%').height('100%')
+              .backgroundColor($r('app.color.page_background'))
+              .javaScriptAccess(true).fileAccess(false).domStorageAccess(true).multiWindowAccess(false)
+              .onPageBegin(() => { this.webPageVisible = false; })
+              .onPageVisible(() => { this.webPageVisible = true; })
+
+            if (!this.webPageVisible) {
+              Column({ space: 16 }) {
+                LoadingProgress().width(32).height(32).color($r('app.color.primary'))
+                Text(tr('正在打开管理后台…')).fontColor($r('app.color.secondary')).fontSize(14)
+              }.justifyContent(FlexAlign.Center).width('100%').height('100%').backgroundColor($r('app.color.page_background'))
+            }
+          }.layoutWeight(1).width('100%').transition(TransitionEffect.move(TransitionEdge.END).combine(TransitionEffect.OPACITY))
         } else if (this.logsOpen) {
           Column({ space: 8 }) {
             Select(this.logOptions).value(this.logFile).enabled(this.logOptions.length > 0).onSelect((_, value: string) => { this.readLog(value); })
@@ -681,7 +747,7 @@ struct Index {
       .parallelGesture(PanGesture({ direction: PanDirection.Horizontal, distance: 16 })
         .onActionStart((event: GestureEvent) => {
           // Reserve the first 24 vp for system back; the 24–96 vp strip opens the drawer.
-          this.drawerDragging = !this.embedded() && !this.tv && !this.privacyURL && !this.adminURL && !this.logsOpen && !this.networkDebug && !this.adminLoading && (this.menu || (this.gestureX >= 24 && this.gestureX <= 96 && event.offsetX > 0));
+          this.drawerDragging = !this.embedded() && !this.tv && !this.settingsPage && !this.privacyURL && !this.adminURL && !this.logsOpen && !this.networkDebug && !this.adminLoading && (this.menu || (this.gestureX >= 24 && this.gestureX <= 96 && event.offsetX > 0));
           if (this.drawerDragging) { this.menu = true; }
         })
         .onActionUpdate((event: GestureEvent) => {

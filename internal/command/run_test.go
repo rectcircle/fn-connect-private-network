@@ -82,7 +82,21 @@ func startCLIContractServer(t *testing.T, socket string, handler *cliContractHan
 	})
 }
 
+func TestStatusTextShowsActualRelayPath(t *testing.T) {
+	socket := authorizationTestSocket(t)
+	startCLIContractServer(t, socket, &cliContractHandler{
+		status: model.ClientStatus{State: model.ClientRelay, Path: "cloudflare"},
+	})
+	var stdout, stderr strings.Builder
+	err := runClientCommand(t.Context(), []string{"status", "--text", "--socket", socket},
+		Environment{Stdout: &stdout, Stderr: &stderr})
+	if err != nil || stdout.String() != "RELAY · Cloudflare tunnel\n" {
+		t.Fatalf("status --text = (%v, %q); stderr=%q", err, stdout.String(), stderr.String())
+	}
+}
+
 type cliContractHandler struct {
+	status      model.ClientStatus
 	mu          sync.Mutex
 	methodsSeen []string
 }
@@ -95,6 +109,9 @@ func (h *cliContractHandler) Handle(_ context.Context, request ipc.Request) ipc.
 		return ipc.Success(request.ID, model.ClientStatus{State: model.ClientPaused})
 	}
 	if request.Method == client.MethodStatus {
+		if h.status.State != "" {
+			return ipc.Success(request.ID, h.status)
+		}
 		return ipc.Success(request.ID, model.ClientStatus{State: model.ClientPaused})
 	}
 	return ipc.Failure(request.ID, model.NewError(model.ErrorNotFound, "unexpected command", false))

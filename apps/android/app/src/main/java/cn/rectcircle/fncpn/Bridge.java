@@ -87,6 +87,12 @@ public final class Bridge {
             if (params == null) params = new JSONObject();
             Object result;
             if (method.equals("service.ensure")) { ensure(); result = JSONObject.NULL; }
+            else if(method.startsWith("network.")) { Context context=application;if(context==null)throw new Exception("Open FnCPN first");result=PhysicalNetwork.get(context).dispatch(method,params); }
+            else if(method.startsWith("secret.")) { Context context=application;if(context==null)throw new Exception("Open FnCPN first");result=new Credentials(context).dispatch(method,params); }
+            else if(method.equals("notification")&&service==null){result=JSONObject.NULL;}
+            else if(method.equals("vpn.establish")){ensure();result=service.dispatch(method,params);}
+            else if(method.equals("vpn.remove")&&service==null){result=JSONObject.NULL;}
+            else if(method.equals("settings.directory")) { if(application==null)throw new Exception("Open FnCPN first");result=application.getFilesDir().getAbsolutePath(); }
             else if(method.equals("settings.status")) {
                 Context context=application;if(context==null)throw new Exception("Open FnCPN first");
                 java.io.File config=new java.io.File(context.getFilesDir(),"client.json");boolean automatic=false;
@@ -127,8 +133,11 @@ public final class Bridge {
             } else if (method.equals("ui.browser")) {
                 MainActivity owner=activity.get();if(owner==null)throw new Exception("Open FnCPN first");
                 String url=params.getString("url");
-                if(!"https://fncpn.rectcircle.cn/#donate".equals(url))throw new Exception("Unsupported website");
-                main.post(()->owner.startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url))));result=JSONObject.NULL;
+                if(!java.util.Arrays.asList("https://fncpn.rectcircle.cn/#donate", "https://fncpn.rectcircle.cn/", "https://fncpn.rectcircle.cn", "https://github.com/rectcircle/fn-connect-private-network", "https://github.com/rectcircle/fn-connect-private-network/releases").contains(url))throw new Exception("Unsupported website");
+                main.post(()->{
+                    try{owner.startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)));}
+                    catch(android.content.ActivityNotFoundException | SecurityException unavailable){feedback(owner.getString(R.string.browser_missing));SupportLog.event(application,"browser_missing",unavailable);}
+                });result=JSONObject.NULL;
             } else if (method.equals("ui.exit")) {
                 MainActivity owner=activity.get();if(owner==null)throw new Exception("Open FnCPN first");
                 if(!exiting) {

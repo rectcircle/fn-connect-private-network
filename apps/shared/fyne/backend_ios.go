@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fyne.io/fyne/v2"
 	"time"
 
@@ -88,3 +89,7 @@ func (iosClient) SetRailMenu(labels []string, icons []fyne.Resource, handler fun
 func (iosClient) SetRailAdmin(enabled bool) { iosui.SetRailAdmin(enabled) }
 
 func (iosClient) SetRailExpanded(expanded bool) { iosui.SetRailExpanded(expanded) }
+
+func (iosClient) Stream(ctx context.Context, method string, params any, receive func(json.RawMessage) (bool, error)) error {
+	return iosui.Stream(ctx, method, params, receive)
+}

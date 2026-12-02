@@ -257,3 +257,107 @@ server state schema 1 → 2，client config schema 2 → 3；本地 IPC 版本�
 读取旧正式 schema 并验证后，先保留 `state.schema-1.backup.json` / `config.json.schema-2.backup`，
 再以原子写入提交新 schema。保留设备、网络、身份凭据和 autoConnect；DNS 设置缺省自动生效。
 旧程序拒绝新 schema；回滚需恢复旧程序及对应备份，不自动清空或重新授权。
+
+## 链路设置与测速（1.2.0）
+
+macOS 原生 App 与 CLI 共用 daemon 的链路策略。local 固定第一且始终启用；远程链路默认为
+`ipv6`、`fn-connect`，允许排序和禁用。设置按本机及 FN ID 保存在配置旁的 `.links`
+（独立 schema 1），缺少文件使用默认顺序，不改写身份配置；未知 schema 不覆盖。
+
+| IPC 方法 | 行为 |
+| --- | --- |
+| `link-settings` | 返回 `{fnId, links:[{link, enabled}]}`，local 不可编辑 |
+| `set-link-settings` | 提交同结构，必须且仅包含两条远程链路；FN ID 变更时拒绝 |
+| `speedtest` | `{link:"ipv6"\|"fn-connect"\|"all"}`，一次请求输出连续进度帧，最后一帧 `active:false` |
+
+测速没有独立任务 ID、状态查询、取消接口或持久化任务。流式 IPC 仅用于新 `speedtest` 方法，
+沿用原有长度帧、请求 ID、产品与业务 IPC 验证；普通请求和维护协议仍返回单帧。
+关闭调用连接取消测试 I/O，daemon 用独立且有界的清理上下文恢复正常选路。
+App 关闭设置窗口会取消该调用；CLI Ctrl-C 同理。重新测试先取消当前调用，再发起新调用。
+连接操作仍由既有 operation 锁串行执行，用户主动断开/更换连接意图会使旧连接 generation 失效，
+测试不得复活旧意图。没有全 NAS 测速占用锁，不同设备可同时测试。
+
+测速全部访问现有 NAS IP 的私网 HTTP API（默认 TCP 54790），不新增端口、overlay listener
+或网关测速入口。认证网关的 private API 配置响应增加可忽略的 `speedTestKey`，独立于探测密钥，
+每次调用获取且不写入旧探测缓存；旧 probe、DNS、网关和 relay 接口保持原行为。
+
+| 私网接口 | 行为 |
+| --- | --- |
+| `GET /api/v1/speedtest/latency` | WebSocket 升级后使用 RFC 6455 Ping/Pong，排除建联耗时 |
+| `GET /api/v1/speedtest/download` | 普通 HTTP 二进制下载，客户端计量接收字节与耗时 |
+| `POST /api/v1/speedtest/upload` | 普通 HTTP 上传，同请求响应体以 SSE 返回接收统计 |
+
+三个接口均校验 `X-FnCPN-Client-Version`，请求另带 `X-FnCPN-Device`、`X-FnCPN-Time`
+（Unix 秒，±30 秒）及 `X-FnCPN-Proof`。证明为 `speedTestKey` 对 UTF-8 字符串
+`fncpn-speedtest-v2\n{deviceId}\n{method}\n{path}\n{timestamp}` 的 HMAC-SHA256，编码为无填充
+base64url。证明绑定设备、方法及路径，并且只接受来自该启用设备 WireGuard 源地址的请求；
+没有服务端 token、nonce 注册表或跨请求会话。短时间内同一设备可重新发起同一接口，不产生占用。
+不接受 Cookie，不允许客户端代理或 HTTP 重定向绕过指定 NAS。
+
+当前 1.2 客户端复用 `WindowThroughput`：下载连续 HTTP 字节流，上传两个并发普通
+有限长度 POST，按接收确认计量；优先 HTTP/2，普通 HTTP/1 保活回退，不依赖同请求双工
+SSE。`chunkBytes` 表示有限请求长度，服务端读完并返回接收字节数。客户端先预热，再采样
+十秒，停止派发后等待在途请求完成；尾部计入统计，不能为了凑十秒取消有效请求。
+完整窗口、块大小和超时见 [Cloudflare 契约](cloudflare-requirements.md)。
+
+已发布旧客户端使用的无 `chunkBytes` 上传 SSE、定时下载和上传会话接口继续保留原语义；
+不以当前客户端不再调用为理由删除远程兼容接口。历史回归使用原始正式 tag 的实现。
+
+测速先走现有真实建联、WireGuard 握手及 NAS 身份验证，强制所选链路且禁止回退。
+本机没有公网 IPv6 时前置跳过 IPv6，其他所选链路继续。对同 LAN 测试，仅向配置已授权的 NAS
+IP 增加临时 /32 隧道路由，绑定 WireGuard 源地址，结束后恢复正常路由与选路。
+已完成单项实时呈现，整轮结束后才展示结果表；失败仅属于本轮结果，新测试和关闭提示不会被历史错误反复覆盖。
+
+
+### 各端设置与统一测速入口
+
+设置页与主窗口使用相同框架：macOS AppKit、Windows Win32、Linux Wails、
+Android/iOS/iPadOS Fyne、HarmonyOS ArkUI。移动端首页为“网络链路 / 关于”，系统返回与原生导航一致；
+桌面默认通用。设置不使用独立网页或嵌套 WebView，NAS 管理页面不受此变更影响。
+
+所有平台的链路偏好统一使用开关：左侧拖动手柄、中间名称、右侧开关。开启/关闭分别表示启用/禁用；关闭保留原优先级位置。局域网行布局一致、整体淡化，开关始终开启且不可操作，也不可拖动。连接按从上到下的顺序尝试已启用的链路。测速链路选择仍使用多选勾选框，不与启用开关混用。
+
+偏好、链路发现、建联、验证、测量、错误分类、取消与恢复由 Go daemon 负责。
+UI 仅提交选择并呈现 `SpeedTestStatus`。CLI `link speedtest --link ipv6|fn-connect` 与 `--all --json`
+使用同一 `Service.HandleStream`；本地组件 IPC 9 成套安装，远程协议和持久化 schema 不变。
+CLI 默认使用纯文本：每个链路完成后立即输出一行结果，整轮结束后输出文本汇总；显式 `--json` 才输出 NDJSON 进度。
+
+`SpeedTestResult.outcome` 为 pending/running/success/unavailable/failed/canceled；
+`reason` 为稳定原因码，`message` 用于展示。no_local_ipv6/no_server_ipv6/server_disabled
+是 unavailable，不设置 error；实际握手或测量故障为 failed。整体 outcome 单独描述结果，
+`stage=completed` 仅表示流程（包括恢复）已结束。单项完成立即更新结果。
+
+内嵌 daemon 提供与 socket IPC 等价的 `Host.Stream`，Android 直接调用。
+HarmonyOS/iOS 的单响应系统消息桥通过 `native-transport` 获得随机 loopback 地址与 256 位 Bearer 凭据，
+以 `/ipc` POST 发送标准 IPC Request，接收标准 Response NDJSON。它只是通用 IPC 传输适配，
+无设置专用 API、页面、Cookie、CORS、任务注册、状态查询或轮询；拒绝 Origin、代理和跳转。
+凭据仅经已有本地系统桥返回，随 Host 生命周期失效。关闭流取消请求，恢复使用 daemon 的独立预算。
+
+测速本体仍访问 NAS IP 上现有私网 API：WebSocket Ping/Pong 延迟不包含建联，
+下载和上传复用共享 HTTP 窗口引擎；总预算与 HTTP 超时由核心控制。
+测速期间观察网络健康和 relay 会话 epoch，短暂断开后重连也会终止旧请求，报告 relay_interrupted。
+移动端动画只插值视觉，不推算测速结果；上传/下载多个点沿整条路径通过中继。
+IPv6 直接复用正常发现、目标路由检测与握手，不以本机公网地址分类排除，也不回退其他链路。
+
+iOS 的离线链路偏好使用主 App 和扩展共同授权的 `group.<主 App bundle ID>` App Group；只共享
+`links.json`（独立 schema 1）与 `current-nas.json`（独立 schema 1），不迁移或共享身份、密钥、Cookie 或连接意图。
+首次启用时复制并保留原 `.links` 文件；共享配置用文件锁及原子写入协调 UI/扩展，未知 schema 拒绝覆盖。
+既有签名未包含 App Group 时保留原 provider-local 偏好及连接能力，离线共享编辑需要重新配置匹配的签名授权。
+
+测速状态的 `sampleElapsedMs` 表示扣除预热后的实际采样时间（上传直接来自 NAS 接收统计），
+`targetSampleMs` 表示目标采样窗口。两者不表示传输完成百分比；上传只有收到 NAS 的有效
+complete 响应才产生最终上传结果。既有 `progress` 保留采样预算比例语义，不能用于断言完成。
+各端设置折线按 daemon 采样时间绘制，超过窗口后滚动；下方仅显示中性时间轴基线。
+这些是向本地状态增加字段，不新增 server 接口或远程版本要求。
+
+### 入口推荐应用
+
+`prepare-entry-application` 输入 `{fnId, ip, testedAt}`，只标识最新报告的一条记录；返回
+`{changed, confirm, title, message, request}`。daemon 校验当前 NAS、物理网络快照、结果
+时效、完整上下行和原设置，并生成地址族、校准来源及时间。前端只展示结果/确认，再将
+`request` 原样交给 `set-cloudflare-entry`；应用端重新检查 `expectedReportAt` 和
+`expectedSettings`。不变的选择不探测、不重写数据、不重连。
+
+`cloudflare-entry-report` 只读取当前 NAS 的最近本地报告，不建隧道、不访问 NAS 登录接口、不
+应用结果；返回与流式优选相同的 `EntrySnapshot`（`view`/`controls`）。CLI 通过它在后续进程
+中查看结果、选择入口，再使用上述预览/应用流程；不能直接写配置或自行认定结果可应用。

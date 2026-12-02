@@ -90,6 +90,9 @@ func prepareLogs() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := copyApplicationEntryLog(dir); err != nil {
+		return "", err
+	}
 	logs, err := ioslogs.Cached(dir)
 	if err != nil {
 		return "", err

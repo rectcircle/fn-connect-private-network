@@ -33,9 +33,10 @@ install_units
 cat "$UNIT_DIR/$PRIVILEGED_UNIT" "$UNIT_DIR/$SERVER_UNIT"
 ''')
         self.assertIn('User=root\nGroup=fncpn', out)
-        self.assertIn('CapabilityBoundingSet=CAP_NET_ADMIN\n', out)
+        self.assertIn('CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF CAP_PERFMON\n', out)
         self.assertIn('User=fncpn\nGroup=fncpn', out)
         self.assertIn('CapabilityBoundingSet=\n', out)
+        self.assertNotIn('CAP_SYS_ADMIN', out)
         self.assertIn('percent%% dollar$$ quote\\" back\\\\slash', out)
         self.assertNotIn('[Install]', out)  # fnOS owns startup intent
         self.assertNotIn('PrivateNetwork=true', out)

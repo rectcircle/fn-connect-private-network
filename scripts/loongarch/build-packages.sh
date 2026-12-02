@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 export PATH=/opt/go/bin:/opt/tools:$PATH
-export GOTOOLCHAIN=local GOBIN=/opt/tools
+export GOBIN=/opt/tools
 cd /workspace
 git config --global --add safe.directory /workspace
 test -x /opt/tools/nfpm

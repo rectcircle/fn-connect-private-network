@@ -1,7 +1,8 @@
+import {openNativeSettings} from './settings.js';
 import './style.css';
 import {fallbackSymbols} from './icons.js';
 import translations from './en.json';
-import {Ready,Call,Info,SetAutoStart,UpdateTray,OpenAdmin,OpenNAS,OpenLogs,Copy,Quit} from '../wailsjs/go/main/App';
+import {Ready,Call,Info,OpenSettings,SetAutoStart,UpdateTray,OpenAdmin,OpenNAS,OpenLogs,Copy,Quit} from '../wailsjs/go/main/App';
 import {EventsOn,WindowShow,WindowGetSize,WindowSetSize} from '../wailsjs/runtime/runtime';
 import {normalizeFNID,presentation,describeFailure,directReasons,factorMessages} from './presentation.js';
 
@@ -16,20 +17,20 @@ const connected=()=>presentation(diagnostics.status,L);
 function render() {
  const status=diagnostics.status||{}, p=connected(),setup=editing||!diagnostics.fnId;
  const pane=setup?(challenge?'otp':accessRequired?'access':'login'):'details';
- if(pane!==currentPane){currentPane=pane;WindowGetSize().then(size=>WindowSetSize(Math.max(size.w,494),setup?(challenge?418:accessRequired?594:548):668));}
+ if(pane!==currentPane&&document.getElementById('native-settings').hidden){currentPane=pane;WindowGetSize().then(size=>WindowSetSize(Math.max(size.w,494),setup?(challenge?418:accessRequired?594:548):668));}
  $('login-form').noValidate=!!status.localNetworkWaiting;
  show('login',setup);show('details',!setup);show('change',!setup);show('admin',!setup&&diagnostics.administrator===true);
  document.querySelectorAll('.credentials').forEach(row=>{row.hidden=challenge;row.querySelector('input').required=!challenge;});
  show('access-row',accessRequired&&!challenge);$('access').required=accessRequired&&!challenge;
  show('otp-row',challenge);$('otp').required=challenge;
  show('back',challenge);show('return',!!diagnostics.fnId&&!challenge);show('spinner',busy||status.localNetworkWaiting);
- document.querySelectorAll('button,input').forEach(el=>{el.disabled=busy;});$('quit').disabled=false;
+ document.querySelector('body>main').querySelectorAll('button,input').forEach(el=>{el.disabled=busy;});$('quit').disabled=false;$('settings').disabled=false;
  if(status.localNetworkWaiting){$('primary').disabled=false;$('login-form').querySelector('button[type=submit]').disabled=false;}
  set('submit-login',L(status.localNetworkWaiting?'继续远程连接':'登录并连接'));
  const title=status.localNetworkWaiting?L('正在等待局域网访问权限'):p.title;
  set('identity',[diagnostics.fnId,diagnostics.username].filter(Boolean).join(' · '));set('status',title);$('status').className=p.needsLogin?'attention':p.connected?'connected':'';
  set('primary',status.localNetworkWaiting?L('继续远程连接'):p.action);$('primary').querySelector('img').dataset.symbol=p.needsLogin?'person.badge.key':p.connected?'stop.fill':'bolt.fill';applyIcons();show('relogin',!p.needsLogin);show('retry',!p.needsLogin&&!!diagnostics.fnId&&!status.localNetworkWaiting);
- set('path',L({local:'局域网',ipv6:'IPv6 / UDP','fn-connect':'FN Connect / WSS'}[status.path]||'-'));
+ set('path',L({local:'局域网',ipv6:'IPv6 直连','fn-connect':'FN Connect 中继',cloudflare:'Cloudflare 隧道'}[status.path]||'-'));
  set('address',diagnostics.clientAddress||'-');set('interface',(diagnostics.networkInterface||'-')+(diagnostics.mtu?` · MTU ${diagnostics.mtu}`:''));set('handshake',diagnostics.handshakeAge||'-');
  const dns=status.dns||{};
  set('dns',L({ready:'就绪',preparing:'正在读取',degraded:'降级',inactive:'未连接'}[dns.state]||'未连接')+' · '+(dns.suffix||''));$('copy-dns').disabled=busy||!dns.suffix;
@@ -77,6 +78,7 @@ $('fnid').addEventListener('blur',async()=>{
  const generation=++probeGeneration,fnId=normalizeFNID(value('fnid'));if(!fnId||busy)return;
  try{const reply=await call('detect-access-code',{fnId});if(generation===probeGeneration&&normalizeFNID(value('fnid'))===fnId){accessRequired=reply.required===true;render();}}catch{/* Credential-free probe is optional; login reports actionable errors. */}
 });
+$('settings').onclick=()=>OpenSettings();
 $('primary').onclick=primary;$('retry').onclick=()=>perform(()=>call('retry'));
 $('change').onclick=()=>login(true);$('relogin').onclick=()=>login();
 $('back').onclick=()=>{challenge=false;$('otp').value='';$('trust').checked=false;set('login-error','');render();$('password').focus();};

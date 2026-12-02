@@ -166,3 +166,9 @@ func applyPeerStatus(
 		devices[index].TransmitBytes = peer.TransmitBytes
 	}
 }
+
+func (c IPCNetwork) CloudflarePolicy(ctx context.Context, p model.CloudflarePolicy) (model.CloudflareTCPStatus, error) {
+	var result model.CloudflareTCPStatus
+	err := c.Client.Call(ctx, "cloudflare-policy", p, &result)
+	return result, err
+}

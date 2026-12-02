@@ -1,8 +1,10 @@
+import { EntryAddress, EntrySettings } from '../controller/EntryModels';
 import { failureMessage } from './FailureMessages';
 import { tr } from './Messages';
 import bridge from 'libfncpnbridge.so';
 import { vpnUnavailable } from './DeviceServices';
 import { vpnExtension } from '@kit.NetworkKit';
+import { startEntryCore, stopEntryCore } from './EntryCore';
 export interface Failure { code: string; message: string; remoteCode?: string; clientVersion?: string; serverVersion?: string; upgradeTarget?: string; operation?: string; httpStatus?: number; detail?: string; requestId?: string; }
 interface Response<T> { version: number; ok: boolean; result: T; error?: Failure; }
 export interface Status { state: string; path?: string; lastError?: Failure; interface?: string; mtu?: number; lastHandshake?: string; localNetworkWaiting?: boolean; dns?: DNSStatus; }
@@ -13,7 +15,9 @@ export interface Authorization { requestId: string; state: string; }
 export interface Admin { url: string; }
 export interface SupportArchive { name: string; size: number; }
 interface ConnectionIntent { configured: boolean; autoConnect: boolean; }
-interface CommandParams { target?: string; address?: string; requestId?: string; fnId?: string; username?: string; password?: string; accessCode?: string; twofaCode?: string; trustDevice?: boolean; }
+export interface LinkPreference { link: string; enabled: boolean; }
+export interface LinkSettings { fnId: string; links: LinkPreference[]; }
+interface CommandParams { link?: string; family?: string; prefix?: string; suffix?: string; mode?: string; kind?: string; ip?: string; testedAt?: string; ipVersion?: string; expectedReportAt?: string; expectedSettings?: EntrySettings; settings?: EntrySettings; manualAddress?: boolean; links?: LinkPreference[]; target?: string; address?: EntryAddress | string; requestId?: string; fnId?: string; username?: string; password?: string; accessCode?: string; twofaCode?: string; trustDevice?: boolean; }
 interface CommandRequest { version: number; directory: string; method: string; params: CommandParams; }
 export class ClientError extends Error {
   failure: Failure;
@@ -30,6 +34,12 @@ export class Client {
   async call<T>(method: string, params: CommandParams = {}): Promise<T> {
     if (this.uiDebug && method !== 'export-support') { await this.startApplication(); }
     const response = JSON.parse(await bridge.invoke(1, JSON.stringify({ version: 1, directory: this.directory, method: method, params: params } as CommandRequest))) as Response<T>;
+    if (!this.uiDebug && response.error?.code === 'UNAVAILABLE' && response.error?.operation === 'harmony.control.connect' && (method.startsWith('cloudflare-') || ['entry-selection','prepare-cloudflare-entry','prepare-entry-application','set-cloudflare-entry','measurement-preview'].includes(method))) {
+      await startEntryCore(this.directory);
+      const retried = JSON.parse(await bridge.invoke(1, JSON.stringify({ version: 1, directory: this.directory, method: method, params: params } as CommandRequest))) as Response<T>;
+      if (retried.version !== 1 || !retried.ok) { throw new ClientError(retried.error ?? { code: 'UNAVAILABLE', message: 'Entry core unavailable' }); }
+      return retried.result;
+    }
     if (response.version !== 1 || !response.ok) {
       throw new ClientError(response.error ?? { code: 'UNAVAILABLE', message: tr('连接服务未启动，请允许 VPN 后重试') });
     }
@@ -73,6 +83,7 @@ export class Client {
     if (this.uiDebug) { await bridge.invoke(2, ''); this.startup = undefined; }
   }
   async ensure(): Promise<void> {
+    if (!this.uiDebug) { await stopEntryCore(); }
     if (this.uiDebug) { await this.startApplication(); return; }
     const unavailable = vpnUnavailable(false);
     if (unavailable) { throw new Error(tr(unavailable)); }
@@ -87,6 +98,7 @@ export class Client {
     }
     throw new Error(tr('连接服务启动失败，请检查 VPN 授权'));
   }
+  async prepareEntry(): Promise<void> { await this.call<Object>('entry-selection'); }
   async cancelAuthorization(): Promise<void> {
     const id = this.authorization;
     this.authorization = ''; this.authorizationFNID = ''; this.credentials = {};

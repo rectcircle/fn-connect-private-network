@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
+	cf "github.com/rectcircle/fn-connect-private-network/internal/cloudflare"
 	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
 	"github.com/rectcircle/fn-connect-private-network/internal/notify"
@@ -23,24 +25,37 @@ const (
 )
 
 type serverSnapshot struct {
-	state    model.ServerState
-	network  model.ServerNetworkSnapshot
-	activity map[string]deviceActivity
+	cloudflare model.CloudflareStatus
+	state      model.ServerState
+	network    model.ServerNetworkSnapshot
+	activity   map[string]deviceActivity
 }
 
 type adminSnapshot struct {
-	ServerVersion string                      `json:"serverVersion"`
-	Settings      model.ServerSettings        `json:"settings"`
-	ServerAddress string                      `json:"serverAddress"`
-	Devices       []adminDevice               `json:"devices"`
-	Network       model.ServerNetworkSnapshot `json:"network"`
+	CloudflareTest *CloudflareOptimization     `json:"cloudflareTest,omitempty"`
+	Cloudflare     model.CloudflareStatus      `json:"cloudflare"`
+	ServerVersion  string                      `json:"serverVersion"`
+	Settings       model.ServerSettings        `json:"settings"`
+	ServerAddress  string                      `json:"serverAddress"`
+	Devices        []adminDevice               `json:"devices"`
+	Network        model.ServerNetworkSnapshot `json:"network"`
 }
 
 type HTTPServer struct {
 	*Service
-	privateAPI *PrivateAPIService
-	nasInfo    func(context.Context) fnOSInfo
-	handler    http.Handler
+	privateAPI     *PrivateAPIService
+	cfEntryHealth  func(context.Context, string) error
+	cfEntryRank    func(context.Context, func(string) error) ([]string, error)
+	cfEntryNetwork func() string
+	cfEntryMu      sync.Mutex
+	cfEntryCache   cfAccessCache
+	cfProbe        func(context.Context, string, string) error
+	cfStart        func(context.Context, model.CloudflareSettings) (cfTestTunnel, error)
+	cfUpload       func(context.Context, *http.Client, string, http.Header, string, func(cf.Sample) error, []byte) cf.Sample
+	cfDownload     func(context.Context, *http.Client, string, http.Header, string, func(cf.Sample) error, ...[]byte) cf.Sample
+	cfLatency      func(context.Context, *http.Client, string, []byte) (time.Duration, error)
+	nasInfo        func(context.Context) fnOSInfo
+	handler        http.Handler
 }
 
 func NewHTTPHandler(service *Service, privateAPI *PrivateAPIService) *HTTPServer {
@@ -50,6 +65,12 @@ func NewHTTPHandler(service *Service, privateAPI *PrivateAPIService) *HTTPServer
 		nasInfo:    newFNOSInfoReader(fnConnectSocket, fnOSGatewaySettings).read,
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/admin/cloudflare/candidates", server.authenticated(true, server.cloudflareCandidates))
+	mux.HandleFunc("POST /api/v1/admin/cloudflare/test-apply", server.authenticated(true, server.applyCFTest))
+	mux.HandleFunc("GET /api/v1/admin/cloudflare/ipv6", server.authenticated(true, server.cloudflareIPv6))
+	mux.HandleFunc("POST /api/v1/admin/cloudflare/form-preview", server.authenticated(true, server.cloudflareFormPreview))
+	mux.HandleFunc("POST /api/v1/admin/cloudflare/test-preview", server.authenticated(true, server.cloudflareTestPreview))
+	mux.HandleFunc("POST /api/v1/admin/cloudflare/optimize", server.authenticated(true, server.optimizeCloudflare))
 	mux.HandleFunc("GET /version", server.authenticated(false, func(w http.ResponseWriter, r *http.Request) {
 		server.writeJSON(w, http.StatusOK, map[string]string{"serverVersion": version.Current})
 	}))
@@ -79,6 +100,7 @@ func NewHTTPHandler(service *Service, privateAPI *PrivateAPIService) *HTTPServer
 		"GET /api/v1/devices/{id}/config",
 		server.authenticated(false, server.deviceConfiguration),
 	)
+	mux.HandleFunc("POST /api/v1/devices/{id}/config", server.authenticated(false, server.activateDeviceLink))
 	mux.HandleFunc(
 		// Historical configuration URL and response shape are retained for v1 clients.
 		// It now supplies shared private API endpoints plus the probe-only key.
@@ -201,11 +223,13 @@ func (s *HTTPServer) adminSnapshot(
 			return nil, err
 		}
 		return adminSnapshot{
-			ServerVersion: version.Current,
-			Settings:      view.state.Settings,
-			ServerAddress: serverAddress,
-			Devices:       deviceViews(view, time.Now()),
-			Network:       view.network,
+			ServerVersion:  version.Current,
+			CloudflareTest: s.cfLastTest.Load(),
+			Cloudflare:     view.cloudflare,
+			Settings:       view.state.Settings,
+			ServerAddress:  serverAddress,
+			Devices:        deviceViews(view, time.Now()),
+			Network:        view.network,
 		}, nil
 	}
 	if request.URL.Query().Get("watch") != "1" {
@@ -261,6 +285,26 @@ func (s *HTTPServer) createDevice(writer http.ResponseWriter, request *http.Requ
 	s.writeJSON(writer, statusCode, result)
 }
 
+func (s *HTTPServer) activateDeviceLink(writer http.ResponseWriter, request *http.Request) {
+	var input struct {
+		ActivateLink string `json:"activateLink"`
+	}
+	if err := decodeBody(request, &input); err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	if input.ActivateLink != "cloudflare" {
+		s.writeError(writer, request, model.NewError(model.ErrorInvalidArgument, "unsupported link activation", false))
+		return
+	}
+	configuration, err := s.ActivateCloudflare(request.PathValue("id"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	s.writeJSON(writer, http.StatusOK, configuration)
+}
+
 func (s *HTTPServer) deviceConfiguration(
 	writer http.ResponseWriter,
 	request *http.Request,
@@ -307,16 +351,18 @@ func (s *HTTPServer) deviceConfiguration(
 
 func (s *HTTPServer) updateNetworks(writer http.ResponseWriter, request *http.Request) {
 	var input struct {
-		DNSSuffix   *string   `json:"dnsSuffix"`
-		OverlayCIDR *string   `json:"overlayCIDR"`
-		ListenPort  *uint16   `json:"listenPort"`
-		LANCIDRs    *[]string `json:"lanCIDRs"`
+		Cloudflare  *model.CloudflareSettings `json:"cloudflare"`
+		DNSSuffix   *string                   `json:"dnsSuffix"`
+		OverlayCIDR *string                   `json:"overlayCIDR"`
+		ListenPort  *uint16                   `json:"listenPort"`
+		LANCIDRs    *[]string                 `json:"lanCIDRs"`
 	}
 	if err := decodeBody(request, &input); err != nil {
 		s.writeError(writer, request, err)
 		return
 	}
 	state, err := s.UpdateNetworks(request.Context(), NetworkUpdate{
+		Cloudflare:  input.Cloudflare,
 		DNSSuffix:   input.DNSSuffix,
 		OverlayCIDR: input.OverlayCIDR,
 		ListenPort:  input.ListenPort,
@@ -396,27 +442,31 @@ func semanticSnapshotCursor(view serverSnapshot) string {
 	devices := deviceViews(view, view.network.RefreshedAt)
 	view.network.RefreshedAt = time.Time{}
 	return valueCursor(struct {
-		Settings model.ServerSettings
-		Devices  []adminDevice
-		Network  model.ServerNetworkSnapshot
+		Cloudflare model.CloudflareStatus
+		Settings   model.ServerSettings
+		Devices    []adminDevice
+		Network    model.ServerNetworkSnapshot
 	}{
-		Settings: view.state.Settings,
-		Devices:  devices,
-		Network:  view.network,
+		Cloudflare: view.cloudflare,
+		Settings:   view.state.Settings,
+		Devices:    devices,
+		Network:    view.network,
 	})
 }
 
 func configurationSnapshotCursor(view serverSnapshot) string {
 	return valueCursor(struct {
-		State     model.ServerState
-		Fresh     bool
-		Active    bool
-		PublicKey string
+		Cloudflare model.CloudflareStatus
+		State      model.ServerState
+		Fresh      bool
+		Active     bool
+		PublicKey  string
 	}{
-		State:     view.state,
-		Fresh:     view.network.Fresh,
-		Active:    view.network.Network.Active,
-		PublicKey: view.network.Network.PublicKey,
+		Cloudflare: view.cloudflare,
+		State:      view.state,
+		Fresh:      view.network.Fresh,
+		Active:     view.network.Network.Active,
+		PublicKey:  view.network.Network.PublicKey,
 	})
 }
 

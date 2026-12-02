@@ -1,0 +1,263 @@
+package mobile
+
+import (
+	touch "fyne.io/fyne/v2/driver/mobile"
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/widget"
+)
+
+// Drive the actual pinned mobile gesture router, rather than calling a
+// widget's Tapped method and assuming drag arbitration works on a phone.
+func TestFnCPNScrollableChoiceGesture(t *testing.T) {
+	d.DoFromGoroutine(func() {
+		c := newCanvas(fyne.CurrentDevice()).(*canvas)
+		c.OnFocus = func(fyne.Focusable) {}
+		c.OnUnfocus = func() {}
+		selections := 0
+		rows := container.NewVBox()
+		for i := 0; i < 30; i++ {
+			rows.Add(widget.NewButton("104.16.0.0/13", func() { selections++ }))
+		}
+		scroll := container.NewVScroll(rows)
+		c.SetContent(scroll)
+		c.content.Resize(fyne.NewSize(300, 240))
+		tap := func(target fyne.Tappable, event *fyne.PointEvent) { target.Tapped(event) }
+		drag := func(target fyne.Draggable, event *fyne.DragEvent) { target.Dragged(event) }
+		start := fyne.NewPos(30, 120)
+		c.tapDown(start, 0)
+		// A short drag staying within the same row must scroll, not select.
+		c.tapMove(fyne.NewPos(30, 108), 0, drag)
+		c.tapUp(fyne.NewPos(30, 106), 0, tap, nil, nil, drag)
+		if selections != 0 || scroll.Offset.Y <= 0 {
+			t.Errorf("drag selected=%d offset=%v", selections, scroll.Offset)
+		}
+		// A fresh intentional tap still selects exactly once after a scroll.
+		c.tapDown(start, 1)
+		c.tapUp(start, 1, tap, nil, nil, drag)
+		if selections != 1 {
+			t.Errorf("fresh tap selected %d times", selections)
+		}
+	}, true)
+}
+
+type fncpnTouchChoice struct {
+	widget.Button
+	cancels int
+}
+
+func (b *fncpnTouchChoice) TouchDown(*touch.TouchEvent)   {}
+func (b *fncpnTouchChoice) TouchUp(*touch.TouchEvent)     {}
+func (b *fncpnTouchChoice) TouchCancel(*touch.TouchEvent) { b.cancels++ }
+
+func TestFnCPNScrollableChoiceHoldThenSlowDrag(t *testing.T) {
+	for _, kind := range []string{"feedback-button", "plain-button", "checkbox", "select", "label"} {
+		t.Run(kind, func(t *testing.T) {
+			d.DoFromGoroutine(func() {
+				c := newCanvas(fyne.CurrentDevice()).(*canvas)
+				c.OnFocus = func(fyne.Focusable) {}
+				c.OnUnfocus = func() {}
+				calls := 0
+				rows := container.NewVBox()
+				for i := 0; i < 30; i++ {
+					switch kind {
+					case "feedback-button":
+						b := &fncpnTouchChoice{}
+						b.Text = "Action"
+						b.OnTapped = func() { calls++ }
+						b.ExtendBaseWidget(b)
+						rows.Add(b)
+					case "plain-button":
+						rows.Add(widget.NewButton("Action", func() { calls++ }))
+					case "checkbox":
+						rows.Add(widget.NewCheck("Choice", func(bool) { calls++ }))
+					case "select":
+						rows.Add(widget.NewSelect([]string{"One", "Two"}, func(string) { calls++ }))
+					default:
+						rows.Add(widget.NewLabel("Explanation"))
+					}
+				}
+				scroll := container.NewVScroll(rows)
+				c.SetContent(scroll)
+				c.content.Resize(fyne.NewSize(300, 240))
+				target := rows.Objects[2]
+				start := scroll.Position().Add(rows.Position()).Add(target.Position()).Add(fyne.NewPos(30, target.Size().Height/2))
+				c.tapDown(start, 0)
+				c.lastTapDown[0] = time.Now().Add(-2 * time.Second)
+				drag := func(target fyne.Draggable, event *fyne.DragEvent) { target.Dragged(event) }
+				for step := float32(1); step <= 16; step++ {
+					c.tapMove(start.SubtractXY(0, step), 0, drag)
+				}
+				c.tapUp(start.SubtractXY(0, 16), 0, func(target fyne.Tappable, event *fyne.PointEvent) { target.Tapped(event) }, nil, nil, drag)
+				if scroll.Offset.Y <= 0 || calls != 0 || c.Overlays().Top() != nil {
+					t.Errorf("held %s drag: offset=%v calls=%d overlay=%v", kind, scroll.Offset, calls, c.Overlays().Top() != nil)
+				}
+			}, true)
+		})
+	}
+}
+func TestFnCPNScrollableChoiceMoveWithoutScrollDoesNotClick(t *testing.T) {
+	d.DoFromGoroutine(func() {
+		c := newCanvas(fyne.CurrentDevice()).(*canvas)
+		c.OnFocus = func(fyne.Focusable) {}
+		c.OnUnfocus = func() {}
+		calls := 0
+		b := &fncpnTouchChoice{}
+		b.Text = "Action"
+		b.OnTapped = func() { calls++ }
+		b.ExtendBaseWidget(b)
+		c.SetContent(container.NewWithoutLayout(b))
+		c.content.Resize(fyne.NewSize(300, 240))
+		b.Resize(fyne.NewSize(240, 100))
+		c.tapDown(fyne.NewPos(30, 30), 0)
+		c.tapMove(fyne.NewPos(30, 45), 0, func(fyne.Draggable, *fyne.DragEvent) {})
+		c.tapUp(fyne.NewPos(30, 45), 0, func(target fyne.Tappable, event *fyne.PointEvent) { target.Tapped(event) }, nil, nil, nil)
+		if calls != 0 || b.cancels == 0 {
+			t.Errorf("moved pointer clicked=%d cancels=%d", calls, b.cancels)
+		}
+	}, true)
+}
+
+type fncpnDragChoice struct {
+	fncpnTouchChoice
+	drags int
+}
+
+func (b *fncpnDragChoice) Dragged(*fyne.DragEvent) { b.drags++ }
+func (b *fncpnDragChoice) DragEnd()                {}
+func TestFnCPNScrollableChoicePreservesChildDrag(t *testing.T) {
+	d.DoFromGoroutine(func() {
+		c := newCanvas(fyne.CurrentDevice()).(*canvas)
+		c.OnFocus = func(fyne.Focusable) {}
+		c.OnUnfocus = func() {}
+		rows := container.NewVBox()
+		handles := []*fncpnDragChoice{}
+		for i := 0; i < 30; i++ {
+			b := &fncpnDragChoice{}
+			b.Text = "Drag handle"
+			b.ExtendBaseWidget(b)
+			handles = append(handles, b)
+			rows.Add(b)
+		}
+		scroll := container.NewVScroll(rows)
+		c.SetContent(scroll)
+		c.content.Resize(fyne.NewSize(300, 240))
+		drag := func(target fyne.Draggable, event *fyne.DragEvent) { target.Dragged(event) }
+		start := scroll.Position().Add(rows.Position()).Add(handles[0].Position()).Add(fyne.NewPos(30, handles[0].Size().Height/2))
+		end := start.Add(fyne.NewPos(20, 0))
+		c.tapDown(start, 0)
+		c.tapMove(end, 0, drag)
+		c.tapUp(end, 0, nil, nil, nil, drag)
+		count := 0
+		for _, b := range handles {
+			count += b.drags
+		}
+		if count == 0 || scroll.Offset.Y != 0 {
+			t.Errorf("child drag lost: drags=%d offset=%v", count, scroll.Offset)
+		}
+	}, true)
+}
+
+func TestFnCPNScrollableChoiceStationaryHoldPrimaryControl(t *testing.T) {
+	d.DoFromGoroutine(func() {
+		c := newCanvas(fyne.CurrentDevice()).(*canvas)
+		c.OnFocus = func(fyne.Focusable) {}
+		c.OnUnfocus = func() {}
+		calls := 0
+		b := widget.NewButton("Confirm", func() { calls++ })
+		c.SetContent(b)
+		b.Resize(fyne.NewSize(200, 60))
+		point := fyne.NewPos(50, 30)
+		c.tapDown(point, 0)
+		c.lastTapDown[0] = time.Now().Add(-2 * time.Second)
+		c.tapUp(point, 0, func(target fyne.Tappable, event *fyne.PointEvent) { target.Tapped(event) }, nil, nil, nil)
+		if calls != 1 {
+			t.Errorf("stationary hold invoked primary action %d times", calls)
+		}
+	}, true)
+}
+
+type fncpnPriorityRow struct {
+	fncpnDragChoice
+	activation chan bool
+}
+
+func (*fncpnPriorityRow) MobileLongPressDrag() {}
+func (row *fncpnPriorityRow) SetMobileLongPressActive(active bool) {
+	if row.activation != nil {
+		row.activation <- active
+	}
+}
+
+func TestFnCPNScrollableChoicePriorityRowShowsStationaryHold(t *testing.T) {
+	events := make(chan bool, 2)
+	var c *canvas
+	point := fyne.NewPos(30, 20)
+	d.DoFromGoroutine(func() {
+		c = newCanvas(fyne.CurrentDevice()).(*canvas)
+		c.OnFocus = func(fyne.Focusable) {}
+		c.OnUnfocus = func() {}
+		row := &fncpnPriorityRow{activation: events}
+		row.ExtendBaseWidget(row)
+		c.SetContent(row)
+		row.Resize(fyne.NewSize(250, 44))
+		c.tapDown(point, 0)
+	}, true)
+	select {
+	case active := <-events:
+		if !active {
+			t.Error("stationary hold did not activate the row")
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("row provided no visual feedback during the stationary hold")
+	}
+	d.DoFromGoroutine(func() {
+		c.tapUp(point, 0, func(fyne.Tappable, *fyne.PointEvent) {}, nil, nil, nil)
+	}, true)
+	select {
+	case active := <-events:
+		if active {
+			t.Error("release left the row active")
+		}
+	default:
+		t.Error("release did not reset the row")
+	}
+}
+
+func TestFnCPNScrollableChoicePriorityRowHold(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		d.DoFromGoroutine(func() {
+			c := newCanvas(fyne.CurrentDevice()).(*canvas)
+			c.OnFocus = func(fyne.Focusable) {}
+			c.OnUnfocus = func() {}
+			row := &fncpnPriorityRow{}
+			row.Text = "Reorder"
+			row.ExtendBaseWidget(row)
+			rows := container.NewVBox(widget.NewLabel("Pinned row"), widget.NewLabel("Other row"), row)
+			for i := 0; i < 20; i++ {
+				rows.Add(widget.NewLabel("More settings"))
+			}
+			scroll := container.NewVScroll(rows)
+			c.SetContent(scroll)
+			scroll.Resize(fyne.NewSize(300, 240))
+			start := scroll.Position().Add(rows.Position()).Add(row.Position()).Add(fyne.NewPos(150, row.Size().Height/2))
+			end := start.SubtractXY(0, 30)
+			drag := func(target fyne.Draggable, event *fyne.DragEvent) { target.Dragged(event) }
+			c.tapDown(start, 0)
+			if held {
+				c.lastTapDown[0] = time.Now().Add(-2 * time.Second)
+			}
+			c.tapMove(end, 0, drag)
+			c.tapUp(end, 0, nil, nil, nil, drag)
+			if held && (row.drags == 0 || scroll.Offset.Y != 0) {
+				t.Errorf("hold: drags=%d scroll=%v", row.drags, scroll.Offset)
+			}
+			if !held && (row.drags != 0 || scroll.Offset.Y <= 0) {
+				t.Errorf("swipe: drags=%d scroll=%v", row.drags, scroll.Offset)
+			}
+		}, true)
+	}
+}

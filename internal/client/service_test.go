@@ -537,15 +537,15 @@ func TestRuntimeServiceWatchesStatus(t *testing.T) {
 }
 
 type recordingRuntime struct {
-	lastCommand     string
-	status          model.ClientStatus
-	adminProxyURL   string
-	fnID            string
-	cookies         []Cookie
-	username        string
-	password        string
-	authorize       func(context.Context, string, []Cookie) error
-	authorizeNative func(context.Context, NativeCredentials) error
+	lastCommand      string
+	status           model.ClientStatus
+	adminProxyURL    string
+	fnID             string
+	cookies          []Cookie
+	username         string
+	password         string
+	authorize        func(context.Context, string, []Cookie) error
+	authorizeNative  func(context.Context, NativeCredentials) error
 	detectAccessCode func() (bool, error)
 }
 

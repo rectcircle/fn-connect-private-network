@@ -1,0 +1,129 @@
+package mobile
+
+import (
+	"math"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+)
+
+type fncpnMotionPoint struct {
+	pos fyne.Position
+	at  time.Time
+}
+type fncpnMotion struct{ points []fncpnMotionPoint }
+
+func (m *fncpnMotion) add(pos fyne.Position, at time.Time) {
+	m.points = append(m.points, fncpnMotionPoint{pos, at})
+	cutoff := at.Add(-100 * time.Millisecond)
+	for len(m.points) > 2 && (m.points[0].at.Before(cutoff) || len(m.points) > 32) {
+		m.points = m.points[1:]
+	}
+}
+func (m *fncpnMotion) velocity(now time.Time) fyne.Delta {
+	if len(m.points) < 2 {
+		return fyne.Delta{}
+	}
+	first, last := m.points[0], m.points[len(m.points)-1]
+	elapsed := last.at.Sub(first.at).Seconds()
+	if now.Sub(last.at) > 80*time.Millisecond || elapsed < .008 {
+		return fyne.Delta{}
+	}
+	clamp := func(v float64) float32 { return float32(math.Max(-6000, math.Min(6000, v))) }
+	return fyne.Delta{DX: clamp(float64(last.pos.X-first.pos.X) / elapsed), DY: clamp(float64(last.pos.Y-first.pos.Y) / elapsed)}
+}
+func (c *canvas) fncpnRecordMotion(id int, pos fyne.Position, at time.Time) {
+	if c.gestureMotion == nil {
+		c.gestureMotion = make(map[int]*fncpnMotion)
+	}
+	if c.gestureMotion[id] == nil {
+		c.gestureMotion[id] = &fncpnMotion{}
+	}
+	c.gestureMotion[id].add(pos, at)
+}
+
+type fncpnCoast struct {
+	animation *fyne.Animation
+	scroll    *container.Scroll
+	owner     fyne.CanvasObject
+	velocity  fyne.Delta
+	previous  fyne.Delta
+	stopped   bool
+}
+
+func (m *fncpnCoast) stop() {
+	m.stopped = true
+	if m.animation != nil {
+		m.animation.Stop()
+	}
+}
+func (c *canvas) fncpnStopMomentum() {
+	for _, m := range c.momentum {
+		m.stop()
+	}
+	c.momentum = nil
+}
+
+// Analytic exponential decay makes distance independent of touch/frame rate.
+func fncpnCoastDistance(velocity float32, elapsed float64) float32 {
+	return velocity * .45 * float32(1-math.Exp(-elapsed/.45))
+}
+func (m *fncpnCoast) advance(elapsed float64) {
+	if m.stopped {
+		return
+	}
+	distance := fyne.Delta{DX: fncpnCoastDistance(m.velocity.DX, elapsed), DY: fncpnCoastDistance(m.velocity.DY, elapsed)}
+	delta := fyne.Delta{DX: distance.DX - m.previous.DX, DY: distance.DY - m.previous.DY}
+	m.previous = distance
+	before := m.scroll.Offset
+	m.scroll.Dragged(&fyne.DragEvent{Dragged: delta})
+	if before == m.scroll.Offset && (math.Abs(float64(delta.DX))+math.Abs(float64(delta.DY)) > .1) {
+		m.stop()
+	}
+}
+func (c *canvas) fncpnReleaseDrag(wid fyne.Draggable, _ *fyne.DragEvent, id int) {
+	// Only scrolling gets inertia. Reordering, text selection and sliders end now.
+	var scroll *container.Scroll
+	switch value := wid.(type) {
+	case *container.Scroll:
+		scroll = value
+	case interface{ ScrollContainer() *container.Scroll }:
+		scroll = value.ScrollContainer()
+	}
+	wid.DragEnd()
+	if scroll == nil || c.gestureMotion[id] == nil {
+		return
+	}
+	velocity := c.gestureMotion[id].velocity(time.Now())
+	switch scroll.Direction {
+	case container.ScrollVerticalOnly:
+		velocity.DX = 0
+	case container.ScrollHorizontalOnly:
+		velocity.DY = 0
+	case container.ScrollNone:
+		return
+	}
+	speed := math.Max(math.Abs(float64(velocity.DX)), math.Abs(float64(velocity.DY)))
+	if speed < 60 {
+		return
+	}
+	duration := time.Duration(math.Min(2.4, .45*math.Log(speed/25)) * float64(time.Second))
+	coast := &fncpnCoast{scroll: scroll, velocity: velocity}
+	if owner, ok := wid.(fyne.CanvasObject); ok {
+		coast.owner = owner
+	}
+	coast.animation = fyne.NewAnimation(duration, func(progress float32) {
+		if coast.stopped {
+			return
+		}
+		if fyne.CurrentApp().Driver().CanvasForObject(coast.owner) != c {
+			coast.stop()
+			return
+		}
+		coast.advance(float64(progress) * duration.Seconds())
+	})
+	coast.animation.Curve = fyne.AnimationLinear
+	c.momentum = append(c.momentum, coast)
+	coast.animation.Start()
+}

@@ -1,0 +1,71 @@
+package mobile
+
+import (
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/widget"
+	"math"
+	"testing"
+	"time"
+)
+
+func TestFnCPNScrollableChoiceVelocityUsesTime(t *testing.T) {
+	now := time.Now()
+	for _, interval := range []int{1, 4, 8, 16} {
+		motion := &fncpnMotion{}
+		for elapsed := 0; elapsed <= 96; elapsed += interval {
+			motion.add(fyne.NewPos(0, -float32(elapsed)), now.Add(time.Duration(elapsed)*time.Millisecond))
+		}
+		velocity := motion.velocity(now.Add(100 * time.Millisecond))
+		if math.Abs(float64(velocity.DY+1000)) > 1 {
+			t.Errorf("%dms events gave velocity=%v", interval, velocity)
+		}
+		if motion.velocity(now.Add(time.Second)) != (fyne.Delta{}) {
+			t.Error("holding after a drag must not keep stale fling velocity")
+		}
+	}
+}
+func TestFnCPNScrollableChoiceMomentumFrameRateAndStop(t *testing.T) {
+	d.DoFromGoroutine(func() {
+		var distance float32
+		for _, frame := range []int{10, 20, 50} {
+			c := newCanvas(fyne.CurrentDevice()).(*canvas)
+			c.OnFocus = func(fyne.Focusable) {}
+			c.OnUnfocus = func() {}
+			rows := container.NewVBox()
+			for i := 0; i < 100; i++ {
+				rows.Add(widget.NewLabel("Content"))
+			}
+			scroll := container.NewVScroll(rows)
+			c.SetContent(scroll)
+			c.content.Resize(fyne.NewSize(300, 240))
+			coast := &fncpnCoast{scroll: scroll, velocity: fyne.Delta{DY: -1000}}
+			for elapsed := frame; elapsed <= 1000; elapsed += frame {
+				coast.advance(float64(elapsed) / 1000)
+			}
+			if frame == 10 {
+				distance = scroll.Offset.Y
+			} else if math.Abs(float64(scroll.Offset.Y-distance)) > 1 {
+				t.Errorf("frame-dependent distance %d: %f != %f", frame, scroll.Offset.Y, distance)
+			}
+			c.momentum = []*fncpnCoast{coast}
+			before := scroll.Offset
+			c.tapDown(fyne.NewPos(10, 10), 0)
+			coast.advance(1.1)
+			if !coast.stopped || scroll.Offset != before {
+				t.Error("new touch must stop the old motion immediately")
+			}
+		}
+	}, true)
+}
+
+func TestFnCPNScrollableChoiceCoastHasGentleTail(t *testing.T) {
+	distance := fncpnCoastDistance(1000, 1)
+	if distance < 350 || distance > 450 {
+		t.Errorf("flick slows too abruptly or travels too far: %v", distance)
+	}
+	tail := fncpnCoastDistance(1000, 2) - distance
+	if tail <= 0 || tail > 100 {
+		t.Errorf("coast tail is abrupt or accelerates: %v", tail)
+	}
+}

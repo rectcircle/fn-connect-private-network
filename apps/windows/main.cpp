@@ -17,6 +17,8 @@
 #include <winrt/Windows.Data.Json.h>
 #include <algorithm>
 #include <array>
+#include <functional>
+#include <cmath>
 #include <cwctype>
 #include <memory>
 #include <string>
@@ -40,7 +42,7 @@ using namespace winrt::Windows::Data::Json;
 namespace {
 constexpr wchar_t kWindowClass[] = L"FnCPN.NativeWindow";
 constexpr wchar_t kAdminWindowClass[] = L"FnCPN.AdminWindow";
-constexpr int kIpcVersion = 5;
+constexpr int kIpcVersion = 9;
 constexpr UINT_PTR kRefreshTimer = 1;
 constexpr UINT kStatusReady = WM_APP + 1;
 constexpr UINT kDaemonReady = WM_APP + 2;
@@ -89,6 +91,7 @@ constexpr int kDiagnosticValue = 1030;
 constexpr int kStatusError = 1031;
 constexpr int kLoginReturn = 1032;
 constexpr int kLoginCancel = 1033;
+constexpr int kSettings = 1041;
 constexpr int kCopyDNSSuffix = 1034;
 constexpr int kAccessCode = 1035, kAccessCodeLabel = 1036;
 constexpr int kOTP = 1037, kOTPLabel = 1038, kTrustDevice = 1039, kLoginBack = 1040;
@@ -112,6 +115,7 @@ HWND g_fnIdLabel{};
 HWND g_usernameLabel{};
 HWND g_passwordLabel{};
 HWND g_retry{};
+HWND g_settings{};
 HWND g_relogin{};
 HWND g_changeServer{};
 HWND g_admin{};
@@ -141,6 +145,7 @@ NOTIFYICONDATAW g_tray{};
 bool g_trayAdded{};
 UINT g_taskbarCreated{};
 std::wstring g_remoteState;
+std::wstring g_remotePath;
 std::wstring g_username;
 std::wstring g_authorizationRequest;
 std::wstring g_adminOrigin;
@@ -200,6 +205,7 @@ struct RefreshResult {
     std::wstring diagnosticJson;
     bool administrator{};
     bool privilegedAvailable{};
+    std::wstring rawPath;
 };
 
 struct PostedPayload { UINT message; void* pointer; std::function<void()> destroy; };
@@ -337,18 +343,19 @@ void WriteU32(std::array<uint8_t, 4>& bytes, uint32_t value) {
 }
 
 DWORD TimeoutForMethod(const wchar_t* method) {
+    if(wcscmp(method,L"cloudflare-entry-candidates")==0 || wcscmp(method,L"set-cloudflare-entry")==0) return 600000;
     if (wcscmp(method, L"authorize-native") == 0 || wcscmp(method, L"watch-client-status") == 0 ||
         wcscmp(method, L"authorization-wait") == 0) return 310000;
-    if (wcscmp(method, L"connect") == 0 || wcscmp(method, L"retry") == 0) return 45000;
+    if (wcscmp(method, L"connect") == 0 || wcscmp(method, L"retry") == 0) return 600000;
     return 30000;
 }
 
-bool TransferExact(HANDLE pipe, void* data, DWORD size, bool write, DWORD timeout) {
+bool TransferExact(HANDLE pipe, void* data, DWORD size, bool write, DWORD timeout, HANDLE cancellation = nullptr) {
     auto* bytes = static_cast<uint8_t*>(data);
     DWORD offset = 0;
     const auto deadline = GetTickCount64() + timeout;
     while (offset < size) {
-        if(g_closing) { SetLastError(ERROR_CANCELLED); return false; }
+        if(g_closing || (cancellation && WaitForSingleObject(cancellation,0)==WAIT_OBJECT_0)) { SetLastError(ERROR_CANCELLED); return false; }
         OVERLAPPED overlapped{};
         overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if(!overlapped.hEvent) return false;
@@ -360,7 +367,8 @@ bool TransferExact(HANDLE pipe, void* data, DWORD size, bool write, DWORD timeou
         if (!started && GetLastError() != ERROR_IO_PENDING) { CloseHandle(overlapped.hEvent); return false; }
         if (!started) {
             const auto now = GetTickCount64();
-            const auto wait = WaitForSingleObject(overlapped.hEvent, now >= deadline ? 0 : static_cast<DWORD>(deadline - now));
+            HANDLE waits[]{overlapped.hEvent,cancellation};
+            const auto wait = WaitForMultipleObjects(cancellation?2:1,waits,FALSE,now >= deadline ? 0 : static_cast<DWORD>(deadline - now));
             if (wait != WAIT_OBJECT_0) {
                 CancelIoEx(pipe, &overlapped);
                 WaitForSingleObject(overlapped.hEvent, INFINITE);
@@ -436,7 +444,7 @@ bool IsSameUserSessionServer(HANDLE pipe) {
     return equal;
 }
 
-JsonObject CallIpc(const wchar_t* method, const JsonObject* parameters = nullptr) {
+JsonObject CallIpc(const wchar_t* method, const JsonObject* parameters = nullptr, std::function<bool(const JsonObject&)> receive = {}, HANDLE cancellation = nullptr) {
     DWORD sessionId = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
     const std::wstring pipeName = L"\\\\.\\pipe\\FnCPN.Client.v1." + std::to_wstring(sessionId)
@@ -471,22 +479,24 @@ JsonObject CallIpc(const wchar_t* method, const JsonObject* parameters = nullptr
     payload.resize(static_cast<size_t>(payloadSize - 1));
     std::array<uint8_t, 4> header{};
     WriteU32(header, static_cast<uint32_t>(payload.size()));
-    const auto timeout = TimeoutForMethod(method);
-    if (!TransferExact(pipe, header.data(), static_cast<DWORD>(header.size()), true, timeout) ||
-        !TransferExact(pipe, payload.data(), static_cast<DWORD>(payload.size()), true, timeout))
+    const auto timeout = receive ? 600000 : TimeoutForMethod(method);
+    if (!TransferExact(pipe, header.data(), static_cast<DWORD>(header.size()), true, timeout, cancellation) ||
+        !TransferExact(pipe, payload.data(), static_cast<DWORD>(payload.size()), true, timeout, cancellation))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(GetLastError()));
-    if (!TransferExact(pipe, header.data(), static_cast<DWORD>(header.size()), false, timeout)) throw winrt::hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+    for (;;) {
+    if (!TransferExact(pipe, header.data(), static_cast<DWORD>(header.size()), false, timeout, cancellation)) throw winrt::hresult_error(HRESULT_FROM_WIN32(GetLastError()));
     const auto responseSize = ReadU32(header);
     if (responseSize == 0 || responseSize > 262144) throw winrt::hresult_error(E_INVALIDARG);
     std::vector<uint8_t> response(responseSize);
-    if (!TransferExact(pipe, response.data(), responseSize, false, timeout)) throw winrt::hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+    if (!TransferExact(pipe, response.data(), responseSize, false, timeout, cancellation)) throw winrt::hresult_error(HRESULT_FROM_WIN32(GetLastError()));
     const int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, reinterpret_cast<const char*>(response.data()), static_cast<int>(response.size()), nullptr, 0);
     if (chars <= 0) throw winrt::hresult_error(E_INVALIDARG);
     std::wstring responseText(static_cast<size_t>(chars), L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, reinterpret_cast<const char*>(response.data()), static_cast<int>(response.size()), responseText.data(), chars);
     auto root = JsonObject::Parse(responseText);
     ValidateEnvelope(root, id);
-    return root;
+    if (!receive || receive(root.GetNamedObject(L"result"))) return root;
+    }
 }
 
 void SetStatus(const std::wstring& state, const std::wstring& identity = {}) {
@@ -544,12 +554,13 @@ void RefreshFromWorker() {
         const auto mtu = JsonInt(result, L"mtu");
         const auto direct = result.GetNamedObject(L"direct", JsonObject{});
         auto refreshed = std::make_unique<RefreshResult>();
-        refreshed->label = LabelForState(state);
+        refreshed->label = state==L"RELAY"&&path==L"cloudflare"?L("Cloudflare 隧道"):LabelForState(state);
+ refreshed->rawPath=path;
         refreshed->fnId = fnId;
         refreshed->state = state;
         refreshed->localWaiting = localWaiting;
         refreshed->username = username;
-        refreshed->path = path == L"local" ? L("局域网直达") : path == L"direct" ? L("IPv6 直连") : path == L"relay" ? L("WSS 中继") : L("未连接");
+        refreshed->path = path==L"cloudflare"?L("Cloudflare 隧道"):path == L"local" ? L("局域网直达") : (path == L"direct"||path==L"ipv6") ? L("IPv6 直连") : (path == L"relay"||path==L"fn-connect") ? L("WSS 中继") : L("未连接");
         refreshed->address = JsonString(result, L"clientAddress", L"-");
         refreshed->nas = JsonString(result, L"nasAddress", L"-");
         refreshed->network = networkInterface.empty() ? L"-" : networkInterface + (mtu > 0 ? L" · MTU " + std::to_wstring(mtu) : L"");
@@ -558,7 +569,7 @@ void RefreshFromWorker() {
         refreshed->administrator = JsonBool(result, L"administrator");
         refreshed->privilege = !refreshed->privilegedAvailable ? L("不可用") : JsonBool(result, L"privilegedDegraded") ? L("降级") : JsonBool(result, L"privilegedActive") ? L("活动") : L("就绪");
         const auto directReason = JsonString(direct, L"reason");
-        refreshed->direct = directReason == L"connected" ? L("直接连接已建立") : directReason == L"no_local_ipv6" ? L("本机网络不支持 IPv6") : directReason == L"no_server_ipv6" ? L("NAS 未提供可用的公网 IPv6") : directReason == L"server_disabled" ? L("NAS 已禁用公网 IPv6 访问") : directReason == L"handshake_failed" ? L("UDP 握手失败，已回退中继") : directReason == L"discovery_failed" ? L("地址发现失败，已使用中继") : directReason.empty() ? L("检测中") : directReason;
+        refreshed->direct = directReason == L"disabled" ? L("已禁用 IPv6 直连") : directReason == L"connected" ? L("直接连接已建立") : directReason == L"no_local_ipv6" ? L("本机网络不支持 IPv6") : directReason == L"no_server_ipv6" ? L("NAS 未提供可用的公网 IPv6") : directReason == L"server_disabled" ? L("NAS 已禁用公网 IPv6 访问") : directReason == L"handshake_failed" ? L("UDP 握手失败，已回退中继") : directReason == L"discovery_failed" ? L("地址发现失败，已使用中继") : directReason.empty() ? L("检测中") : directReason;
         const auto candidateCount = JsonInt(direct, L"candidateCount");
         const auto attemptCount = JsonInt(direct, L"attemptCount");
         refreshed->details = candidateCount ? std::wstring(L("IPv6 候选 ")) + std::to_wstring(candidateCount) + L("，已尝试 ") + std::to_wstring(attemptCount) : L"";
@@ -1035,7 +1046,7 @@ void Layout(HWND window) {
         EnableWindow(g_fnIdInput, !g_loginInFlight && !g_externalAuthorization);
         EnableWindow(g_usernameInput, !g_loginInFlight); EnableWindow(g_passwordInput, !g_loginInFlight);
         EnableWindow(g_loginButton, !g_loginInFlight);
-        ShowControls(false, {GetDlgItem(window, kRefresh), GetDlgItem(window, kExit), g_state, g_connect, g_retry, g_relogin, g_changeServer, g_admin, g_copyDiagnostics, g_openLog, g_openNas, g_repair, g_autostart, g_statusError, g_diagnosticValue, g_diagnosticsLabel, g_dnsLabel, g_dnsValue, g_copyDNSSuffix});
+        ShowControls(false, {GetDlgItem(window, kRefresh), GetDlgItem(window, kExit), g_state, g_settings, g_connect, g_retry, g_relogin, g_changeServer, g_admin, g_copyDiagnostics, g_openLog, g_openNas, g_repair, g_autostart, g_statusError, g_diagnosticValue, g_diagnosticsLabel, g_dnsLabel, g_dnsValue, g_copyDNSSuffix});
         for (int i = 0; i < 7; ++i) ShowControls(false, {g_values[i], g_fieldLabels[i]});
     } else {
         Move(window, g_state, margin, 142, contentWidth, 36);
@@ -1061,9 +1072,11 @@ void Layout(HWND window) {
         Move(window, g_dnsValue, valueX, dnsY, dnsWidth, 26);
         Move(window, g_copyDNSSuffix, valueX + dnsWidth + 6, dnsY, 26, 26);
         EnableWindow(g_copyDNSSuffix, !g_dnsSuffix.empty());
-        Move(window, g_connect, margin, 469, 150, 34);
-        Move(window, g_relogin, margin + 160, 469, 130, 34);
-        Move(window, g_retry, margin + 300, 469, 140, 34);
+        const int actionWidth = (contentWidth - 30) / 4;
+        Move(window, g_connect, margin, 469, actionWidth, 34);
+        Move(window, g_relogin, margin + actionWidth + 10, 469, actionWidth, 34);
+        Move(window, g_retry, margin + (actionWidth + 10) * 2, 469, actionWidth, 34);
+        Move(window, g_settings, margin + (actionWidth + 10) * 3, 469, actionWidth, 34);
         int y = 519;
         if (errorVisible) { Move(window, g_statusError, margin, y, contentWidth, 38); y += 44; }
         Move(window, g_diagnosticsLabel, margin, y, contentWidth, 25); y += 32;
@@ -1080,7 +1093,7 @@ void Layout(HWND window) {
         y += 45;
         Move(window, g_autostart, margin, y, 126, 28); y += 35;
         if (repairVisible) Move(window, g_repair, margin, y, contentWidth, 32);
-        ShowControls(true, {GetDlgItem(window, kExit), g_state, g_connect, g_retry, g_relogin, g_changeServer, g_copyDiagnostics, g_openLog, g_openNas, g_autostart, g_diagnosticValue, g_diagnosticsLabel, GetDlgItem(window, kRefresh)});
+        ShowControls(true, {GetDlgItem(window, kExit), g_state, g_settings, g_connect, g_retry, g_relogin, g_changeServer, g_copyDiagnostics, g_openLog, g_openNas, g_autostart, g_diagnosticValue, g_diagnosticsLabel, GetDlgItem(window, kRefresh)});
         ShowControls(true, {g_dnsLabel, g_dnsValue, g_copyDNSSuffix});
         ShowControls(false, {g_statusError});
         ShowControls(g_configured && g_administrator, {g_admin}); EnableWindow(g_admin, !g_adminOpening);
@@ -1111,8 +1124,8 @@ void SetAutoStart(bool enabled) {
         const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         if (!length || length >= path.size()) { RegCloseKey(key); return; }
         std::wstring value = L"\"" + std::wstring(path.data(), length) + L"\" --background";
-        RegSetValueExW(key, L"FnCPN", 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()), static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
-    } else RegDeleteValueW(key, L"FnCPN");
+        if (RegSetValueExW(key, L"FnCPN", 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()), static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS) { RegCloseKey(key); return; }
+    } else { const auto removed = RegDeleteValueW(key, L"FnCPN"); if (removed != ERROR_SUCCESS && removed != ERROR_FILE_NOT_FOUND) { RegCloseKey(key); return; } }
     RegCloseKey(key);
     g_autoStart = enabled;
     if (g_autostart) SendMessageW(g_autostart, BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1484,6 +1497,7 @@ void ShowAdminWebView(HWND owner, const std::wstring& url) {
             bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
     }
     if (!g_adminWindow) return;
+    SetWindowTextW(g_adminWindow, L("FnCPN 管理后台"));
     ShowWindow(g_adminWindow, SW_RESTORE);
     SetWindowPos(g_adminWindow,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);
     SetForegroundWindow(g_adminWindow);
@@ -1543,6 +1557,7 @@ void ShowAdminWebView(HWND owner, const std::wstring& url) {
                                         return S_OK;
                                     }).Get(), &g_responseToken);
                             }
+
                             g_webView->Navigate(url.c_str());
                             return S_OK;
                         }).Get());
@@ -1561,6 +1576,7 @@ void ShowTrayMenu(HWND window) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (g_autoStart ? MF_CHECKED : 0), 5, L("开机启动"));
     AppendMenuW(menu, MF_STRING, 7, L("官网 · 捐赠"));
+    AppendMenuW(menu, MF_STRING, 8, L("设置"));
     AppendMenuW(menu, MF_STRING, 6, L("退出"));
     POINT point{};
     GetCursorPos(&point);
@@ -1573,9 +1589,12 @@ void ShowTrayMenu(HWND window) {
     if (selected == 3) PostMessageW(window, WM_COMMAND, kRelogin, 0);
     if (selected == 4) PostMessageW(window, WM_COMMAND, kRetry, 0);
     if (selected == 5) SetAutoStart(!g_autoStart);
+    if (selected == 8) PostMessageW(window, WM_COMMAND, kSettings, 0);
     if (selected == 6) PostMessageW(window, WM_COMMAND, kExit, 0);
     if (selected == 7) ShellExecuteW(window, L"open", L"https://fncpn.rectcircle.cn/#donate", nullptr, nullptr, SW_SHOWNORMAL);
 }
+
+#include "settings_native.h"
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     if (g_taskbarCreated && message == g_taskbarCreated) {
@@ -1603,6 +1622,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         AddControl(L"BUTTON", L("刷新"), BS_PUSHBUTTON, kRefresh);
         AddControl(L"BUTTON", L("退出"), BS_PUSHBUTTON, kExit);
         g_retry = AddControl(L"BUTTON", L("重新检测"), BS_PUSHBUTTON, kRetry);
+        g_settings = AddControl(L"BUTTON", L("设置"), BS_PUSHBUTTON, kSettings);
         g_relogin = AddControl(L"BUTTON", L("重新登录"), BS_PUSHBUTTON, kRelogin);
         g_changeServer = AddControl(L"BUTTON", L("更换 NAS"), BS_PUSHBUTTON, kChangeServer);
         g_admin = AddControl(L"BUTTON", L("管理后台"), BS_PUSHBUTTON, kAdmin);
@@ -1635,7 +1655,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         g_loginReturn = AddControl(L"BUTTON", L("返回详情"), BS_PUSHBUTTON, kLoginReturn);
         g_loginCancel = AddControl(L"BUTTON", L("取消"), BS_PUSHBUTTON, kLoginCancel);
         g_loginBack = AddControl(L"BUTTON", L("上一步"), BS_PUSHBUTTON, kLoginBack);
-        static const wchar_t* rowNames[] = {L("连接路径"), L("隧道地址"), L("网络接口"), L("最近握手"), L("特权服务"), L("IPv6 检测"), L"NAS IP"};
+        static const wchar_t* rowNames[] = {L("网络链路"), L("隧道地址"), L("网络接口"), L("最近握手"), L("特权服务"), L("IPv6 检测"), L"NAS IP"};
         for (int i = 0; i < 7; ++i) {
             g_fieldLabels[i] = AddControl(L"STATIC", L(rowNames[i]).c_str(), SS_LEFT | SS_CENTERIMAGE, 1100 + i);
             g_values[i] = AddControl(L"STATIC", L"-", SS_LEFT | SS_CENTERIMAGE, 1200 + i);
@@ -1650,7 +1670,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         SendMessageW(g_autostart, BM_SETCHECK, g_autoStart ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(g_identity, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         SendMessageW(g_state, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
-        for (int id : {kConnect, kRefresh, kExit, kRetry, kRelogin, kChangeServer, kAdmin, kCopyDiagnostics, kCopyDNSSuffix, kOpenLog, kOpenNas, kAutostart, kRepair, kStatusError, kDiagnosticValue, kLoginReturn, kLoginCancel}) SendMessageW(GetDlgItem(window, id), WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        for (int id : {kSettings, kConnect, kRefresh, kExit, kRetry, kRelogin, kChangeServer, kAdmin, kCopyDiagnostics, kCopyDNSSuffix, kOpenLog, kOpenNas, kAutostart, kRepair, kStatusError, kDiagnosticValue, kLoginReturn, kLoginCancel}) SendMessageW(GetDlgItem(window, id), WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         for (int id : {kFnIdLabel, kFnId, kUsernameLabel, kUsername, kPasswordLabel, kPassword, kAccessCodeLabel, kAccessCode, kOTPLabel, kOTP, kTrustDevice, kLoginError, kLogin})
             SendMessageW(GetDlgItem(window, id), WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         for (int i = 0; i < 7; ++i) { SendMessageW(g_values[i], WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE); SendMessageW(g_fieldLabels[i], WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE); }
@@ -1779,6 +1799,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         const auto previousFocus = GetFocus();
         g_busy = false;
         g_remoteState = refreshed->state;
+ g_remotePath=refreshed->rawPath;
         g_lastRemoteCode = refreshed->remoteCode;
         g_localWaiting = refreshed->localWaiting;
         if (g_localWaiting) refreshed->label = L("正在等待局域网访问权限");
@@ -2015,8 +2036,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             g_operationInFlight = true; g_busy = true; g_operationError.clear();
             StartWorker(RepairServiceFromWorker); return 0;
         }
+        case kSettings: OpenNativeSettings(); return 0;
         case kAdmin: {
-            if (!g_administrator || g_adminOpening) return 0;
+            if ((LOWORD(wParam) == kAdmin && !g_administrator) || g_adminOpening) return 0;
             g_adminOpening = true;
             g_adminError.clear();
             StartWorker([] {
@@ -2142,6 +2164,11 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In
     }
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if(g_nativeSettings){
+            auto holder=reinterpret_cast<std::shared_ptr<NativeSettingsState>*>(GetWindowLongPtrW(g_nativeSettings,GWLP_USERDATA));
+            if(holder&&IsWindowVisible((*holder)->choicesWindow)&&(message.hwnd==(*holder)->choicesWindow||IsChild((*holder)->choicesWindow,message.hwnd))&&IsDialogMessageW((*holder)->choicesWindow,&message))continue;
+            if((message.hwnd==g_nativeSettings||IsChild(g_nativeSettings,message.hwnd))&&IsDialogMessageW(g_nativeSettings,&message))continue;
+        }
         if (IsDialogMessageW(window, &message)) continue;
         TranslateMessage(&message);
         DispatchMessageW(&message);

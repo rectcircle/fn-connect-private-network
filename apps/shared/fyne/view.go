@@ -31,7 +31,10 @@ func (chromeLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	iconX := float32(52)
 	objects[1].Move(fyne.NewPos(iconX, 14))
 	objects[1].Resize(fyne.NewSize(28, 28))
-	x := iconX + 38
+	x := iconX
+	if objects[1].Visible() {
+		x += 38
+	}
 	for _, object := range objects[2:] {
 		width := object.MinSize().Width
 		object.Move(fyne.NewPos(x, (56-object.MinSize().Height)/2))
@@ -41,14 +44,18 @@ func (chromeLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 }
 
 type clientView struct {
+	headerTitle                               *widget.Label
+	headerIcon, headerVersion                 fyne.CanvasObject
 	readMu                                    sync.Mutex
 	backend                                   daemonClient
 	background                                func()
 	ctx                                       context.Context
 	cancel                                    context.CancelFunc
 	content                                   fyne.CanvasObject
+	homeMenuEdge                              *homeMenuEdge
 	window                                    fyne.Window
 	actions                                   []*touchButton
+	operations                                int
 	authorization                             authorizationFlow
 	watchCancel                               context.CancelFunc
 	status, message, identity, diagnosticBody *widget.Label
@@ -80,6 +87,7 @@ type clientView struct {
 	diagnosticText                            string
 	editing                                   bool
 	drawer                                    *navigationDrawer
+	settings                                  *nativeSettings
 }
 
 func newClientView(backend daemonClient) *clientView {
@@ -111,7 +119,7 @@ func newClientView(backend daemonClient) *clientView {
 	v.primary.Importance = widget.HighImportance
 	retry := newTouchButton(tr("重新检测"), func() { v.command(client.MethodRetry) })
 	rows := []fyne.CanvasObject{}
-	for _, name := range []string{tr("连接路径"), tr("隧道地址"), tr("网络接口"), tr("最近握手"), "DNS", tr("网络服务"), tr("IPv6 检测"), "NAS IP"} {
+	for _, name := range []string{tr("网络链路"), tr("隧道地址"), tr("网络接口"), tr("最近握手"), "DNS", tr("网络服务"), tr("IPv6 检测"), "NAS IP"} {
 		label := widget.NewLabel(name)
 		label.Importance = widget.LowImportance
 		value := widget.NewLabel("—")
@@ -150,7 +158,7 @@ func newClientView(backend daemonClient) *clientView {
 
 	v.mainScroll = container.NewVScroll(container.New(layout.NewCustomPaddedLayout(12, 12, 16, 16), container.NewVBox(
 		v.identity, v.status, container.New(layout.NewFormLayout(), rows...),
-		container.NewGridWithColumns(2, v.primary, retry), widget.NewLabel(tr("诊断详情")), diagnosticScroll,
+		container.NewGridWithColumns(3, v.primary, retry, newTouchButton(tr("设置"), v.openSettings)), widget.NewLabel(tr("诊断详情")), diagnosticScroll,
 		container.NewGridWithColumns(3, copyReport, logs, refresh), fixedGap(32),
 	)))
 	v.mainPanel = quietScrollView(v.mainScroll, v.mainScroll)
@@ -164,7 +172,10 @@ func newClientView(backend daemonClient) *clientView {
 	title := widget.NewLabelWithStyle("FnCPN", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	versionLabel := widget.NewLabel(version.Current)
 	versionLabel.Importance = widget.LowImportance
-	header := container.New(chromeLayout{}, v.navigation, icon, container.NewThemeOverride(title, textSizeTheme{theme.Current(), 18}), container.NewThemeOverride(versionLabel, textSizeTheme{theme.Current(), 13}))
+	v.headerTitle = title
+	v.headerIcon = icon
+	v.headerVersion = container.NewThemeOverride(versionLabel, textSizeTheme{theme.Current(), 13})
+	header := container.New(chromeLayout{}, v.navigation, icon, container.NewThemeOverride(title, textSizeTheme{theme.Current(), 18}), v.headerVersion)
 	v.mainPanel = container.NewStack(newThemeSurface(theme.ColorNameBackground), v.mainPanel)
 	v.accountPanel = container.NewStack(newThemeSurface(theme.ColorNameBackground), v.accountPanel)
 	v.pages = &pageLayout{progress: 1}
@@ -183,14 +194,18 @@ func newClientView(backend daemonClient) *clientView {
 			messages = notice
 		}
 	}
-	v.content = container.New(appFrameLayout{}, header, widget.NewSeparator(), container.NewBorder(messages, nil, nil, nil, container.NewStack(v.body, v.loading)))
+	v.settings = newNativeSettings(v)
+	pages := container.NewStack(v.body, v.loading, v.settings.panel)
+	v.content = container.New(appFrameLayout{}, header, widget.NewSeparator(), container.NewBorder(messages, nil, nil, nil, pages))
 	if platform, ok := v.backend.(interface{ NativeNavigation() bool }); ok && platform.NativeNavigation() {
-		v.content = container.NewBorder(messages, nil, nil, nil, container.NewStack(v.body, v.loading))
+		v.content = container.NewBorder(messages, nil, nil, nil, pages)
 	}
-	edge := &drawerEdge{view: v}
-	edge.ExtendBaseWidget(edge)
-	if platform, ok := v.backend.(interface{ NativeNavigation() bool }); !ok || !platform.NativeNavigation() {
-		v.content = container.New(drawerEdgeLayout{}, v.content, edge)
+	if platform, ok := v.backend.(interface{ HomeMenuSwipe() bool }); ok && platform.HomeMenuSwipe() {
+		edge := &homeMenuEdge{view: v}
+		edge.ExtendBaseWidget(edge)
+		edge.Hide()
+		v.homeMenuEdge = edge
+		v.content = container.New(homeMenuLayout{}, v.content, edge)
 	}
 	return v
 }
@@ -340,6 +355,10 @@ func (v *clientView) showLogin(change bool) {
 	}
 }
 func (v *clientView) navigate() {
+	if v.settings != nil && v.settings.panel.Visible() {
+		v.settings.back()
+		return
+	}
 	if !v.statusReceived {
 		v.back()
 		return
@@ -394,6 +413,9 @@ func (v *clientView) prepareMenu() {
 		return &button.touchButton
 	}
 	login := func(change bool) {
+		if v.operations > 0 {
+			return
+		}
 		restoreMenu := menuWasExpanded
 		v.execute(func(ctx context.Context) error {
 			if err := v.authorization.cancel(ctx, v.backend); err != nil {
@@ -413,6 +435,7 @@ func (v *clientView) prepareMenu() {
 	v.admin = add(tr("管理后台"), theme.ComputerIcon(), v.openAdmin)
 
 	add(tr("官网 · 捐赠"), theme.HelpIcon(), func() { v.openWebsite() })
+	add(tr("设置"), theme.SettingsIcon(), v.openSettings)
 	add(tr("导出诊断与日志"), theme.DownloadIcon(), v.exportSupport)
 	if platform, ok := v.backend.(interface{ NetworkDebugAvailable() bool }); ok && platform.NetworkDebugAvailable() {
 		add(tr("应用内网络调试"), theme.ComputerIcon(), v.networkDebug)
@@ -483,7 +506,7 @@ func (v *clientView) execute(operation func(context.Context) error) {
 	for _, button := range v.actions {
 		button.Disable()
 	}
-	v.navigation.Disable()
+	v.operations++
 	v.syncBackGesture()
 	v.message.Hide()
 	go func() {
@@ -497,8 +520,11 @@ func (v *clientView) execute(operation func(context.Context) error) {
 			if v.ctx.Err() != nil {
 				return
 			}
-			for _, button := range v.actions {
-				button.Enable()
+			v.operations--
+			if v.operations == 0 {
+				for _, button := range v.actions {
+					button.Enable()
+				}
 			}
 			v.navigation.Enable()
 			v.syncBackGesture()
@@ -516,6 +542,9 @@ func (v *clientView) execute(operation func(context.Context) error) {
 	}()
 }
 func (v *clientView) command(method string) {
+	if v.operations > 0 {
+		return
+	}
 	v.execute(func(ctx context.Context) error {
 		if err := v.backend.Call(ctx, method, nil, nil); err != nil {
 			return err
@@ -624,7 +653,7 @@ func (v *clientView) applyReport(report model.ClientDiagnostics, encoded string)
 		v.diagnosticBody.Importance = importance
 		v.diagnosticBody.Refresh()
 	}
-	v.setLabel(v.diagnosticBody, strings.Join(messages, "\n\n"))
+	v.setLabel(v.diagnosticBody, strings.Join(append(report.ConnectionDetails, messages...), "\n\n"))
 }
 func (v *clientView) showStatus(status model.ClientStatus) {
 	fyne.Do(func() { v.applyStatus(status) })
@@ -637,6 +666,9 @@ func (v *clientView) applyStatus(status model.ClientStatus) {
 	v.current = status
 	names := map[model.ClientState]string{model.ClientUnconfigured: tr("尚未设置"), model.ClientAuthRequired: tr("需要登录"), model.ClientAuthorizing: tr("正在授权"), model.ClientProbing: tr("正在检测"), model.ClientPaused: tr("已断开连接"), model.ClientLocal: tr("已连接 · 局域网"), model.ClientDirect: tr("已连接 · IPv6 直连"), model.ClientRelay: tr("已连接 · FN Connect 中继"), model.ClientReconnecting: tr("正在恢复连接"), model.ClientServerUnavailable: tr("服务端不可用"), model.ClientError: tr("连接异常")}
 	name := names[status.State]
+	if status.State == model.ClientRelay && status.Path == "cloudflare" {
+		name = tr("Cloudflare 隧道")
+	}
 	if name == "" {
 		name = string(status.State)
 	}
@@ -659,14 +691,14 @@ func (v *clientView) applyStatus(status model.ClientStatus) {
 	if v.primary.Text != action {
 		v.primary.SetText(action)
 	}
-	path := map[string]string{"ipv6": tr("IPv6 直连"), "fn-connect": tr("FN Connect 中继"), "local": tr("局域网直达")}[status.Path]
+	path := map[string]string{"ipv6": tr("IPv6 直连"), "fn-connect": tr("FN Connect 中继"), "cloudflare": tr("Cloudflare 隧道"), "local": tr("局域网直达")}[status.Path]
 	if path == "" {
 		path = status.Path
 	}
 	if path == "" {
 		path = "—"
 	}
-	v.setLabel(v.values[tr("连接路径")], path)
+	v.setLabel(v.values[tr("网络链路")], path)
 	iface := status.Interface
 	if iface == "" {
 		iface = "—"
@@ -836,7 +868,7 @@ func (v *clientView) pauseAndExit(ctx context.Context, shouldDisconnect bool) er
 	return nil
 }
 func directReason(reason string) string {
-	names := map[string]string{"no_local_ipv6": tr("当前网络无可用 IPv6 路由"), "no_server_ipv6": tr("NAS 无公网 IPv6"), "server_disabled": tr("NAS 关闭 IPv6 直连"), "handshake_failed": tr("直连握手失败，使用中继"), "cooldown": tr("稍后自动重试直连"), "connected": tr("IPv6 直连已建立"), "local_network": tr("局域网直达"), "probing": tr("正在检测 IPv6"), "discovery_failed": tr("地址发现失败")}
+	names := map[string]string{"disabled": tr("已禁用 IPv6 直连"), "no_local_ipv6": tr("当前网络无可用 IPv6 路由"), "no_server_ipv6": tr("NAS 无公网 IPv6"), "server_disabled": tr("NAS 关闭 IPv6 直连"), "handshake_failed": tr("直连握手失败，使用中继"), "cooldown": tr("稍后自动重试直连"), "connected": tr("IPv6 直连已建立"), "local_network": tr("局域网直达"), "probing": tr("正在检测 IPv6"), "discovery_failed": tr("地址发现失败")}
 	if text, ok := names[reason]; ok {
 		return text
 	}

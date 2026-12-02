@@ -2,14 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	clientcore "github.com/rectcircle/fn-connect-private-network/internal/client"
 	"github.com/rectcircle/fn-connect-private-network/internal/ipc"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
 	"github.com/rectcircle/fn-connect-private-network/internal/version"
@@ -22,7 +26,9 @@ type Reply struct {
 	Error  *model.Error   `json:"error,omitempty"`
 }
 type App struct {
+	settingsWindow     bool
 	ctx                context.Context
+	speedCancel        context.CancelFunc
 	cancel             context.CancelFunc
 	client             ipc.Client
 	mu                 sync.Mutex
@@ -48,6 +54,10 @@ func (a *App) startup(ctx context.Context) {
 	a.startupContext, a.startupCancel = context.WithCancel(a.ctx)
 	a.startupDone = make(chan struct{})
 	desktopApp = a
+	if a.settingsWindow {
+		close(a.startupDone)
+		return
+	}
 	nativeInit()
 	// Package smoke tests never start services or request privileges.
 	if a.smokeResult != "" {
@@ -66,7 +76,7 @@ func (a *App) startup(ctx context.Context) {
 	}()
 }
 func (a *App) ready(context.Context) {
-	if a.smokeResult != "" {
+	if a.smokeResult != "" || a.settingsWindow {
 		return
 	}
 	for _, arg := range platformArguments() {
@@ -100,7 +110,9 @@ func (a *App) shutdown(context.Context) {
 		a.stopPlatformDaemon()
 	}
 
-	nativeDispose()
+	if !a.settingsWindow {
+		nativeDispose()
+	}
 }
 func (a *App) startDaemon() error {
 	if uiPlatform() == "linux" {
@@ -114,7 +126,7 @@ func (a *App) startDaemon() error {
 	return a.startPlatformDaemon()
 }
 
-var allowedMethods = map[string]bool{"diagnose": true, "status": true, "connect": true, "disconnect": true, "retry": true, "continue-remote": true, "authorization-begin": true, "authorization-cancel": true, "authorize-native": true, "detect-access-code": true}
+var allowedMethods = map[string]bool{"cloudflare-entry": true, "cloudflare-entry-report": true, "cloudflare-entry-candidates": true, "entry-selection": true, "cloudflare-address": true, "prepare-cloudflare-entry": true, "prepare-entry-application": true, "set-cloudflare-entry": true, "measurement-preview": true, "link-settings": true, "set-link-settings": true, "build-info": true, "diagnose": true, "status": true, "connect": true, "disconnect": true, "retry": true, "continue-remote": true, "authorization-begin": true, "authorization-cancel": true, "authorize-native": true, "detect-access-code": true}
 
 func (a *App) Call(method string, params map[string]any) Reply {
 	a.mu.Lock()
@@ -130,11 +142,8 @@ func (a *App) Call(method string, params map[string]any) Reply {
 		return Reply{Error: model.NewError(model.ErrorInvalidArgument, "unsupported UI operation", false)}
 	}
 	client := a.client
-	if method == "authorize-native" {
-		client.Timeout = 310 * time.Second
-	} else if method == "connect" || method == "retry" {
-		client.Timeout = 45 * time.Second
-	}
+	client.Timeout = clientcore.LocalOperationTimeout(method)
+
 	var result map[string]any
 	if err := client.Call(a.ctx, method, params, &result); err != nil {
 		return Reply{Error: model.PublicError(err)}
@@ -180,12 +189,75 @@ func (a *App) Info() map[string]any {
 	a.mu.Lock()
 	startupError := a.startupError
 	a.mu.Unlock()
-	return map[string]any{"startupError": startupError, "version": version.Current, "autoStart": nativeAutoStart(), "language": nativeLanguage(), "symbols": nativeSymbols(), "platform": uiPlatform()}
+	return map[string]any{"startupError": startupError, "version": version.Current, "commit": version.Revision, "autoStart": nativeAutoStart(), "language": nativeLanguage(), "symbols": nativeSymbols(), "platform": uiPlatform(), "settingsWindow": a.settingsWindow}
 }
 func (a *App) SetAutoStart(enabled bool) string { return nativeSetAutoStart(enabled) }
 func (a *App) UpdateTray(state, title, action string, needsLogin, busy bool) {
 	nativeTray(state, title, action, needsLogin, busy)
 }
+func (a *App) OpenSettings() Reply {
+	if uiPlatform() == "linux" && !a.settingsWindow {
+		executable, err := os.Executable()
+		if err != nil {
+			return Reply{Error: model.PublicError(err)}
+		}
+		command := exec.CommandContext(a.ctx, executable, "--settings")
+		if err = command.Start(); err != nil {
+			return Reply{Error: model.PublicError(err)}
+		}
+		go func() { _ = command.Wait() }()
+		return Reply{Result: map[string]any{}}
+	}
+	runtime.EventsEmit(a.ctx, "open-settings")
+	runtime.WindowShow(a.ctx)
+	return Reply{Result: map[string]any{}}
+}
+func (a *App) StreamSpeedTest(link string) Reply {
+	return a.streamSettings("speedtest", map[string]string{"link": link}, "speedtest")
+}
+func (a *App) StreamEntry(method string) Reply {
+	if method != "optimize-cloudflare-entry" && method != "optimize-smart-cloudflare" {
+		return Reply{Error: model.NewError(model.ErrorInvalidArgument, "unsupported entry operation", false)}
+	}
+	return a.streamSettings(method, nil, "entry-progress")
+}
+func (a *App) streamSettings(method string, params any, event string) Reply {
+	a.mu.Lock()
+	if a.speedCancel != nil {
+		a.mu.Unlock()
+		return Reply{Error: model.NewError(model.ErrorConflict, "speed test already running", false)}
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.speedCancel = cancel
+	a.mu.Unlock()
+	defer func() { cancel(); a.mu.Lock(); a.speedCancel = nil; a.mu.Unlock() }()
+	rpc := a.client
+	rpc.Timeout = 10 * time.Minute
+	err := rpc.Stream(ctx, method, params, func(payload json.RawMessage) (bool, error) {
+		var status map[string]any
+		if err := json.Unmarshal(payload, &status); err != nil {
+			return false, err
+		}
+		runtime.EventsEmit(a.ctx, event, status)
+		if method == "speedtest" {
+			active, _ := status["active"].(bool)
+			return !active, nil
+		}
+		return status["stage"] == "completed", nil
+	})
+	if err != nil {
+		return Reply{Error: model.PublicError(err)}
+	}
+	return Reply{Result: map[string]any{}}
+}
+func (a *App) CancelSpeedTest() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.speedCancel != nil {
+		a.speedCancel()
+	}
+}
+
 func (a *App) OpenAdmin() Reply {
 	var result map[string]any
 	if err := a.client.Call(a.ctx, "admin-proxy", nil, &result); err != nil {
@@ -222,6 +294,15 @@ func (a *App) OpenNAS(address string) error {
 	return nil
 }
 func (a *App) OpenLogs() error { return uiOpenLogs() }
+
+func (a *App) OpenExternal(address string) error {
+	switch address {
+	case "https://github.com/rectcircle/fn-connect-private-network", "https://github.com/rectcircle/fn-connect-private-network/releases", "https://fncpn.rectcircle.cn/", "https://fncpn.rectcircle.cn/#donate":
+		return uiOpenExternal(address)
+	default:
+		return fmt.Errorf("unsupported external link")
+	}
+}
 
 func (a *App) Copy(text string) error { return runtime.ClipboardSetText(a.ctx, text) }
 func (a *App) Quit() {
@@ -287,6 +368,8 @@ func nativeAction(action string) {
 		a.showMainWindow()
 	case "quit":
 		a.Quit()
+	case "settings":
+		a.OpenSettings()
 	case "homepage":
 		runtime.BrowserOpenURL(a.ctx, "https://fncpn.rectcircle.cn/#donate")
 	default:

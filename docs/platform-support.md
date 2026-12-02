@@ -148,3 +148,14 @@ PC quickBarManager 与鸿蒙智联设备入口不能替代手机连接开关，�
 实名认证开发者账号，通过 HapSign 或 HAP Resigner 获取设备绑定调试签名并安装，通常需要电脑。
 功能已通过云真机调试验证；维护者暂无华为实体设备，跨账号同包名申请 Test Profile 及自行安装
 的完整链路尚未验证，不承诺普通设备直接点击 HAP 即可安装。具体步骤见根 README。
+
+### Cloudflare 入口设置（1.2.0 未公开草稿）
+
+Windows 原生设置、Linux Wails、Android/iOS Fyne 和 HarmonyOS ArkUI 已接入与 macOS/CLI
+相同的 Go 入口服务：五种模式（含 DNS 解析）、IPv4/IPv6 网段及完整地址编辑、候选刷新、实时优选、
+手动结果选择/应用和最近记录。网络链路测试均增加 Cloudflare HTTP 裸测试，确认说明由 Go 返回。
+移动端入口操作依赖系统连接服务可用，界面不私自启动 VPN 或取得授权。
+Nix 复用 Wails 源码，但本轮不更新 vendor 哈希或声称完成 Nix 构建。
+原生包的本轮实际构建边界见验证记录；已有历史验收不代表新界面已通过实机验收。
+
+Android 的入口设置/公共入口测速可先初始化仅命令 Host，不运行自动连接维护，不申请 VPN 权限或创建 TUN。网络快照、物理 DNS、socket 绑定由应用级 PhysicalNetwork 适配器提供；VpnService 存在时额外 protect socket。服务建立后激活原 Host，保留身份、设置与正在使用的 Manager。物理网络回调与应用进程同生命周期，关闭 Activity 不释放服务连接；实际 VPN 移除、撤销和退出仍正常清理。

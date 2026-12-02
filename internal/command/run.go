@@ -58,6 +58,8 @@ func Run(ctx context.Context, arguments []string, environment Environment) int {
 	case "status", "connect", "disconnect", "retry",
 		"authorize", "logout", "forget", "diagnose":
 		err = runClientCommand(ctx, arguments, environment)
+	case "link":
+		err = runLinkCommand(ctx, arguments[1:], environment)
 	case "client":
 		err = runClientProcess(ctx, arguments[1:], environment)
 	case "server":
@@ -304,6 +306,10 @@ func runClientCommand(
 	flags.SetOutput(environment.Stderr)
 	socket := flags.String("socket", defaultClientSocket(), "client daemon socket")
 	jsonOutput := flags.Bool("json", false, "write JSON output")
+	var textOutput bool
+	if arguments[0] == "status" {
+		flags.BoolVar(&textOutput, "text", false, "show connection state and link name")
+	}
 	confirmed := flags.Bool("yes", false, "confirm destructive operation")
 	if err := flags.Parse(arguments[1:]); err != nil {
 		return model.WrapError(model.ErrorInvalidArgument, err.Error(), false, err)
@@ -463,7 +469,26 @@ func runClientCommand(
 	if err := ipcClient.Call(ctx, arguments[0], nil, &status); err != nil {
 		return err
 	}
-	if *jsonOutput || arguments[0] == "status" {
+	if arguments[0] == "status" && textOutput && !*jsonOutput {
+		var link string
+		switch status.Path {
+		case "cloudflare":
+			link = "Cloudflare tunnel"
+		case "fn-connect":
+			link = "FN Connect relay"
+		case "local":
+			link = "Local network"
+		case "ipv6":
+			link = "IPv6 direct"
+		default:
+			link = status.Path
+		}
+		if link != "" {
+			_, err := fmt.Fprintf(environment.Stdout, "%s · %s\n", status.State, link)
+			return err
+		}
+	}
+	if *jsonOutput || arguments[0] == "status" && !textOutput {
 		return writeJSON(environment.Stdout, status)
 	}
 	_, err := fmt.Fprintln(environment.Stdout, status.State)
@@ -979,6 +1004,17 @@ func runServerDaemon(
 		processLogger.Error("monitor private API addresses", "error", monitorErr)
 	}
 	go privateAPI.Run(ctx, platform.DetectLANAddresses, probeEvents, processLogger)
+	relayError := privateAPI.ServeCloudflareRelay(ctx)
+	if relayError != nil {
+		processLogger.Error("serve Cloudflare tunnel", "error", relayError)
+	}
+	executable, exeErr := os.Executable()
+	if exeErr != nil {
+		return exeErr
+	}
+	cloudflared := filepath.Join(filepath.Dir(executable), "..", "third-party", "cloudflared", "cloudflared")
+	go store.RunCloudflare(ctx, cloudflared, server.DefaultPrivateAPIPort, relayError)
+
 	listener, cleanup, err := openHTTPListener(*socketPath)
 	if err != nil {
 		return err
@@ -1075,7 +1111,7 @@ func writeJSON(writer io.Writer, value any) error {
 func printUsage(writer io.Writer) {
 	_, _ = fmt.Fprintln(writer, `usage:
   fncpn version
-  fncpn status [--json]
+  fncpn status [--json | --text]
   fncpn authorize <fn-id>
   fncpn connect
   fncpn disconnect
@@ -1083,6 +1119,11 @@ func printUsage(writer io.Writer) {
   fncpn logout
   fncpn forget --yes
   fncpn diagnose [--json]
+  fncpn link list|reset [--socket PATH] [--json]
+  fncpn link priority ipv6 fn-connect cloudflare
+  fncpn link enable|disable ipv6|fn-connect|cloudflare
+  fncpn link speedtest [--link ipv6|fn-connect|cloudflare|cloudflare-http | --all] [--json]
+  fncpn link cloudflare-entry --help
   fncpn client daemon [--socket PATH] [--privileged-socket PATH] [--config PATH]
   fncpn client privileged-daemon [--socket PATH] [--state-dir PATH]
   fncpn server daemon --socket PATH --state-dir PATH [--privileged-socket PATH]

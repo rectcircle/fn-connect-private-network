@@ -642,14 +642,6 @@ func TestDeviceRegistrationAndConfiguration(t *testing.T) {
 	}
 }
 
-type staticNetworkStatus struct {
-	status model.ServerPrivilegedStatus
-}
-
-func (s staticNetworkStatus) NetworkSnapshot() model.ServerNetworkSnapshot {
-	return model.ServerNetworkSnapshot{Network: s.status, Fresh: true}
-}
-
 type failingNetworkStatus struct {
 	testNetwork
 	snapshot model.ServerNetworkSnapshot

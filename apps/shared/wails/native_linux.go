@@ -119,3 +119,5 @@ func nativeLoginLaunch() bool {
 func nativeNotifyRoot() {
 	_ = exec.Command("notify-send", "FnCPN", fmt.Sprint("Privileged service unavailable. Run fncpn-linux-setup.")).Start()
 }
+
+func uiOpenExternal(address string) error { return exec.Command("xdg-open", address).Run() }

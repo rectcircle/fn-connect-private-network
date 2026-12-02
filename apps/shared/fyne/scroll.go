@@ -40,15 +40,27 @@ func (l *scrollThumbLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) 
 	l.updateThumb(size)
 }
 func (l *scrollThumbLayout) updateThumb(size fyne.Size) {
-	height := l.scroll.Content.MinSize().Height
-	if height <= size.Height {
-		l.thumb.Hide()
-		return
+	if l.scroll.Direction == container.ScrollHorizontalOnly {
+		width := l.scroll.Content.MinSize().Width
+		if width <= size.Width {
+			l.thumb.Hide()
+			return
+		}
+		w := max(float32(24), size.Width*size.Width/width)
+		x := (size.Width - w) * l.scroll.Offset.X / (width - size.Width)
+		l.thumb.Resize(fyne.NewSize(w, 3))
+		l.thumb.Move(fyne.NewPos(x, size.Height-3))
+	} else {
+		height := l.scroll.Content.MinSize().Height
+		if height <= size.Height {
+			l.thumb.Hide()
+			return
+		}
+		h := max(float32(24), size.Height*size.Height/height)
+		y := (size.Height - h) * l.scroll.Offset.Y / (height - size.Height)
+		l.thumb.Resize(fyne.NewSize(3, h))
+		l.thumb.Move(fyne.NewPos(size.Width-4, y))
 	}
-	h := max(float32(24), size.Height*size.Height/height)
-	y := (size.Height - h) * l.scroll.Offset.Y / (height - size.Height)
-	l.thumb.Resize(fyne.NewSize(3, h))
-	l.thumb.Move(fyne.NewPos(size.Width-4, y))
 }
 func newQuietScroll(content fyne.CanvasObject) *fyne.Container {
 	scroll := container.NewVScroll(content)

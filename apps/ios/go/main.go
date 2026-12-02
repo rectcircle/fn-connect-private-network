@@ -19,12 +19,12 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/rectcircle/fn-connect-private-network/apps/ios/bridge/logs"
 	"github.com/rectcircle/fn-connect-private-network/internal/client"
 	"github.com/rectcircle/fn-connect-private-network/internal/clienthost"
 	"github.com/rectcircle/fn-connect-private-network/internal/ipc"
 	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
-	"github.com/rectcircle/fn-connect-private-network/apps/ios/bridge/logs"
 	"github.com/rectcircle/fn-connect-private-network/internal/platform/ios"
 )
 
@@ -148,7 +148,16 @@ func fncpn_start(directory *C.char) *C.char {
 	engine.Logger = privilegedLogger
 	network := iosvpn.NewNetwork()
 	store := client.NewConfigStore(filepath.Join(C.GoString(directory), "client.json"), iosvpn.Secrets{System: sys})
-	manager, err := client.NewManager(client.ManagerOptions{Store: store, Logger: logger, DNSHTTPClient: &http.Client{Transport: &http.Transport{DialContext: engine.DialPrivate}, Timeout: 3 * time.Second}, Discoverer: client.DiscoveryClient{}, Remote: func(id string, cookies []client.Cookie, onCookies func([]client.Cookie) error) (client.RemoteService, error) {
+	var settingsDirectory string
+	if err := sys.Call("settings.directory", nil, &settingsDirectory); err == nil {
+		if err := store.UseSharedLinkSettings(settingsDirectory); err != nil {
+			return C.CString(model.SafeText(err.Error()))
+		}
+	} else {
+		logger.Warn("shared link settings unavailable; preserving provider-local preferences")
+	}
+
+	manager, err := client.NewManager(client.ManagerOptions{MeteredNetwork: func() bool { var cost bool; _ = sys.Call("network.cost", nil, &cost); return cost }, Store: store, Logger: logger, SpeedTestDialContext: engine.DialPrivate, DNSHTTPClient: &http.Client{Transport: &http.Transport{DialContext: engine.DialPrivate}, Timeout: 3 * time.Second}, Discoverer: client.DiscoveryClient{}, Remote: func(id string, cookies []client.Cookie, onCookies func([]client.Cookie) error) (client.RemoteService, error) {
 		u, e := client.DefaultRemoteURL(id)
 		if e != nil {
 			return nil, e
@@ -206,7 +215,7 @@ func fncpn_call(input *C.char) *C.char {
 		result, err := logs.Handle(request)
 		return response(r.ID, result, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), client.LocalOperationTimeout(r.Method))
 	defer cancel()
 	var result json.RawMessage
 	err := h.Call(ctx, r.Method, r.Params, &result)

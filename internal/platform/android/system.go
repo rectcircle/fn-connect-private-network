@@ -85,11 +85,15 @@ func (n *Network) Events(ctx context.Context) <-chan model.NetworkChange {
 }
 func (n *Network) Snapshot() (client.NetworkSnapshot, error) {
 	var info struct {
-		Name      string   `json:"name"`
-		Index     int      `json:"index"`
-		Identity  string   `json:"identity"`
-		Prefixes  []string `json:"prefixes"`
-		Addresses []string `json:"addresses"`
+		Metered            bool     `json:"metered"`
+		Name               string   `json:"name"`
+		Index              int      `json:"index"`
+		Identity           string   `json:"identity"`
+		DataSubscriptionID *int     `json:"dataSubscriptionId"`
+		Transports         []string `json:"transports"`
+		Gateways           []string `json:"gateways"`
+		Prefixes           []string `json:"prefixes"`
+		Addresses          []string `json:"addresses"`
 	}
 	if err := n.System.Call("network.snapshot", nil, &info); err != nil {
 		return client.NetworkSnapshot{}, err
@@ -97,7 +101,7 @@ func (n *Network) Snapshot() (client.NetworkSnapshot, error) {
 	if info.Index <= 0 {
 		return client.NetworkSnapshot{}, errors.New("no physical network")
 	}
-	s := client.NetworkSnapshot{InterfaceName: info.Name, InterfaceIndex: info.Index}
+	s := client.NetworkSnapshot{InterfaceName: info.Name, InterfaceIndex: info.Index, Metered: info.Metered}
 	link := client.PhysicalLink{Name: info.Name, Index: info.Index, Identity: info.Identity}
 	for _, value := range info.Prefixes {
 		p, e := netip.ParsePrefix(value)
@@ -120,6 +124,7 @@ func (n *Network) Snapshot() (client.NetworkSnapshot, error) {
 		}
 	}
 	s.Links = []client.PhysicalLink{link}
+	s.EntryIdentity = entryNetworkIdentity(info.Transports, info.Gateways, s.Prefixes, info.DataSubscriptionID)
 	return s, nil
 }
 func (n *Network) Reachable(ctx context.Context, cfg model.PrivateAPIConfiguration, id string, snapshot client.NetworkSnapshot) (bool, error) {

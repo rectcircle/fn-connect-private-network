@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	localConfigVersion  = 3
+	localConfigVersion  = 5
 	maxLocalConfigSize  = 256 * 1024
 	wireGuardSecret     = privileged.WireGuardSecret
 	cookieSecret        = privileged.CookieSecret
@@ -61,7 +62,9 @@ type SecretStore interface {
 }
 
 type ConfigStore struct {
+	entryOnly    bool
 	path         string
+	sharedLinks  string
 	secrets      SecretStore
 	credentialMu sync.Mutex
 }
@@ -71,6 +74,16 @@ func NewConfigStore(path string, secrets SecretStore) *ConfigStore {
 }
 
 func (s *ConfigStore) Load() (_ *LocalConfig, failure error) {
+	if s.entryOnly {
+		links, err := s.LinkSettings(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		if links.FNID == "" {
+			return nil, nil
+		}
+		return &LocalConfig{FNID: links.FNID}, nil
+	}
 	defer func() {
 		if failure != nil {
 			failure = model.WithOperation(failure, "configuration.load")
@@ -107,7 +120,8 @@ func (s *ConfigStore) Load() (_ *LocalConfig, failure error) {
 	if err := model.DecodeStrict(data, &config); err != nil {
 		return nil, model.WrapError(model.ErrorFailedPrecondition, "invalid client configuration JSON", false, err)
 	}
-	migrate := config.Version == 2
+	previousVersion := config.Version
+	migrate := config.Version == 2 || config.Version == 3 || config.Version == 4
 	if migrate {
 		config.Version = localConfigVersion
 	}
@@ -115,7 +129,7 @@ func (s *ConfigStore) Load() (_ *LocalConfig, failure error) {
 		return nil, err
 	}
 	if migrate {
-		backup := s.path + ".schema-2.backup"
+		backup := fmt.Sprintf("%s.schema-%d.backup", s.path, previousVersion)
 		if err := writeClientFileAtomic(backup, data); err != nil {
 			return nil, err
 		}
@@ -127,6 +141,9 @@ func (s *ConfigStore) Load() (_ *LocalConfig, failure error) {
 }
 
 func (s *ConfigStore) Save(config LocalConfig) (failure error) {
+	if s.entryOnly {
+		return errors.New("entry-only context cannot save client identity")
+	}
 	defer func() {
 		if failure != nil {
 			failure = model.WithOperation(failure, "configuration.save")
@@ -148,7 +165,10 @@ func (s *ConfigStore) Save(config LocalConfig) (failure error) {
 	if err != nil {
 		return fmt.Errorf("encode client config: %w", err)
 	}
-	return writeClientFileAtomic(s.path, append(data, '\n'))
+	if err := writeClientFileAtomic(s.path, append(data, '\n')); err != nil {
+		return err
+	}
+	return s.publishLinkNAS(config.FNID)
 }
 
 func (s *ConfigStore) Clear() (failure error) {
@@ -157,6 +177,19 @@ func (s *ConfigStore) Clear() (failure error) {
 			failure = model.WithOperation(failure, "configuration.clear")
 		}
 	}()
+	if s.sharedLinks != "" {
+		if err := s.publishLinkNAS(""); err != nil {
+			return err
+		}
+		if err := os.Remove(s.linksPath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	for _, sidecar := range []string{s.path + ".links", s.path + ".speedtests"} {
+		if err := os.Remove(sidecar); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
 	if err := os.Remove(s.path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove client config: %w", err)
 	}
@@ -495,6 +528,7 @@ func (s *ConfigStore) SavePrivateAPIConfig(fnID string, cfg model.PrivateAPIConf
 	if err != nil {
 		return err
 	}
+	cfg.SpeedTestKey = "" // Test credentials are fetched for each task, never persisted in the probe cache.
 	data, err := json.Marshal(persistedPrivateAPI{Configuration: cfg, CheckedAt: time.Now().UTC()})
 	if err != nil {
 		return fmt.Errorf("encode private API configuration: %w", err)

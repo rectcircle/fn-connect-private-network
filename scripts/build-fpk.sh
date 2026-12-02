@@ -51,6 +51,10 @@ build_target() {
             -o "$stage/app/server/fncpn" \
             ./cmd/fncpn
     )
+    python3 "$ROOT_DIR/scripts/prepare-cloudflared.py" "$goarch" "$stage/app/third-party/cloudflared"
+    mkdir -p "$stage/app/third-party/fncpn-cf"
+    cp "$ROOT_DIR/internal/cftcp/bpf/algorithm.bpf.c" "$ROOT_DIR/internal/cftcp/bpf/manifest.json" "$ROOT_DIR/internal/cftcp/README.md" "$stage/app/third-party/fncpn-cf/"
+    cp "$ROOT_DIR/packaging/dependencies/fncpn-cf.LICENSE" "$stage/app/third-party/fncpn-cf/LICENSE"
     chmod 0755 "$stage/app/server/fncpn" "$stage/cmd/"*
     (
         cd "$stage"
@@ -65,6 +69,7 @@ build_target() {
     mv "$artifact" "${DIST_DIR}/fncpn-${VERSION}-fnos-${release_arch}.fpk"
 }
 
+python3 "$ROOT_DIR/scripts/check-cloudflare-tcp.py"
 FNPACK_BIN="$(resolve_fnpack)"
 mkdir -p "$BUILD_DIR" "$DIST_DIR"
 ASSET_DIR="${BUILD_DIR}/assets"

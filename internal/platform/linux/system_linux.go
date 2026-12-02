@@ -35,7 +35,7 @@ func NewSystemServerEngine(logger *slog.Logger, stateDirectory string) *ServerEn
 	return NewServerEngine(
 		defaultInterfaceName,
 		fileKeyStore{path: filepath.Join(stateDirectory, "server.key")},
-		systemDeviceManager{},
+		systemDeviceManager{logger: logger},
 		fileForwardingManager{path: ipv4ForwardPath},
 		systemFirewallManager{},
 		fileServerStateStore{
@@ -45,13 +45,13 @@ func NewSystemServerEngine(logger *slog.Logger, stateDirectory string) *ServerEn
 	)
 }
 
-type systemDeviceManager struct{}
+type systemDeviceManager struct{ logger *slog.Logger }
 
 func (systemDeviceManager) Available() bool {
 	return true
 }
 
-func (systemDeviceManager) Apply(
+func (manager systemDeviceManager) Apply(
 	ctx context.Context,
 	interfaceName string,
 	ownerToken string,
@@ -136,6 +136,15 @@ func (systemDeviceManager) Apply(
 		return fmt.Errorf("activate WireGuard interface: %w", err)
 	}
 
+	if err := ensureServerPacing(link); err != nil {
+		logger := manager.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		// Optional optimization: older kernels without sch_fq must keep working.
+		logger.Warn("WireGuard pacing unavailable", "interface", interfaceName, "error", err)
+	}
+
 	client, err := wgctrl.New()
 	if err != nil {
 		cleanup()
@@ -195,6 +204,9 @@ func (systemDeviceManager) Remove(
 			fmt.Sprintf("refusing to delete unowned interface %q", interfaceName),
 			false,
 		)
+	}
+	if err := cleanupOwnedCFRoutes(link); err != nil {
+		return err
 	}
 	if err := netlink.LinkDel(link); err != nil {
 		return fmt.Errorf("delete WireGuard interface: %w", err)

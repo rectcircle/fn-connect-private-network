@@ -230,7 +230,28 @@ func windowsHardwareInterfaces() (map[uint64]bool, error) {
 	return result, nil
 }
 
+// NL_NETWORK_CONNECTIVITY_HINT is available since Windows 10 build 19041,
+// below this project's 19045 minimum. Query the physical interface, not VPN.
+var connectivityHintForInterface = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetNetworkConnectivityHintForInterface")
+
+func windowsMeteredInterface(index int) bool {
+	var hint struct {
+		Level       uint32
+		Cost        uint32
+		Approaching byte
+		Over        byte
+		Roaming     byte
+		Padding     byte
+	}
+	procedure := connectivityHintForInterface
+	if index <= 0 || procedure.Find() != nil {
+		return false
+	}
+	result, _, _ := procedure.Call(uintptr(index), uintptr(unsafe.Pointer(&hint)))
+	return result == 0 && (hint.Cost == 2 || hint.Cost == 3 || hint.Approaching != 0 || hint.Over != 0 || hint.Roaming != 0)
+}
 func enrichPhysicalNetwork(snapshot *NetworkSnapshot) error {
+	snapshot.Metered = windowsMeteredInterface(snapshot.InterfaceIndex)
 	adapters, err := windowsAdapterInfoByLUID()
 	if err != nil {
 		return fmt.Errorf("read Windows physical interface metadata: %w", err)

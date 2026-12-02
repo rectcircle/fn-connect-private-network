@@ -109,8 +109,8 @@ func simulatorHost() (*clienthost.Host, *iosvpn.Engine, error) {
 	network := iosvpn.NewNetwork()
 	store := client.NewConfigStore(filepath.Join(directory, "client.json"), iosvpn.Secrets{System: simulatorSystem{}})
 	manager, err := client.NewManager(client.ManagerOptions{Store: store, Logger: logger,
-		DNSHTTPClient: &http.Client{Transport: &http.Transport{DialContext: engine.DialPrivate}, Timeout: 3 * time.Second},
-		Discoverer:    client.DiscoveryClient{}, Remote: func(id string, cookies []client.Cookie, onCookies func([]client.Cookie) error) (client.RemoteService, error) {
+		SpeedTestDialContext: engine.DialPrivate, DNSHTTPClient: &http.Client{Transport: &http.Transport{DialContext: engine.DialPrivate}, Timeout: 3 * time.Second},
+		Discoverer: client.DiscoveryClient{}, Remote: func(id string, cookies []client.Cookie, onCookies func([]client.Cookie) error) (client.RemoteService, error) {
 			u, err := client.DefaultRemoteURL(id)
 			if err != nil {
 				return nil, err
@@ -205,6 +205,8 @@ func NetworkProbe(ctx context.Context, target string) (string, error) {
 
 func simulatorLogDirectory() (string, error) { return simulatorDirectory() }
 func simulatorBrowserAllowed(target string) error {
+	// Settings is served by this local app host, not by the private NAS tunnel.
+
 	u, err := url.Parse(target)
 	if err != nil {
 		return err
@@ -224,4 +226,12 @@ func simulatorBrowserAllowed(target string) error {
 		return errors.New("模拟器 WebView 不经过应用内隧道；请使用菜单中的应用内网络调试验证私网 HTTP/DNS")
 	}
 	return nil
+}
+
+func simulatorStream(ctx context.Context, method string, params any, receive func(json.RawMessage) (bool, error)) error {
+	host, _, err := simulatorHost()
+	if err != nil {
+		return err
+	}
+	return host.Stream(ctx, method, params, receive)
 }

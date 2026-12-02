@@ -15,7 +15,7 @@ import (
 )
 
 const stateFileName = "state.json"
-const stateVersion = 2
+const stateVersion = 4
 
 type stateDocument struct {
 	Version int               `json:"version"`
@@ -29,6 +29,7 @@ type Store struct {
 }
 
 type NetworkUpdate struct {
+	Cloudflare  *model.CloudflareSettings
 	DNSSuffix   *string
 	OverlayCIDR *string
 	ListenPort  *uint16
@@ -53,16 +54,29 @@ func openStore(dir string) (*Store, model.ServerState, error) {
 		if err := model.DecodeStrict(data, &document); err != nil {
 			return nil, state, fmt.Errorf("decode server state: %w", err)
 		}
-		if document.Version != stateVersion && document.Version != 1 {
+		if document.Version != stateVersion && document.Version != 1 && document.Version != 2 && document.Version != 3 {
 			return nil, state, fmt.Errorf("unsupported state schema version %d", document.Version)
 		}
 		state = document.State
-		if document.Version == 1 {
+		// Missing settings adopt the default; an explicit false remains false.
+		var fields struct {
+			State struct {
+				Settings map[string]json.RawMessage `json:"settings"`
+			} `json:"state"`
+		}
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return nil, state, err
+		}
+		if _, exists := fields.State.Settings["cloudflare"]; !exists {
+			state.Settings.Cloudflare.Enabled = true
+		}
+		state.Settings.Cloudflare = state.Settings.Cloudflare.WithDefaults()
+		if document.Version < stateVersion {
 			if err := validateState(state); err != nil {
 				return nil, state, err
 			}
-			backup := filepath.Join(dir, "state.schema-1.backup.json")
-			if err := writeJSONAtomic(backup, document); err != nil {
+			backup := filepath.Join(dir, fmt.Sprintf("state.schema-%d.backup.json", document.Version))
+			if _, err := writeRawAtomicWith(backup, data, os.Rename, syncDirectory); err != nil {
 				return nil, state, err
 			}
 			if _, err := store.save(state); err != nil {
@@ -77,8 +91,9 @@ func openStore(dir string) (*Store, model.ServerState, error) {
 				return nil, state, statErr
 			}
 		}
-		state = model.ServerState{Settings: model.ServerSettings{OverlayCIDR: DefaultOverlayCIDR, ListenPort: DefaultListenPort}, Devices: []model.Device{}}
+		state = model.ServerState{Settings: model.ServerSettings{OverlayCIDR: DefaultOverlayCIDR, ListenPort: DefaultListenPort, Cloudflare: model.CloudflareSettings{Enabled: true}}, Devices: []model.Device{}}
 	}
+	state.Settings.Cloudflare = state.Settings.Cloudflare.WithDefaults()
 	if err := validateState(state); err != nil {
 		return nil, state, err
 	}
@@ -212,13 +227,17 @@ func writeJSONAtomicWith(
 	if err != nil {
 		return false, err
 	}
+	return writeRawAtomicWith(path, append(data, '\n'), rename, syncDir)
+}
+
+func writeRawAtomicWith(path string, data []byte, rename func(string, string) error, syncDir func(string) error) (bool, error) {
 	file, err := os.CreateTemp(filepath.Dir(path), ".state-*.tmp")
 	if err != nil {
 		return false, err
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	if _, err := file.Write(append(data, '\n')); err != nil {
+	if _, err := file.Write(data); err != nil {
 		return false, err
 	}
 	if err := file.Sync(); err != nil {

@@ -21,3 +21,24 @@ func TestReportDropsIdentitySecretsAndFreeFormErrors(t *testing.T) {
 		t.Fatal("lost useful diagnostic events")
 	}
 }
+
+func TestCloudflareSupportKeepsConnectionEvidenceWithoutSecrets(t *testing.T) {
+	data := string(FilteredLog(`{"msg":"relay WebSocket established","relay_url":"secret","token":"secret","elapsed_ms":123}` + "\n" + `{"msg":"Cloudflare WSS quality observed","rtt_ms":450,"tx_bytes":124,"rx_bytes":425,"healthy":true}` + "\n" + `{"msg":"throughput HTTP response","protocol":"HTTP/2.0","requested_bytes":1048576,"connection_reused":true}`))
+	for _, want := range []string{"relay WebSocket established", "elapsed_ms", "Cloudflare WSS quality observed", "rtt_ms", "tx_bytes", "rx_bytes", "HTTP/2.0", "requested_bytes", "connection_reused"} {
+		if !strings.Contains(data, want) {
+			t.Fatal("missing", want, data)
+		}
+	}
+	if strings.Contains(data, "secret") {
+		t.Fatal(data)
+	}
+}
+
+func TestFilteredLogRedactsOperationTarget(t *testing.T) {
+	raw := `{"operation":"relay.handshake wss://sensitive.trycloudflare.com/relay/v1/wireguard","candidate_ip":"104.16.1.1","candidate_colo":"SIN"}`
+	result := string(FilteredLog(raw))
+	if strings.Contains(result, "sensitive") || !strings.Contains(result, "relay.handshake") ||
+		!strings.Contains(result, "104.16.1.1") || !strings.Contains(result, "SIN") {
+		t.Fatal(result)
+	}
+}

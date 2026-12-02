@@ -2,10 +2,7 @@ package main
 
 import (
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/widget"
-	"image/color"
 	"math"
 	"time"
 )
@@ -122,49 +119,6 @@ func (b *drawerButton) DragEnd() {
 	}
 }
 
-// Leave the outer 32dp to system back. A wider 80dp inner strip is drag-only,
-// so taps still reach buttons and vertical gestures can scroll the page.
-const drawerGestureInset float32 = 32
-const drawerGestureWidth float32 = 80
-
-type drawerEdge struct {
-	widget.BaseWidget
-	view *clientView
-}
-
-func (e *drawerEdge) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(canvas.NewRectangle(color.Transparent))
-}
-func (e *drawerEdge) Dragged(event *fyne.DragEvent) {
-	v := e.view
-	if v.editing || !v.statusReceived {
-		return
-	}
-	v.prepareMenu()
-	if v.drawer != nil {
-		v.drawer.drag(event)
-		if v.drawer.dragDirection == 2 && v.mainScroll != nil {
-			if scroll, ok := any(v.mainScroll).(fyne.Draggable); ok {
-				scroll.Dragged(event)
-			}
-		}
-	}
-}
-func (e *drawerEdge) DragEnd() {
-	if e.view.drawer != nil {
-		e.view.drawer.endDrag()
-	}
-}
-
-type drawerEdgeLayout struct{}
-
-func (drawerEdgeLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
-func (drawerEdgeLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	objects[0].Resize(size)
-	objects[1].Move(fyne.NewPos(drawerGestureInset, 0))
-	objects[1].Resize(fyne.NewSize(min(drawerGestureWidth, max(float32(0), size.Width-drawerGestureInset)), size.Height))
-}
-
 // Track the finger 1:1 while dragging. On release, a short intentional swipe
 // or a recent flick is enough; do not require dragging through half the panel.
 func drawerSettleOpen(start, progress, width, velocity float32, age time.Duration) bool {
@@ -179,4 +133,14 @@ func drawerSettleOpen(start, progress, width, velocity float32, age time.Duratio
 		return false
 	}
 	return progress >= 0.5
+}
+
+// The driver may coast vertical menu content, never the drawer itself.
+func (s *drawerScroll) ScrollContainer() *container.Scroll { return &s.Scroll }
+
+func (b *drawerButton) ScrollContainer() *container.Scroll {
+	if b.view.drawer != nil && b.view.drawer.dragDirection == 2 && b.view.drawer.scroll != nil {
+		return &b.view.drawer.scroll.Scroll
+	}
+	return nil
 }

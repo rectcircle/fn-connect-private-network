@@ -50,7 +50,7 @@ def main():
     go = shutil.which("go")
     if not go:
         fail("Go 1.27.1 must already be installed")
-    env = dict(os.environ, GOTOOLCHAIN="local", CGO_ENABLED="1")
+    env = dict(os.environ, CGO_ENABLED="1")
     if subprocess.check_output([go, "env", "GOVERSION"], env=env, text=True).strip() != "go1.27.1":
         fail("Expected pinned Go 1.27.1; this script never installs Go")
     module = json.loads(subprocess.check_output(

@@ -7,6 +7,7 @@
 #include <libayatana-appindicator/app-indicator.h>
 #endif
 #include <string.h>
+#include <stdlib.h>
 #include "activation_linux.h"
 #ifdef GDK_WINDOWING_WAYLAND
 #include <gdk/gdkwayland.h>
@@ -61,7 +62,7 @@ static gboolean setup(gpointer icon_path){
  GtkWidget *menu=gtk_menu_new();menu_item(menu,label("打开 FnCPN","Open FnCPN"),"show");
  connection=menu_item(menu,label("连接","Connect"),"primary");relogin=menu_item(menu,label("重新登录","Sign in again"),"login");
  autostart=gtk_check_menu_item_new_with_label(label("登录时启动","Launch at login"));g_signal_connect(autostart,"activate",G_CALLBACK(action),"autostart");gtk_menu_shell_append(GTK_MENU_SHELL(menu),autostart);
- menu_item(menu,label("官网 · 捐赠","Website / Donate"),"homepage");menu_item(menu,label("退出","Quit"),"quit");gtk_widget_show_all(menu);
+ menu_item(menu,label("官网 · 捐赠","Website / Donate"),"homepage");menu_item(menu,label("设置","Settings"),"settings");menu_item(menu,label("退出","Quit"),"quit");gtk_widget_show_all(menu);
  app_indicator_set_menu(indicator,GTK_MENU(menu));app_indicator_set_status(indicator,APP_INDICATOR_STATUS_ACTIVE);return G_SOURCE_REMOVE;
 }
 void fn_init(char *icon_path){g_idle_add(setup,g_strdup(icon_path));}
@@ -79,10 +80,11 @@ static gboolean update(gpointer data){TrayState *value=data;if(indicator){
  refreshing=1;gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(autostart),value->auto_start);refreshing=0;
  }g_free(value->state);g_free(value->title);g_free(value->action);g_free(value);return G_SOURCE_REMOVE;}
 void fn_tray(char *state,char *title,char *action_label,int needs_login,int busy,int auto_start){TrayState *value=g_new0(TrayState,1);value->state=g_strdup(state);value->title=g_strdup(title);value->action=g_strdup(action_label);value->needs_login=needs_login;value->busy=busy;value->auto_start=auto_start;g_idle_add(update,value);}
+static void admin_destroyed(GtkWidget *widget,gpointer unused){admin_window=admin_view=NULL;}
 static gboolean open_admin(gpointer address){
- if(!admin_window){admin_window=gtk_window_new(GTK_WINDOW_TOPLEVEL);gtk_window_set_title(GTK_WINDOW(admin_window),label("FnCPN 管理后台","FnCPN Administration"));gtk_window_set_default_size(GTK_WINDOW(admin_window),1000,720);g_signal_connect(admin_window,"delete-event",G_CALLBACK(gtk_widget_hide_on_delete),NULL);
- // A separate WebKit view has no Wails bridge or injected local bindings.
- admin_view=webkit_web_view_new();gtk_container_add(GTK_CONTAINER(admin_window),admin_view);}
+ if(admin_window)gtk_widget_destroy(admin_window);
+ admin_window=gtk_window_new(GTK_WINDOW_TOPLEVEL);gtk_window_set_title(GTK_WINDOW(admin_window),label("FnCPN 管理后台","FnCPN Administration"));gtk_window_set_default_size(GTK_WINDOW(admin_window),900,720);g_signal_connect(admin_window,"destroy",G_CALLBACK(admin_destroyed),NULL);
+ admin_view=webkit_web_view_new();gtk_container_add(GTK_CONTAINER(admin_window),admin_view);
  webkit_web_view_load_uri(WEBKIT_WEB_VIEW(admin_view),(char*)address);gtk_widget_show_all(admin_window);gtk_window_present(GTK_WINDOW(admin_window));g_free(address);return G_SOURCE_REMOVE;
 }
 void fn_admin(char *address){g_idle_add(open_admin,g_strdup(address));}

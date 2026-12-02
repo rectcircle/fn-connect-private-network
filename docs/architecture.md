@@ -424,3 +424,20 @@ Web 会话 schema 2 增加可选长期凭据，保留 schema 1 原样读取；�
 在无 Developer ID 的本地安装模式下，不能把代码签名身份作为唯一安全边界。P0 安全边界依赖 Unix peer credential、目录权限、严格 schema、固定操作集合和参数复验。
 
 DNS 名称解析仅支持 IPv4 A（家庭 DNS、mDNS 及 NAS hostname 入口）。客户端收到 AAAA 查询时本地返回 NOERROR 空答案，不向 NAS 发起请求；DNS API 拒绝非 A 查询。此限制不影响 DIRECT 的 IPv6 UDP 传输。
+
+## Cloudflare 入口与测速边界
+
+入口模式、物理网络身份、流量策略、候选筛选、80/20 推荐、缓存和后台 WSS 检查属于
+`internal/client`；NAS 草稿实验、阶段状态及保存属于 `internal/server`。平台 UI 只展示后端
+`view`/`controls`、收集编辑和确认。推荐先走 daemon 应用预览，再以报告时间和原设置进行
+原子前置校验，不能由 UI 拼装校准元数据或推导重连条件。
+
+`internal/cloudflare.WindowThroughput` 是公共入口、NAS 自测、真实链路共同使用的 HTTP
+窗口引擎；各调用者只提供目标、鉴权/固定拨号及进度适配。旧服务端测速协议是兼容边界，
+不再为它们保留第二套生产客户端引擎。远程准入和数据升级遵守版本契约；其他客户端接入
+复用这些边界，不另写选址、评分或测速状态机。完整行为见 cloudflare-requirements.md。
+
+### 移动端公共入口操作
+
+Android、iOS/iPadOS 与 HarmonyOS 的公共入口配置和优选不启动 VPN。应用侧使用共享 Go 命令核心；实际连接与私网链路测试才进入平台 VPN 生命周期。已有 VPN 运行时，入口操作交给运行中的核心，以保留热切换能力。
+iOS 应用侧仅读取共享 NAS 引用和入口设置，不访问扩展身份或凭据，不保存客户端身份；应用侧入口日志随支持包导出。HarmonyOS 在启动 VPN 扩展前停止应用侧命令核心并释放系统回调，避免两个宿主争用控制通道。持久化 schema 和远程版本准入不变。

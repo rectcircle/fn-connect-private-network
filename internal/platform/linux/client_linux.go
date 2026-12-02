@@ -303,6 +303,8 @@ func (e *ClientEngine) Status() model.ClientPrivilegedStatus {
 				status.MTU = link.Attrs().MTU
 			}
 			for _, p := range device.Peers {
+				status.ReceiveBytes += uint64(max(p.ReceiveBytes, 0))
+				status.TransmitBytes += uint64(max(p.TransmitBytes, 0))
 				if !p.LastHandshakeTime.IsZero() && (status.LastHandshake == nil || p.LastHandshakeTime.After(*status.LastHandshake)) {
 					value := p.LastHandshakeTime
 					status.LastHandshake = &value

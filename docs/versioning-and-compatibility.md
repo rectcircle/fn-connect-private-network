@@ -176,3 +176,50 @@ Windows 安装器通过现有 `FnCPN.Client.v1.<session>` 管道使用维护协�
 
 新版使用 `/api/v1/probe`；`/probe` 在 v1.x.x 中保留相同请求及证明语义，v2.x.x 将废弃。
 新客户端仅在版本化路径返回 404 时尝试旧路径，仍验证 HMAC 绑定的服务端版本并执行统一版本准入。
+
+### 1.2.0 未公开草稿的智能入口验证
+
+智能入口使用独立 `cloudflare-smart.json` schema 1，旧入口文件和身份 schema 不变；升级默认仅把旧固定入口保留为手动，新网络历史不覆盖手动设置。新增本地模式字段、智能优化 IPC 和可选 WSS 共享会话控制均成套打包。未公开草稿可更新本轮协议；公开后若客户端新增服务端要求必须升 MINOR，不能用 PATCH 或功能协商绕过唯一远程准入规则。
+
+共享会话验证包含：旧 1.1.0 客户端头与原二进制转发仍可在新服务端使用；新旧 WSS 共享 UDP 源端口，其他客户端端口隔离，交接凭证过期/重放拒绝；新建失败旧通道继续承载数据；客户端热切换保持本地 UDP 和 WG 对端绑定。模式迁移、网络历史隔离、五条记录上限、活跃传输不探测和低流量持续恶化触发优化由本地测试覆盖。实机长期 TCP/SSH 验收仍需使用配套安装包完成，测试不启动 macOS cloudflared。
+
+### 1.2.0 未公开草稿的测速展示与入口编辑
+
+本地 IPC 升为 9，macOS、daemon、privileged daemon 成套安装；Windows 原生 IPC 常量同步，维护协议 v1 不变。新增结构化 `view`/`controls` 仅用于运行时响应，不写入旧 `cloudflare-entry.json` 报告或 `cloudflare-smart.json`；两者仍为 schema 1。新增 `cloudflare-history-metrics.json` schema 1 保存最近五条记录的指标快照，旧程序不读取该独立可选文件。身份、配置、连接意图与旧模式记录不重置；旧记录没有指标时不补造。
+
+远程业务接口及 HMAC 证明语义不变，测速服务端的旧固定字节、定时下载、接收会话接口继续保留。新增后台表单/测试预览接口与同包管理页面配套，不要求远程旧客户端调用。当前仍是未公开 1.2.0 草稿；正式发布后不得通过 PATCH 引入新的 server 要求。
+
+验收覆盖：原样读取旧 schema 1 身份/入口/智能记录、未知历史指标 schema 不覆盖、未改变设置不触发应用、手动地址 CIDR 边界、不同本地 IPC 拒绝和维护入口稳定。发布检查枚举仓库内所有符合准入规则的正式 v1.x tag，编译其原始 RemoteClient，验证 bootstrap、注册、配置读取/监听、服务重开后重检、设备撤销和私网配置。历史程序生成的 client/server 数据由候选直接升级，并核对身份、地址、配置、连接意图及原始备份；缺少历史源码或没有正式 tag 时失败。真实安装包、OS WireGuard、休眠/漫游及长期业务连接仍按第 6 节验收，不能用主机 HTTP/数据回归替代。
+
+入口选择使用本地 `entry-selection` 查询与设置（auto/performance/saving/manual），macOS 与 daemon/特权组件配套升级为 IPC 9，Windows 原生常量同步且维护协议仍为 v1。四种 UI 模式在后端投影为既有 `cloudflare-smart.json` 的 smart/manual 与 `cloudflare-cellular.json` schema 1 的 auto/on/off，不把新枚举写进旧严格 schema，保留原有身份、固定 IP、历史与连接意图。流量策略延续客户端全局偏好，手动入口仍按 NAS 保留；旧组合会显示为相应的新模式，读取不重写已有文件。模式切换失败恢复原流量偏好，重复选择不触发应用。保留 `cellular-mode` 本地接口供已有内部调用使用，但设置页不再展示独立开关。该功能不新增远程 server 要求，不改变远程准入或 fnOS 数据格式。回归覆盖旧偏好投影、持久化/未知 schema、切换回滚、自动任务取消及手动优选许可。
+
+推荐应用通过 `prepare-entry-application` 由 daemon 校验最新报告、当前网络、原设置和有效结果，返回是否变化、是否需确认及完整应用请求；`set-cloudflare-entry` 再校验报告时间与原设置，拒绝过期或被替换的结果。UI 不生成地址族、校准来源或重连条件。该改动属于同包 IPC 9 未公开草稿。网络记忆只使用已有物理链路身份，不以临时 ARP/路由输出标记网络；旧记录保留，不跨网络自动套用。
+
+CLI 入口命令复用 IPC 9 的模式、地址编辑、测量预览、流式优化和应用接口。未公开草稿新增
+本地只读 `cloudflare-entry-report`；`EntrySnapshot`/`EntryControls`/`EntryHistoryRow` 为共享
+Go 展示类型，导出名称不改变 JSON 契约。不新增远程 server 要求，不修改数据 schema。
+CLI 与 daemon 成套更新；取消关闭 IPC 流，不将用户取消作为失败应用，不修改入口偏好。
+
+其他客户端入口界面复用相同 IPC 9 和 Go 展示/预览接口，不增加远程要求或持久化 schema。
+Windows、Wails、Fyne、ArkUI 只渲染并提交用户输入；移动端桥接和原生流式传输采用 Go 定义的
+操作超时预算，优化、首次连接和长时间测速不受旧短消息超时截断。计费网络状态属于运行时网络
+元数据，不改变已有指纹序列化或覆盖正式用户配置。
+
+### DNS 入口选择与 Cloudflare 诊断
+
+未公开 1.2.0 草稿新增客户端 `entry-selection` 的 dns 方式，各端菜单与 CLI 同步。DNS 偏好按 NAS 存入独立可选 `cloudflare-dns.json` schema 1；原 smart/manual、cellular schema 不变，身份、固定地址及网络历史不重置。未知 DNS schema 拒绝覆盖。降级成套恢复偏好备份；旧程序忽略 DNS 可选文件，不能假定保留新方式的语义。该方式不新增远程要求。
+
+诊断响应增加可选 connectionDetails，仅包含当前连接状态与读取到的计数，不触发测速或探测。支持包仅保留静态事件名和白名单数值，不导出自由文本、令牌或隧道地址。
+
+所有 Cloudflare 建联触发复用 Go 快速入口准备，不在连接前执行带宽测速。参考机房与粗粒度出口区域仅在运行时短期缓存，待补测意图只在进程内保存，复用已有当前网络 profile；快速筛选结果不标为已完成带宽优选。设置页测速维持原有流程，不新增 IPC、远程接口或持久化字段。
+
+Android 原生快照增加可选 transports/gateways，Go 内部 NetworkSnapshot 增加 EntryIdentity 提示，仅参与入口缓存键，不改变实时 NetworkSnapshot.Fingerprint，也不改变远程协议/IPC/持久化 schema。无该可选提示的平台保留旧行为。旧入口历史保留，旧不可逆缓存键不猜测迁移、不跨记录随意套用。
+
+Android 桥接快照新增可选 transports/gateways，Go 投影为仅运行时 EntryIdentity 缓存提示；不变更远程协议或持久化 schema。运行时 Fingerprint 仍使用原接口/会话/DNS 信息，入口复用指纹单独使用稳定提示。新程序不覆盖旧网络哈希记录；旧哈希无法反推组成，升级后可能首次重新筛选一次。没有可靠 Wi-Fi 标识时该提示可能覆盖配置相同的网络，缓存仅提供候选，连接仍验证真实 NAS/WSS/WG。无新增定位权限。
+
+Android 物理网络访问独立于 VpnService；应用内 Host 可先 StartCommands，服务激活时对同一 Manager 调用 Activate 启动连接维护。既有 Host.Start 行为不变，无远程或持久化契约变更、无新增权限。JNI 桥接方法及版本仍为 1；同包本地组件配套构建。入口优化流不调用 service.ensure，真实网络链路测试维持原服务启动策略。
+
+
+Android 快照新增可选 dataSubscriptionId，HarmonyOS 快照新增可选 cellular。字段仅用于本地入口缓存键，桥接协议版本与实时网络指纹不变。旧蜂窝缓存键保留，升级后可在新键下重新选择入口。订阅编号仅在本机参与哈希，不写入诊断日志。Windows 自动计费识别读取系统当前联网配置的连接费用属性，不新增持久化字段。
+
+未公开 1.2.0 草稿在智能入口 profile 中增加可选 preferredIP，分开保存已完成完整优选的入口与最近成功连接的入口。读取已有记录时，带 optimized 标记的入口仍可优先尝试，首次覆盖前保留原优选入口。降级使用配套备份恢复旧 schema 数据。远程协议和本地 IPC 不变。

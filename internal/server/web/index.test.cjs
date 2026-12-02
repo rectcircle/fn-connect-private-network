@@ -10,8 +10,9 @@ const rawScript = sourceHTML
 // The page auto-boots after the layout is available; tests drive it manually.
 const script = rawScript.replace('boot();', '');
 
+const cloudflareFixture = {enabled:true,protocol:'http2',ipVersion:'4',edgeMode:'auto',tcp:{algorithm:'fncpn',source:'default',windowBytes:4194304,pacingBps:5000000}};
 const sample = {
-  settings: {overlayCIDR: '10.253.203.0/24', listenPort: 54789, lanCIDRs: ['192.168.1.0/24']},
+  settings: {cloudflare: cloudflareFixture, overlayCIDR: '10.253.203.0/24', listenPort: 54789, lanCIDRs: ['192.168.1.0/24']},
   network: {fresh: true, network: {active: true}},
   devices: []
 };
@@ -20,6 +21,9 @@ function page(fetch, language = 'zh-CN') {
   const nodes = new Map();
   const node = () => ({
     value: '', textContent: '', dataset: {}, disabled: false, listeners: {}, children: [],
+    classList: {add() {}, remove() {}, toggle() {}},
+    add(item) { this.children.push(item); },
+    querySelector() { return {textContent:''}; },
     attributes: {}, open: false, returnValue: '', isConnected: true,
     focus() { document.activeElement = this; },
     showModal() { this.open = true; },
@@ -34,6 +38,7 @@ function page(fetch, language = 'zh-CN') {
     setAttribute(name, value) { this.attributes[name] = value; },
     getAttribute(name) { return this.attributes[name]; },
     addEventListener(name, handler) { this.listeners[name] = handler; },
+    get elements() { return ['overlayInput', 'portInput', 'lanInput', 'submit'].map(get); },
     querySelectorAll() { return ['overlayInput', 'portInput', 'lanInput', 'submit'].map(get); }
   });
   const get = id => {
@@ -57,7 +62,15 @@ function page(fetch, language = 'zh-CN') {
   };
   const context = vm.createContext({
     location: {pathname: '/app/fncpn'},
-    document, URLSearchParams, AbortController, setTimeout, fetch,
+    document, URLSearchParams, AbortController, setTimeout,
+    Option: function(text,value) { this.textContent=text; this.value=value; },
+    fetch: async (url,options) => {
+      if (url.includes('/admin/cloudflare/')) {
+        const value=url.includes('form-preview') ? {dirty:false,canSave:false,connectionEditable:true,baselineEditable:true,settings:cloudflareFixture,defaults:cloudflareFixture} : url.includes('/ipv6') ? {available:true} : {candidates:[],locations:{}};
+        return {ok:true,json:async()=>value};
+      }
+      return fetch(url,options);
+    },
     navigator: {languages: [language]},
     confirm: () => { throw new Error('native confirm must not be used'); }
   });

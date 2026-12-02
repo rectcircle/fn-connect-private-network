@@ -21,11 +21,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
+	cf "github.com/rectcircle/fn-connect-private-network/internal/cloudflare"
 	"github.com/rectcircle/fn-connect-private-network/internal/ipc"
 	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
@@ -113,6 +115,9 @@ type PhysicalLink struct {
 }
 
 type NetworkSnapshot struct {
+	// EntryIdentity is a platform-supplied stable cache hint, never a live route identity.
+	EntryIdentity  string
+	Metered        bool
 	Links          []PhysicalLink
 	InterfaceName  string
 	InterfaceIndex int
@@ -150,19 +155,24 @@ func (s NetworkSnapshot) Fingerprint() string {
 }
 
 type ManagerOptions struct {
+	// MeteredNetwork is supplied by native adapters when OS path metadata is owned by the platform.
+	MeteredNetwork     func() bool
+	CloudflareResolver cf.Resolver
 	// DNSHTTPClient optionally supplies the private-network transport for DNS and
 	// tunnel health probes. Neither uses its cookie jar.
-	DNSHTTPClient    *http.Client
-	Store            *ConfigStore
-	Discoverer       Discoverer
-	Remote           RemoteFactory
-	Privileged       PrivilegedNetwork
-	Bridge           Bridge
-	Probe            LocalProbe
-	Monitor          NetworkMonitor
-	Authenticator    NativeAuthenticator
-	WebAuthenticator AdminWebAuthenticator
-	AdminWebProbe    func(context.Context, string, []Cookie) error
+	DNSHTTPClient *http.Client
+	// SpeedTestDialContext enters a platform-owned userspace tunnel when required.
+	SpeedTestDialContext func(context.Context, string, string) (net.Conn, error)
+	Store                *ConfigStore
+	Discoverer           Discoverer
+	Remote               RemoteFactory
+	Privileged           PrivilegedNetwork
+	Bridge               Bridge
+	Probe                LocalProbe
+	Monitor              NetworkMonitor
+	Authenticator        NativeAuthenticator
+	WebAuthenticator     AdminWebAuthenticator
+	AdminWebProbe        func(context.Context, string, []Cookie) error
 	// AccessCodeVerify exchanges a user-supplied gateway access code for its
 	// session cookie. When nil, the FN Connect gateway endpoint is used.
 	AccessCodeVerify func(context.Context, string, string) (Cookie, error)
@@ -175,28 +185,55 @@ type ManagerOptions struct {
 }
 
 type Manager struct {
-	control          *nasControlRouter
-	dnsHTTPClient    *http.Client
-	dns              clientDNS
-	mu               sync.RWMutex
-	operation        sync.Mutex
-	store            *ConfigStore
-	discoverer       Discoverer
-	remote           RemoteFactory
-	privileged       PrivilegedNetwork
-	bridge           Bridge
-	probe            LocalProbe
-	monitor          NetworkMonitor
-	authenticator    NativeAuthenticator
-	webAuthenticator AdminWebAuthenticator
-	adminWebProbe    func(context.Context, string, []Cookie) error
-	accessCodeVerify func(context.Context, string, string) (Cookie, error)
-	deviceName       string
-	logger           *slog.Logger
-	handshakeTimeout time.Duration
-	directRetryAfter time.Time
-	direct           model.DirectDiagnostics
-	privateAPIConfig *model.PrivateAPIConfiguration
+	entryRegion       entryRegion
+	pendingEntry      pendingEntryMeasurement
+	cfQuickRelayProbe func(context.Context, string, string) cf.ClientProbe
+	cfEntryTrace      func(context.Context, string) (cf.Area, error)
+	smartProgress     *CloudflareEntryStatus
+	cfPublicProbe     func(context.Context, string) (cf.ClientProbe, error)
+	smartRunning      atomic.Bool
+	smartFailures     int
+	smartSupported    bool
+	smartIdentity     func() string
+	cellularNetwork   func() bool
+	smartMeasure      func(context.Context, func(CloudflareEntryStatus) error, bool, string) error
+	smartMu           sync.Mutex
+	smartState        string
+	smartCancel       context.CancelFunc
+	smartNext         time.Time
+	smartNextNetwork  string
+	smartNextNAS      string
+
+	cfEntryEdit          sync.Mutex
+	measurementActive    atomic.Bool
+	cfResolver           cf.Resolver
+	cfEntryIPv6          func(context.Context, string) bool
+	cfEntryProbe         func(context.Context, string, string, string, []byte) (cf.ClientProbe, error)
+	lastRelayIdentity    string
+	linkRetryAfter       time.Time
+	control              *nasControlRouter
+	dnsHTTPClient        *http.Client
+	speedTestDialContext func(context.Context, string, string) (net.Conn, error)
+	dns                  clientDNS
+	mu                   sync.RWMutex
+	operation            sync.Mutex
+	store                *ConfigStore
+	discoverer           Discoverer
+	remote               RemoteFactory
+	privileged           PrivilegedNetwork
+	bridge               Bridge
+	probe                LocalProbe
+	monitor              NetworkMonitor
+	authenticator        NativeAuthenticator
+	webAuthenticator     AdminWebAuthenticator
+	adminWebProbe        func(context.Context, string, []Cookie) error
+	accessCodeVerify     func(context.Context, string, string) (Cookie, error)
+	deviceName           string
+	logger               *slog.Logger
+	handshakeTimeout     time.Duration
+	directRetryAfter     time.Time
+	direct               model.DirectDiagnostics
+	privateAPIConfig     *model.PrivateAPIConfiguration
 	// nasAddress is the NAS's LAN IPv4 extracted from the private API endpoints.
 	// It is retained even when the LAN probe itself fails: once the VPN tunnel
 	// is up this address is reachable, so it is shown on the client's details
@@ -228,6 +265,7 @@ type Manager struct {
 	lastNetworkFingerprint string
 	// Consecutive failed authenticated probes on an otherwise active tunnel.
 	tunnelHealthFailures int
+	tunnelTraffic        tunnelTrafficEvidence
 	// reconnectRetryAfter holds the earliest time a full reconnect (and its
 	// address discovery) may run again after a recent connect failure. It protects
 	// fnos.net from a reconnect/rediscovery storm when the NAS is unreachable.
@@ -308,10 +346,14 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 		ipv6RouteChecker = hasIPv6RouteTo
 	}
 	return &Manager{
-		dnsHTTPClient: options.DNSHTTPClient,
-		store:         options.Store,
-		control:       control,
-		discoverer:    controlDiscoverer{Discoverer: options.Discoverer, router: control},
+		smartSupported:       true,
+		cellularNetwork:      options.MeteredNetwork,
+		cfResolver:           options.CloudflareResolver,
+		dnsHTTPClient:        options.DNSHTTPClient,
+		speedTestDialContext: options.SpeedTestDialContext,
+		store:                options.Store,
+		control:              control,
+		discoverer:           controlDiscoverer{Discoverer: options.Discoverer, router: control},
 		remote: func(fnID string, cookies []Cookie, onCookies func([]Cookie) error) (RemoteService, error) {
 			remote, err := options.Remote(fnID, cookies, onCookies)
 			if client, ok := remote.(*RemoteClient); err == nil && ok {
@@ -976,7 +1018,12 @@ func (m *Manager) Run(ctx context.Context) {
 	dnsContext, cancelDNS := context.WithCancel(ctx)
 	dnsDone := make(chan struct{})
 	go func() { defer close(dnsDone); m.runDNS(dnsContext) }()
+	smartCtx, cancelSmart := context.WithCancel(ctx)
+	smartDone := make(chan struct{})
+	go func() { defer close(smartDone); m.runSmartEntries(smartCtx) }()
 	m.runCoordinator(ctx)
+	cancelSmart()
+	<-smartDone
 	cancelDNS()
 	<-dnsDone
 	m.operation.Lock()
@@ -1290,12 +1337,16 @@ func (m *Manager) applyWatchedConfiguration(
 		m.clearMaintenanceError()
 		return nil
 	}
+	onlyCloudflare := clientConfigurationsEqual(config.Configuration, normalized)
 	config.Configuration = normalized
 	if err := m.store.Save(*config); err != nil {
 		m.recordMaintenanceError("save_configuration", err)
 		return err
 	}
 	m.clearMaintenanceError()
+	if onlyCloudflare && m.Status().Path != "cloudflare" {
+		return nil
+	}
 	m.logger.Info("client reconnect requested", "reason", "configuration_changed", "device_id", config.DeviceID)
 	if !m.scheduleConnection(workReconcile) {
 		_ = m.reconnect(ctx, *config)
@@ -1587,6 +1638,7 @@ func (m *Manager) maintainHealth(ctx context.Context) {
 			m.tunnelHealthFailures = 0
 		}
 		if healthErr == nil {
+			m.tunnelTraffic.observe(networkStatus, time.Now())
 			healthErr = m.tunnelHealthError(ctx, config)
 			if isAdmissionFailure(healthErr) {
 				m.tunnelHealthFailures = 0
@@ -1599,6 +1651,22 @@ func (m *Manager) maintainHealth(ctx context.Context) {
 			if healthErr == nil {
 				m.tunnelHealthFailures = 0
 			} else if model.AsError(healthErr).Retryable {
+				// Re-read authenticated WG counters: congestion can delay a new HTTP
+				// probe while an existing download is still progressing.
+				latest, latestErr := m.networkStatus(ctx)
+				if ctx.Err() != nil {
+					return
+				}
+				hardErr := clientNetworkHealthError(status.State, latest, latestErr, m.bridge.Connected())
+				if hardErr == nil && m.tunnelTraffic.observe(latest, time.Now()) {
+					m.tunnelHealthFailures = 0
+					m.logger.Warn("tunnel probe delayed; retaining authenticated traffic progress", logging.ErrorAttrs(healthErr)...)
+					return
+				}
+				if hardErr != nil {
+					healthErr = hardErr
+					m.tunnelHealthFailures = tunnelHealthFailureThreshold
+				}
 				m.tunnelHealthFailures++
 				if m.tunnelHealthFailures < tunnelHealthFailureThreshold {
 					m.logger.Warn("tunnel health probe failed; retaining current path",
@@ -1663,7 +1731,17 @@ func (m *Manager) maintainHealth(ctx context.Context) {
 		}
 	}
 
-	if status.State == model.ClientRelay &&
+	links, settingsErr := m.store.loadLinks(config.FNID)
+	if settingsErr != nil {
+		m.recordMaintenanceError("link_settings", settingsErr)
+		return
+	}
+	if status.State == model.ClientDirect && links[0].Link == "fn-connect" && links[0].Enabled && time.Now().After(m.linkRetryAfter) {
+		m.linkRetryAfter = time.Now().Add(5 * time.Minute)
+		_ = m.reconnect(ctx, *config)
+		return
+	}
+	if status.State == model.ClientRelay && linkEnabled(links, "ipv6") && (links[0].Link == "ipv6" || !links[0].Enabled) &&
 		!m.directRetryAfter.IsZero() &&
 		time.Now().After(m.directRetryAfter) {
 		// Address discovery alone must not tear down a working relay.
@@ -1767,6 +1845,7 @@ func (m *Manager) Diagnose(ctx context.Context) model.ClientDiagnostics {
 	m.mu.RUnlock()
 	diagnostics.Direct.LocalPublicIPv6 = snapshot.HasPublicIPv6
 	if configErr == nil && config != nil {
+		diagnostics.ConnectionDetails = m.cloudflareDiagnosticLines(config.FNID, status)
 		diagnostics.FNID = config.FNID
 		diagnostics.ClientAddress = config.Configuration.ClientAddress
 		diagnostics.Administrator = config.Administrator
@@ -2083,6 +2162,17 @@ func (m *Manager) connectWithOptionalConfiguration(
 		return m.fail(selection.err)
 	}
 	local := selection.reachable
+	forced, _ := ctx.Value(forcedLinkKey{}).(string)
+	if forced != "" {
+		local = false
+	}
+	links, settingsErr := m.store.loadLinks(config.FNID)
+	if settingsErr != nil {
+		return m.fail(settingsErr)
+	}
+	if forced != "" {
+		links = []LinkPreference{{forced, true}}
+	}
 	if !local {
 		checkErr := checkRemoteVersion(ctx, remote)
 		if checkErr != nil && model.AsError(checkErr).Code == model.ErrorAuthRequired {
@@ -2182,6 +2272,7 @@ func (m *Manager) connectWithOptionalConfiguration(
 					logger.Warn("using known local configuration after gateway fetch failed",
 						"error", err, "address", config.Configuration.ClientAddress)
 					latest = config.Configuration
+					latest.Cloudflare = model.CloudflareStatus{} // A failed refresh must not revive an expired CF URL.
 					err = nil
 				} else {
 					return m.fail(err)
@@ -2214,6 +2305,12 @@ func (m *Manager) connectWithOptionalConfiguration(
 		logger.Info("client connected", "state", model.ClientLocal, "path", "local", "elapsed_ms", time.Since(connectionStarted).Milliseconds())
 		return nil
 	}
+	if !linkEnabled(links, "ipv6") && !linkEnabled(links, "fn-connect") && !linkEnabled(links, "cloudflare") {
+		if err := m.replaceNetwork(ctx); err != nil {
+			return m.fail(err)
+		}
+		return m.fail(model.NewError(model.ErrorUnavailable, "only local connections are enabled; NAS is not reachable on LAN", true))
+	}
 	logger.Info("FN Connect discovery started")
 	evidence := <-discoveryResults
 	discovery, err := evidence.value, evidence.err
@@ -2229,6 +2326,8 @@ func (m *Manager) connectWithOptionalConfiguration(
 		CandidateCount:  len(candidates),
 	}
 	switch {
+	case !linkEnabled(links, "ipv6"):
+		direct = model.DirectDiagnostics{Reason: "disabled"}
 	case err != nil:
 		direct.Reason = "discovery_failed"
 		direct.LastError = model.PublicError(err)
@@ -2240,12 +2339,14 @@ func (m *Manager) connectWithOptionalConfiguration(
 		// Only probe IPv6 when the current device actually has an IPv6 uplink,
 		// otherwise fall straight through to relay instead of failing a handshake.
 		direct.Reason = "no_local_ipv6"
-	case time.Now().Before(m.directRetryAfter):
+	case forced == "" && time.Now().Before(m.directRetryAfter):
 		direct.Reason = "cooldown"
 		retryAfter := m.directRetryAfter
 		direct.RetryAfter = &retryAfter
 	default:
-		direct.Reason = "probing"
+		// Discovery is not an actual handshake attempt. A higher-priority
+		// relay may connect before tryDirect is ever called.
+		direct.Reason = "not_attempted"
 	}
 	m.setDirectDiagnostics(direct)
 	logger.Info("FN Connect discovery completed", "ipv6_candidates", len(candidates),
@@ -2254,116 +2355,214 @@ func (m *Manager) connectWithOptionalConfiguration(
 		config.Configuration,
 		networkSnapshot.Prefixes,
 	)
+	if forced != "" && m.privateAPIConfig != nil {
+		// A temporary NAS host route makes on-LAN tests use the requested remote tunnel too.
+		for _, endpoint := range m.privateAPIConfig.Endpoints {
+			host, _, err := net.SplitHostPort(endpoint)
+			if err != nil {
+				continue
+			}
+			address, err := netip.ParseAddr(host)
+			if err != nil || !address.Is4() || !address.IsPrivate() {
+				continue
+			}
+			// Only destinations already authorized by the NAS configuration may be routed.
+			for _, value := range config.Configuration.AllowedIPs {
+				prefix, err := netip.ParsePrefix(value)
+				if err == nil && prefix.Contains(address) {
+					allowedIPs = appendUnique(allowedIPs, netip.PrefixFrom(address, 32).String())
+					break
+				}
+			}
+		}
+	}
 	logger.Info("client routes selected", "route_count", len(allowedIPs),
 		"lan_overlap", configurationHasLANOverlap(config.Configuration, networkSnapshot.Prefixes))
 	privateKey, err := m.store.EnsureWireGuardKey(config.FNID)
 	if err != nil {
 		return m.fail(err)
 	}
-	if direct.Reason == "probing" {
-		// Bound the complete direct phase so many stale addresses cannot starve relay.
-		directContext, cancelDirect := context.WithTimeout(ctx, directBudget(ctx))
-		defer cancelDirect()
-		handshakeRemaining := directHandshakeBudget
-		for _, address := range candidates {
-			if directContext.Err() != nil || handshakeRemaining <= 0 {
-				break
-			}
-			plan := clientPlan(
-				config.Configuration,
-				privateKey.String(),
-				"direct",
-				net.JoinHostPort(address.String(), strconv.Itoa(int(config.Configuration.ListenPort))),
-				allowedIPs,
-				1280,
-			)
-			direct.AttemptCount++
-			direct.Endpoint = plan.Endpoint
-			m.setDirectDiagnostics(direct)
-			logger.Info("direct connection attempted", "endpoint", plan.Endpoint)
-			started := time.Now()
-			if m.keepCurrentPlan(ctx, plan, networkSnapshot) {
-				direct.Reason = "connected"
+	tryDirect := func() error {
+		if !linkEnabled(links, "ipv6") {
+			direct.Reason = "disabled"
+		}
+		if direct.Reason == "not_attempted" {
+			direct.Reason = "probing"
+		}
+		if direct.Reason == "probing" {
+			// Bound the complete direct phase so many stale addresses cannot starve relay.
+			directContext, cancelDirect := context.WithTimeout(ctx, directBudget(ctx))
+			defer cancelDirect()
+			handshakeRemaining := directHandshakeBudget
+			for _, address := range candidates {
+				if directContext.Err() != nil || handshakeRemaining <= 0 {
+					break
+				}
+				plan := clientPlan(
+					config.Configuration,
+					privateKey.String(),
+					"direct",
+					net.JoinHostPort(address.String(), strconv.Itoa(int(config.Configuration.ListenPort))),
+					allowedIPs,
+					1280,
+				)
+				direct.AttemptCount++
+				direct.Endpoint = plan.Endpoint
 				m.setDirectDiagnostics(direct)
-				m.publishControlRoute(config, networkSnapshot)
+				logger.Info("direct connection attempted", "endpoint", plan.Endpoint)
+				started := time.Now()
+				if m.keepCurrentPlan(ctx, plan, networkSnapshot) {
+					direct.Reason = "connected"
+					m.setDirectDiagnostics(direct)
+					m.publishControlRoute(config, networkSnapshot)
+					return nil
+				}
+				if directContext.Err() != nil {
+					break
+				}
+				if err := m.replaceNetwork(directContext); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					break
+				}
+				status, applyErr := m.applyPlan(directContext, plan)
+				if applyErr != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					direct.LastError = model.PublicError(applyErr)
+					break
+				}
+				candidateContext, cancelCandidate := context.WithTimeout(directContext, min(3*time.Second, handshakeRemaining))
+				handshakeStarted := time.Now()
+				status, handshakeErr := m.waitForHandshake(candidateContext, status, started)
+				handshakeRemaining -= time.Since(handshakeStarted)
+				cancelCandidate()
+				if handshakeErr != nil {
+					direct.LastError = model.PublicError(model.WithOperation(handshakeErr, "direct.handshake"))
+					logger.Warn("direct connection failed; trying next path", logging.ErrorAttrs(
+						model.WithOperation(handshakeErr, "direct.handshake"))...)
+					// The next candidate/fallback owns replacement and cleanup; doing it
+					// here as well would remove the same network twice.
+					continue
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err := m.commitConnection(ctx, func() {
+					m.lastPlan = &plan
+					m.lastNetworkFingerprint = networkSnapshot.Fingerprint()
+					direct.Reason = "connected"
+					direct.LastError = nil
+					m.directRetryAfter = time.Time{}
+					m.setDirectDiagnostics(direct)
+					m.setNetworkStatus(
+						model.ClientDirect,
+						"ipv6",
+						status,
+					)
+					m.publishControlRoute(config, networkSnapshot)
+				}); err != nil {
+					return err
+				}
+				logger.Info("client connected", "state", model.ClientDirect, "path", "ipv6",
+					"interface", status.Interface, "mtu", status.MTU,
+					"elapsed_ms", time.Since(connectionStarted).Milliseconds())
 				return nil
 			}
-			if directContext.Err() != nil {
-				break
-			}
-			if err := m.replaceNetwork(directContext); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				break
-			}
-			status, applyErr := m.applyPlan(directContext, plan)
-			if applyErr != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				direct.LastError = model.PublicError(applyErr)
-				break
-			}
-			candidateContext, cancelCandidate := context.WithTimeout(directContext, min(3*time.Second, handshakeRemaining))
-			handshakeStarted := time.Now()
-			status, handshakeErr := m.waitForHandshake(candidateContext, status, started)
-			handshakeRemaining -= time.Since(handshakeStarted)
-			cancelCandidate()
-			if handshakeErr != nil {
-				direct.LastError = model.PublicError(model.WithOperation(handshakeErr, "direct.handshake"))
-				logger.Warn("direct connection failed; trying next path", logging.ErrorAttrs(
-					model.WithOperation(handshakeErr, "direct.handshake"))...)
-				// The next candidate/fallback owns replacement and cleanup; doing it
-				// here as well would remove the same network twice.
-				continue
-			}
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return m.fail(ctx.Err())
 			}
-			if err := m.commitConnection(ctx, func() {
-				m.lastPlan = &plan
-				m.lastNetworkFingerprint = networkSnapshot.Fingerprint()
-				direct.Reason = "connected"
-				direct.LastError = nil
-				m.directRetryAfter = time.Time{}
-				m.setDirectDiagnostics(direct)
-				m.setNetworkStatus(
-					model.ClientDirect,
-					"ipv6",
-					status,
-				)
-				m.publishControlRoute(config, networkSnapshot)
-			}); err != nil {
-				return err
+			direct.Reason = "handshake_failed"
+		}
+		if direct.Reason != "server_disabled" && !time.Now().Before(m.directRetryAfter) {
+			// Also revisit empty/stale discovery results while the physical network is unchanged.
+			m.directRetryAfter = time.Now().Add(5 * time.Minute)
+			retryAfter := m.directRetryAfter
+			direct.RetryAfter = &retryAfter
+		}
+		m.setDirectDiagnostics(direct)
+		logger.Info("direct path unavailable", "reason", direct.Reason, "attempts", direct.AttemptCount,
+			"endpoint", direct.Endpoint, "retry_after", direct.RetryAfter)
+
+		return &directPathError{reason: direct.Reason, cause: model.NewError(model.ErrorUnavailable, directFailureMessage(direct.Reason), true)}
+	}
+	logger.Info("evaluating remote links", "preferences", links)
+	var lastError error
+	for _, preference := range links {
+		if !preference.Enabled {
+			continue
+		}
+		switch preference.Link {
+		case "ipv6":
+			lastError = tryDirect()
+		case "fn-connect":
+			lastError = m.establishRelay(ctx, config, discovery, networkSnapshot, privateKey.String(), allowedIPs)
+		case "cloudflare":
+			cf := configuration.Cloudflare
+			if cf.Enabled && (cf.State != "ready" || cf.InstanceID == "" || cf.RelayURL == "") {
+				cf, err = prepareCloudflare(ctx, remote, config.DeviceID)
+				if err != nil {
+					lastError = err
+					break
+				}
 			}
-			logger.Info("client connected", "state", model.ClientDirect, "path", "ipv6",
-				"interface", status.Interface, "mtu", status.MTU,
-				"elapsed_ms", time.Since(connectionStarted).Milliseconds())
+			if !cf.Enabled || cf.State != "ready" || cf.InstanceID == "" {
+				message, reason := "NAS 的 Cloudflare 隧道尚未就绪", "cloudflare_not_ready"
+				if !cf.Enabled {
+					message = "NAS 未启用 Cloudflare 隧道"
+					reason = "cloudflare_disabled"
+				}
+				if forced == "" {
+					// A skipped optional path does not replace an earlier failure.
+					logger.Info("Cloudflare path skipped", "reason", reason, "tunnel_state", cf.State)
+					continue
+				}
+				lastError = &unavailableLinkError{reason: reason, message: message}
+				break
+			}
+			if err := model.ValidateCloudflareRelayURL(cf.RelayURL); err != nil {
+				lastError = model.NewError(model.ErrorProtocol, err.Error(), false)
+				break
+			}
+			cfContext, entryErr := m.cloudflareDestination(ctx, config.FNID, cf.RelayURL)
+			if entryErr != nil {
+				lastError = entryErr
+				break
+			}
+			lastError = m.connectCloudflareCandidates(cfContext, config, networkSnapshot, privateKey.String(), allowedIPs, cf)
+		}
+		if lastError == nil {
 			return nil
 		}
-		if ctx.Err() != nil {
-			return m.fail(ctx.Err())
+		if ctx.Err() != nil || isAdmissionFailure(lastError) || forced != "" {
+			return m.fail(lastError)
 		}
-		direct.Reason = "handshake_failed"
+		if preference.Link == "cloudflare" {
+			logger.Warn("Cloudflare path failed; trying next enabled path", logging.ErrorAttrs(lastError)...)
+		}
 	}
-	if direct.Reason != "server_disabled" && !time.Now().Before(m.directRetryAfter) {
-		// Also revisit empty/stale discovery results while the physical network is unchanged.
-		m.directRetryAfter = time.Now().Add(5 * time.Minute)
-		retryAfter := m.directRetryAfter
-		direct.RetryAfter = &retryAfter
+	if lastError == nil {
+		lastError = model.NewError(model.ErrorUnavailable, "没有可用的已启用远程链路", true)
 	}
-	m.setDirectDiagnostics(direct)
-	logger.Info("direct path unavailable", "reason", direct.Reason, "attempts", direct.AttemptCount,
-		"endpoint", direct.Endpoint, "retry_after", direct.RetryAfter)
+	return m.fail(lastError)
+}
 
+func (m *Manager) establishRelay(ctx context.Context, config LocalConfig, discovery Discovery, networkSnapshot NetworkSnapshot, privateKey string, allowedIPs []string) error {
 	relayURL, err := relayURLFromDiscovery(config.FNID, discovery)
 	if err != nil {
 		return m.fail(err)
 	}
+	return m.establishRelayPath(ctx, config, networkSnapshot, privateKey, allowedIPs, relayURL, "fn-connect", relayURL, true)
+}
+
+func (m *Manager) establishRelayPath(ctx context.Context, config LocalConfig, networkSnapshot NetworkSnapshot, privateKey string, allowedIPs []string, relayURL, link, identity string, authenticated bool) error {
+	connectionStarted := time.Now()
+	logger := logging.FromContext(ctx, m.logger).With("fn_id", config.FNID, "device_id", config.DeviceID, "link", link)
 	// A same-plan manual check must preserve a healthy relay bridge and tunnel.
-	if m.lastPlan != nil && m.lastPlan.Mode == "relay" {
-		plan := clientPlan(config.Configuration, privateKey.String(), "relay", m.lastPlan.Endpoint, allowedIPs, 1280)
+	if m.lastPlan != nil && m.lastPlan.Mode == "relay" && m.lastRelayIdentity == identity {
+		plan := clientPlan(config.Configuration, privateKey, "relay", m.lastPlan.Endpoint, allowedIPs, 1280)
 		if m.keepCurrentPlan(ctx, plan, networkSnapshot) {
 			m.publishControlRoute(config, networkSnapshot)
 			return nil
@@ -2372,14 +2571,22 @@ func (m *Manager) connectWithOptionalConfiguration(
 	if err := m.replaceNetwork(ctx); err != nil {
 		return m.fail(err)
 	}
-	relayContext, cancelRelay := context.WithTimeout(ctx, relayPhaseTimeout)
+	relayBudget := relayPhaseTimeout
+	if selection, _ := ctx.Value(cloudflareDestinationKey{}).(*cfDialSelection); selection != nil && (selection.network != "" || selection.quick != nil) {
+		// Keep a short budget for each alternate, without timing out a viable
+		// single-entry reconnect earlier than before.
+		relayBudget = max(relayBudget, time.Duration(len(selection.ips))*5*time.Second)
+	}
+	relayContext, cancelRelay := context.WithTimeout(ctx, relayBudget)
 	defer cancelRelay()
 	logger.Info("relay path selected", "relay_url", model.SafeURL(relayURL))
-	endpoint, err := m.bridge.Start(relayContext, relayURL, func() ([]Cookie, error) {
-		return m.store.LoadCookies(config.FNID)
-	}, func(before, after []Cookie) error {
-		return m.store.MergeCookies(config.FNID, before, after)
-	})
+	var provider CookieProvider
+	var saveCookies []func([]Cookie, []Cookie) error
+	if authenticated {
+		provider = func() ([]Cookie, error) { return m.store.LoadCookies(config.FNID) }
+		saveCookies = append(saveCookies, func(before, after []Cookie) error { return m.store.MergeCookies(config.FNID, before, after) })
+	}
+	endpoint, err := m.bridge.Start(relayContext, relayURL, provider, saveCookies...)
 	if err != nil {
 		return m.fail(model.NormalizeError(
 			err,
@@ -2390,7 +2597,7 @@ func (m *Manager) connectWithOptionalConfiguration(
 	}
 	plan := clientPlan(
 		config.Configuration,
-		privateKey.String(),
+		privateKey,
 		"relay",
 		endpoint,
 		allowedIPs,
@@ -2418,17 +2625,25 @@ func (m *Manager) connectWithOptionalConfiguration(
 	}
 	if err := m.commitConnection(ctx, func() {
 		m.lastPlan = &plan
+		m.lastRelayIdentity = identity
+		if _, shared := ctx.Value(sharedRelayDialKey{}).(sharedRelayDial); shared {
+			if actual := actualRelayDestination(ctx); actual != "" {
+				if prefix, _, ok := strings.Cut(identity, "shared:"); ok {
+					m.lastRelayIdentity = prefix + "shared:" + actual
+				}
+			}
+		}
 		m.lastNetworkFingerprint = networkSnapshot.Fingerprint()
 		m.setNetworkStatus(
 			model.ClientRelay,
-			"fn-connect",
+			link,
 			status,
 		)
 		m.publishControlRoute(config, networkSnapshot)
 	}); err != nil {
 		return err
 	}
-	logger.Info("client connected", "state", model.ClientRelay, "path", "fn-connect",
+	logger.Info("client connected", "state", model.ClientRelay, "path", link,
 		"interface", status.Interface, "mtu", status.MTU,
 		"elapsed_ms", time.Since(connectionStarted).Milliseconds())
 	return nil
@@ -2510,7 +2725,7 @@ func selectClientConfiguration(
 		return model.ClientConfiguration{}, false, model.WithOperation(
 			model.WrapError(model.ErrorFailedPrecondition, "stored WireGuard configuration is invalid", false, err), "configuration.validate")
 	}
-	if clientConfigurationsEqual(current, received) {
+	if clientConfigurationsEqual(current, received) && cloudflareConfigurationsEqual(current.Cloudflare, received.Cloudflare) {
 		return current, false, nil
 	}
 	return received, true, nil
@@ -3292,4 +3507,25 @@ func checkRemoteVersion(ctx context.Context, remote RemoteService) error {
 		return err
 	}
 	return version.Check(version.Current, bootstrap.ServerVersion)
+}
+
+func directFailureMessage(reason string) string {
+	switch reason {
+	case "no_local_ipv6":
+		return "本机没有到 NAS 的可用 IPv6 路由"
+	case "no_server_ipv6":
+		return "NAS 未提供可用的公网 IPv6"
+	case "server_disabled":
+		return "NAS 已禁用公网 IPv6 访问"
+	case "discovery_failed":
+		return "无法获取 NAS 的 IPv6 链路信息"
+	case "handshake_failed":
+		return "IPv6 直连握手失败，请检查 NAS 的 IPv6 可达性"
+	default:
+		return "IPv6 直连未能建立，请检查网络后重试"
+	}
+}
+
+func cloudflareConfigurationsEqual(a, b model.CloudflareStatus) bool {
+	return a.Enabled == b.Enabled && a.State == b.State && a.RelayURL == b.RelayURL && a.InstanceID == b.InstanceID
 }

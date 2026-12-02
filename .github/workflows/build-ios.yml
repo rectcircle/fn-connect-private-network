@@ -27,7 +27,6 @@ jobs:
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.0.app/Contents/Developer
-      GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@v5
         with:

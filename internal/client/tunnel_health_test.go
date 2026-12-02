@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -193,7 +194,10 @@ func TestTunnelHealthAdmissionFailureIsNotDebounced(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m, n := healthManager(t)
 		m.tunnelHealthFailures = 1
+		n.status.ReceiveBytes = 10000
+		m.tunnelTraffic.observe(n.status, time.Now())
 		m.dnsHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			n.status.ReceiveBytes += 4096
 			return nil, model.NewError(model.ErrorVersionIncompatible, "incompatible server", false)
 		})}
 		m.maintainHealth(t.Context())
@@ -223,4 +227,90 @@ func TestTunnelHealthProbeTimeoutRemainsBounded(t *testing.T) {
 			t.Fatalf("probe budget = %v, want %v", elapsed, want)
 		}
 	})
+}
+
+func TestTunnelTransportUsesAssignedSourceForExistingAndFreshConnections(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer server.Close()
+	transport, err := tunnelHTTPTransport("127.0.0.1/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: time.Second}
+	// An existing healthy connection must not prevent new requests during testing,
+	// including a new socket after a route/tunnel has been replaced.
+	for _, fresh := range []bool{false, false, true} {
+		if fresh {
+			transport.CloseIdleConnections()
+		}
+		response, err := client.Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+	}
+	// A reachable physical destination must not mask a missing VPN source.
+	missing, err := tunnelHTTPTransport("192.0.2.250/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer missing.CloseIdleConnections()
+	if response, err := (&http.Client{Transport: missing, Timeout: time.Second}).Get(server.URL); err == nil {
+		response.Body.Close()
+		t.Fatal("unassigned VPN source silently bypassed")
+	}
+}
+
+func TestDownloadingTunnelSurvivesProbeTimeoutButIdleFailureStillRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, n := healthManager(t)
+		n.status.ReceiveBytes = 10000
+		progress := true
+		m.dnsHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			if progress {
+				n.status.ReceiveBytes += 4096
+			}
+			return nil, errors.New("probe timed out under congestion")
+		})}
+		for range 3 {
+			m.maintainHealth(t.Context())
+			time.Sleep(time.Second)
+			if m.Status().State != model.ClientDirect || n.applies.Load() != 0 || n.removes.Load() != 0 || m.tunnelHealthFailures != 0 {
+				t.Fatal("active download was torn down")
+			}
+		}
+		progress = false
+		time.Sleep(tunnelTrafficGrace)
+		m.maintainHealth(t.Context())
+		if m.tunnelHealthFailures != 1 {
+			t.Fatal("stale traffic evidence masked outage")
+		}
+		m.maintainHealth(t.Context())
+		if m.Status().State != model.ClientRelay || n.applies.Load() == 0 {
+			t.Fatal("idle outage did not recover")
+		}
+	})
+}
+func TestTunnelTrafficEvidenceRejectsKeepalivesAndCounterReset(t *testing.T) {
+	now := time.Now()
+	e := tunnelTrafficEvidence{}
+	s := model.ClientPrivilegedStatus{Active: true, Interface: "utun4", ListenPort: 1234, ReceiveBytes: 1000000}
+	if e.observe(s, now) {
+		t.Fatal("old accumulated traffic accepted as new")
+	}
+	for range 20 {
+		s.ReceiveBytes += 32
+		if e.observe(s, now) {
+			t.Fatal("keepalive treated as download")
+		}
+	}
+	s.ReceiveBytes += 4096
+	if !e.observe(s, now) {
+		t.Fatal("authenticated progress ignored")
+	}
+	s.ReceiveBytes = 0
+	if e.observe(s, now) {
+		t.Fatal("new device inherited progress")
+	}
 }

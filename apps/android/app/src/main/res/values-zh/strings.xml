@@ -12,6 +12,8 @@
     <string name="state_local">已连接 · 局域网</string>
     <string name="state_direct">已连接 · 直连</string>
     <string name="state_relay">已连接 · 中继</string>
+    <string name="state_cloudflare">已连接 · Cloudflare 隧道</string>
+    <string name="state_fn_connect">已连接 · FN Connect 中继</string>
     <string name="state_reconnecting">正在重连</string>
     <string name="state_probing">正在检测连接</string>
     <string name="state_auth">需要登录</string>
@@ -20,4 +22,5 @@
     <string name="admin_failed">管理后台加载失败，请重试。</string>
     <string name="retry">重试</string>
     <string name="browser_missing">未找到可用浏览器。</string>
+    <string name="opening_settings">正在打开设置…</string>
 </resources>

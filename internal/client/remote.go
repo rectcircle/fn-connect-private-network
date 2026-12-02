@@ -142,6 +142,15 @@ func (c *RemoteClient) Configuration(
 	return result, err
 }
 
+func (c *RemoteClient) ActivateCloudflare(ctx context.Context, deviceID string) (model.ClientConfiguration, error) {
+	var result model.ClientConfiguration
+	err := c.call(ctx, http.MethodPost, "/api/v1/devices/"+url.PathEscape(deviceID)+"/config",
+		struct {
+			ActivateLink string `json:"activateLink"`
+		}{ActivateLink: "cloudflare"}, &result)
+	return result, err
+}
+
 func (c *RemoteClient) WatchConfiguration(
 	ctx context.Context,
 	deviceID string,

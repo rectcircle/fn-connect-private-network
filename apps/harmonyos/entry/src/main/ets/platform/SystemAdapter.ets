@@ -10,12 +10,13 @@ import bridge from 'libfncpnbridge.so';
 interface Params { fd?: number; address?: string; routes?: string[]; mtu?: number; dns?: string; host?: string; key?: string; value?: string; }
 interface SystemRequest { version: number; method: string; params: Params; }
 interface SecretReply { found: boolean; value: string; }
-interface Snapshot { name: string; index: number; identity: string; prefixes: string[]; addresses: string[]; }
+interface Snapshot { cellular: boolean; metered: boolean; name: string; index: number; identity: string; prefixes: string[]; addresses: string[]; }
 interface DNSReply { servers: string[]; tlsName: string; }
 export class SystemAdapter {
   private vpn: vpnExtension.VpnConnection | undefined;
   private tun: number = -1;
   private created: boolean = false;
+  private networkCostSummary: string = '';
   private changing: Promise<void> = Promise.resolve();
   private monitor: connection.NetConnection = connection.createNetConnection();
   private context: common.Context;
@@ -40,11 +41,12 @@ export class SystemAdapter {
     return deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS device';
   }
   register(): void {
-    this.record('extension started');
+    this.record(this.vpn ? 'extension started' : 'application network ready');
     bridge.setSystem((id: string, raw: string) => { this.dispatch(id, raw); });
     this.monitor.on('netAvailable', () => { bridge.invoke(3, '').catch(() => {}); });
     this.monitor.on('netLost', () => { bridge.invoke(3, '').catch(() => {}); });
     this.monitor.on('netConnectionPropertiesChange', () => { bridge.invoke(3, '').catch(() => {}); });
+    this.monitor.on('netCapabilitiesChange', () => { bridge.invoke(3, '').catch(() => {}); });
     this.monitor.register((_error: BusinessError) => {});
   }
   async close(): Promise<void> { await this.remove(); await new Promise<void>((resolve) => { this.monitor.unregister((_error: BusinessError) => { resolve(); }); }); }
@@ -53,8 +55,13 @@ export class SystemAdapter {
     const preferred = await connection.getDefaultNet();
     for (const net of [preferred, ...nets]) {
       if (net.netId === 0) { continue; }
-      const caps = await connection.getNetCapabilities(net);
-      if (caps.networkCap?.includes(connection.NetCap.NET_CAPABILITY_NOT_VPN)) { return net; }
+      try {
+        const caps = await connection.getNetCapabilities(net);
+        if (caps.networkCap?.includes(connection.NetCap.NET_CAPABILITY_NOT_VPN)) { return net; }
+      } catch (_) {
+        // The network may disappear between enumeration and capability lookup.
+        continue;
+      }
     }
     throw new Error('No physical network');
   }
@@ -157,9 +164,40 @@ export class SystemAdapter {
       case 'device.name': return this.deviceName();
       case 'network.snapshot': {
         const net = await this.physical(); const props = await connection.getConnectionProperties(net);
-        return { name: props.interfaceName, index: net.netId, identity: String(net.netId), prefixes: props.linkAddresses.map((v: connection.LinkAddress) => v.address.address + '/' + v.prefixLength), addresses: props.linkAddresses.map((v: connection.LinkAddress) => v.address.address) } as Snapshot;
+        const caps = await connection.getNetCapabilities(net);
+        const types = caps.bearerTypes ?? [];
+        const unmetered = caps.networkCap?.includes(connection.NetCap.NET_CAPABILITY_NOT_METERED) ?? false;
+        const wifi = types.includes(connection.NetBearType.BEARER_WIFI);
+        const ethernet = types.includes(connection.NetBearType.BEARER_ETHERNET);
+        const cellular = types.includes(connection.NetBearType.BEARER_CELLULAR);
+        // Some Wi-Fi and Ethernet networks omit NOT_METERED. Only use the
+        // conservative fallback when the underlying transport is not known to be fixed.
+        const metered = !unmetered && (cellular || (!wifi && !ethernet));
+        const summary = 'network cost: wifi=' + wifi + ' ethernet=' + ethernet + ' cellular=' + cellular
+          + ' notMetered=' + unmetered + ' metered=' + metered;
+        if (summary !== this.networkCostSummary) {
+          this.networkCostSummary = summary;
+          this.record(summary);
+          hilog.info(0, 'FnCPNNetwork', '%{public}s', summary);
+        }
+        return {
+          cellular, metered, name: props.interfaceName, index: net.netId,
+          identity: String(net.netId) + ":" + props.routes.map((route: connection.RouteInfo) => route.gateway.address).sort().join(",") + ":" + props.dnses.map((v: connection.NetAddress) => v.address).sort().join(","),
+          prefixes: props.linkAddresses.map((v: connection.LinkAddress) => v.address.address + '/' + v.prefixLength),
+          addresses: props.linkAddresses.map((v: connection.LinkAddress) => v.address.address)
+        } as Snapshot;
       }
-      case 'network.resolve': return (await (await this.physical()).getAddressesByName(p.host ?? '')).map((v: connection.NetAddress) => v.address);
+      case 'network.resolve': {
+        const first = await this.physical();
+        try {
+          return (await first.getAddressesByName(p.host ?? '')).map((v: connection.NetAddress) => v.address);
+        } catch (error) {
+          const current = await this.physical();
+          if (current.netId === first.netId) { throw new Error(String(error)); }
+          this.record('physical network changed during DNS');
+          return (await current.getAddressesByName(p.host ?? '')).map((v: connection.NetAddress) => v.address);
+        }
+      }
       case 'network.dns': {
         const props = await connection.getConnectionProperties(await this.physical());
         return { servers: props.dnses.map((v: connection.NetAddress) => v.address), tlsName: '' } as DNSReply;
