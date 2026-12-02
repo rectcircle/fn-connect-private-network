@@ -115,6 +115,8 @@ def configuration(component, target, arch, version, binary, directory, runtime_d
     variable = '${FNCPN_'+component.upper()+'_BINARY}'
     for item in config['contents']:
         if item['src']==variable: item['src']=str(pathlib.Path(binary).resolve())
+        # Static package assets must remain readable under a restrictive build umask.
+        item.setdefault('file_info', {}).setdefault('mode', 0o644)
     generic,special = lifecycle(component,profile['format'],directory)
     if arch == 'loong64':
         if 'preinstall' not in generic:

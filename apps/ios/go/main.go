@@ -157,7 +157,7 @@ func fncpn_start(directory *C.char) *C.char {
 		logger.Warn("shared link settings unavailable; preserving provider-local preferences")
 	}
 
-	manager, err := client.NewManager(client.ManagerOptions{Store: store, Logger: logger, SpeedTestDialContext: engine.DialPrivate, DNSHTTPClient: &http.Client{Transport: &http.Transport{DialContext: engine.DialPrivate}, Timeout: 3 * time.Second}, Discoverer: client.DiscoveryClient{}, Remote: func(id string, cookies []client.Cookie, onCookies func([]client.Cookie) error) (client.RemoteService, error) {
+	manager, err := client.NewManager(client.ManagerOptions{MeteredNetwork: func() bool { var cost bool; _ = sys.Call("network.cost", nil, &cost); return cost }, Store: store, Logger: logger, SpeedTestDialContext: engine.DialPrivate, DNSHTTPClient: &http.Client{Transport: &http.Transport{DialContext: engine.DialPrivate}, Timeout: 3 * time.Second}, Discoverer: client.DiscoveryClient{}, Remote: func(id string, cookies []client.Cookie, onCookies func([]client.Cookie) error) (client.RemoteService, error) {
 		u, e := client.DefaultRemoteURL(id)
 		if e != nil {
 			return nil, e
@@ -215,7 +215,7 @@ func fncpn_call(input *C.char) *C.char {
 		result, err := logs.Handle(request)
 		return response(r.ID, result, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), client.LocalOperationTimeout(r.Method))
 	defer cancel()
 	var result json.RawMessage
 	err := h.Call(ctx, r.Method, r.Params, &result)

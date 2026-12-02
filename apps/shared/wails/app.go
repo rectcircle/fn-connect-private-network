@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	clientcore "github.com/rectcircle/fn-connect-private-network/internal/client"
 	"github.com/rectcircle/fn-connect-private-network/internal/ipc"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
 	"github.com/rectcircle/fn-connect-private-network/internal/version"
@@ -125,7 +126,7 @@ func (a *App) startDaemon() error {
 	return a.startPlatformDaemon()
 }
 
-var allowedMethods = map[string]bool{"link-settings": true, "set-link-settings": true, "build-info": true, "diagnose": true, "status": true, "connect": true, "disconnect": true, "retry": true, "continue-remote": true, "authorization-begin": true, "authorization-cancel": true, "authorize-native": true, "detect-access-code": true}
+var allowedMethods = map[string]bool{"cloudflare-entry": true, "cloudflare-entry-report": true, "cloudflare-entry-candidates": true, "entry-selection": true, "cloudflare-address": true, "prepare-cloudflare-entry": true, "prepare-entry-application": true, "set-cloudflare-entry": true, "measurement-preview": true, "link-settings": true, "set-link-settings": true, "build-info": true, "diagnose": true, "status": true, "connect": true, "disconnect": true, "retry": true, "continue-remote": true, "authorization-begin": true, "authorization-cancel": true, "authorize-native": true, "detect-access-code": true}
 
 func (a *App) Call(method string, params map[string]any) Reply {
 	a.mu.Lock()
@@ -141,11 +142,8 @@ func (a *App) Call(method string, params map[string]any) Reply {
 		return Reply{Error: model.NewError(model.ErrorInvalidArgument, "unsupported UI operation", false)}
 	}
 	client := a.client
-	if method == "authorize-native" {
-		client.Timeout = 310 * time.Second
-	} else if method == "connect" || method == "retry" {
-		client.Timeout = 45 * time.Second
-	}
+	client.Timeout = clientcore.LocalOperationTimeout(method)
+
 	var result map[string]any
 	if err := client.Call(a.ctx, method, params, &result); err != nil {
 		return Reply{Error: model.PublicError(err)}
@@ -215,6 +213,15 @@ func (a *App) OpenSettings() Reply {
 	return Reply{Result: map[string]any{}}
 }
 func (a *App) StreamSpeedTest(link string) Reply {
+	return a.streamSettings("speedtest", map[string]string{"link": link}, "speedtest")
+}
+func (a *App) StreamEntry(method string) Reply {
+	if method != "optimize-cloudflare-entry" && method != "optimize-smart-cloudflare" {
+		return Reply{Error: model.NewError(model.ErrorInvalidArgument, "unsupported entry operation", false)}
+	}
+	return a.streamSettings(method, nil, "entry-progress")
+}
+func (a *App) streamSettings(method string, params any, event string) Reply {
 	a.mu.Lock()
 	if a.speedCancel != nil {
 		a.mu.Unlock()
@@ -225,15 +232,18 @@ func (a *App) StreamSpeedTest(link string) Reply {
 	a.mu.Unlock()
 	defer func() { cancel(); a.mu.Lock(); a.speedCancel = nil; a.mu.Unlock() }()
 	rpc := a.client
-	rpc.Timeout = 6 * time.Minute
-	err := rpc.Stream(ctx, "speedtest", map[string]string{"link": link}, func(payload json.RawMessage) (bool, error) {
+	rpc.Timeout = 10 * time.Minute
+	err := rpc.Stream(ctx, method, params, func(payload json.RawMessage) (bool, error) {
 		var status map[string]any
 		if err := json.Unmarshal(payload, &status); err != nil {
 			return false, err
 		}
-		runtime.EventsEmit(a.ctx, "speedtest", status)
-		active, _ := status["active"].(bool)
-		return !active, nil
+		runtime.EventsEmit(a.ctx, event, status)
+		if method == "speedtest" {
+			active, _ := status["active"].(bool)
+			return !active, nil
+		}
+		return status["stage"] == "completed", nil
 	})
 	if err != nil {
 		return Reply{Error: model.PublicError(err)}

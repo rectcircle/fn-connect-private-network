@@ -102,7 +102,7 @@ func DecodeParams[T any](request Request) (T, error) {
 }
 
 // ProtocolVersion belongs only to the local, atomically installed components.
-const ProtocolVersion = 6
+const ProtocolVersion = 9
 
 func validateProtocolVersion(value int) error {
 	if value != ProtocolVersion {

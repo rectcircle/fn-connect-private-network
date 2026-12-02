@@ -182,10 +182,7 @@ func (s Server) handleConnection(parent context.Context, connection net.Conn, id
 		s.writeFailure(connection, "", err, logger)
 		return
 	}
-	timeout := s.Timeout
-	if timeout <= 0 {
-		timeout = defaultHandlerTimeout
-	}
+	timeout := requestHandlerTimeout(s.Timeout, s.Handler, request)
 	_ = connection.SetDeadline(time.Now().Add(timeout + responseWriteGrace))
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()

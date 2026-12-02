@@ -31,10 +31,13 @@ void CheckSettingsLayout() {
         SetWindowPos(g_nativeSettings,nullptr,0,0,SettingsScale(g_nativeSettings,width),SettingsScale(g_nativeSettings,720),SWP_NOMOVE|SWP_NOZORDER);
         SettingsPage(state,false);
         Check(!state->linkPage,"settings opens on general page");
+        Check(!IsWindowVisible(state->entryPanel),"entry panel is hidden on the general page");
         textFits(state->pageTitle);textFits(state->brand);textFits(state->buildLabel);
         Check(bounds(state->brand).bottom<bounds(state->buildLabel).top,"brand and version do not overlap");
         Check(bounds(state->buildLabel).bottom<bounds(GetDlgItem(g_nativeSettings,8112)).top,"commit and copy button do not overlap");
         SettingsPage(state,true);
+        Check(IsWindowVisible(state->entryPanel)&&GetParent(state->entryPanel)==g_nativeSettings,"entry panel is embedded in network settings");
+        Check(bounds(state->entryPanel).bottom<bounds(state->testTitle).top,"entry and network testing sections do not overlap");
         textFits(state->policyTitle);textFits(state->testTitle);textFits(state->selector);
         Check(bounds(state->policyTitle).bottom<bounds(state->list).top,"policy title is clear of rows");
         Check(bounds(state->list).bottom<bounds(GetDlgItem(g_nativeSettings,kSettingsReset)).top,"rows are clear of reset button");
@@ -58,6 +61,8 @@ void CheckSettingsLayout() {
         Check((GetWindowLongW(GetDlgItem(g_nativeSettings,kSettingsGeneral),GWL_STYLE)&BS_TYPEMASK)==BS_OWNERDRAW,"sidebar uses styled navigation");
         Check(GetParent(state->choices[0])==state->choicesWindow,"multi-select has an independent popup");
         Check(IsWindow(state->choicesWindow),"multi-select popup handle is valid");
+        Check(!GetText(state->choices[3]).empty(),"Cloudflare HTTP option has a localized label");
+        SettingsLayout(state,true);
         SettingsShowChoices(state,true);
         Check(IsWindowVisible(state->choicesWindow),"multi-select popup opens");
         SetActiveWindow(state->choicesWindow);
@@ -83,6 +88,35 @@ void CheckSettingsLayout() {
         Check(state->laidOutScroll==committed,"nested layout does not move children");state->layingOut=false;
         state->active=false;SettingsPage(state,false);
     }
+    SettingsPage(state,true);
+    auto entry=*reinterpret_cast<std::shared_ptr<EntryWindowState>*>(GetWindowLongPtrW(state->entryPanel,GWLP_USERDATA));
+    auto description=GetDlgItem(state->entryPanel,9211);
+    SetWindowTextW(description,L"Prefer performance on regular networks.");
+    EntryLayout(entry);
+    const auto mode=bounds(entry->mode), help=bounds(description);
+    Check(help.left>mode.right&&help.top<mode.bottom,"entry selection description is beside the picker");
+    Check(mode.top-bounds(entry->address).bottom<=SettingsScale(g_nativeSettings,12),"hidden address hint takes no space");
+    SettingsVisible(GetDlgItem(state->entryPanel,9215),true);
+    EntryLayout(entry);
+    Check(bounds(entry->mode).top>mode.top,"manual address hint makes space when visible");
+    SettingsVisible(GetDlgItem(state->entryPanel,9215),false);
+    EntryLayout(entry);
+    const int initialHeight=state->entryHeight;
+    auto progress=JsonObject::Parse(LR"({"scope":"Device to Cloudflare","steps":[{"label":"Screen","state":"running"}],"summary":"Checking IPs","rows":[{"ip":"192.0.2.1","downloadMbps":21.5,"status":"Downloading"}]})");
+    EntryUpdateProgress(entry,progress);
+    EntryLayout(entry);
+    Check(state->entryHeight>initialHeight,"entry progress grows with its contents");
+    Check(!(GetWindowLongW(entry->progress,GWL_STYLE)&WS_VSCROLL),"entry progress has no nested scrollbar");
+    Check(bounds(state->entryPanel).bottom<bounds(state->testTitle).top,"growing entry results move the link test down");
+    entry->measuring=true;
+    EntryCancelMeasurement(entry);
+    Check(!IsWindowVisible(entry->progress),"cancel hides entry progress immediately");
+    Check(WaitForSingleObject(entry->cancel,0)==WAIT_OBJECT_0,"cancel signals the active measurement");
+    entry->pendingKind=L"progress";
+    entry->pendingValue=LR"({"view":{"summary":"late sample"}})";
+    SendMessageW(state->entryPanel,kEntryUpdate,0,0);
+    Check(!entry->progressView.Size(),"queued progress cannot reopen a canceled measurement");
+    Check(state->entryHeight==initialHeight,"clearing entry progress releases its space");
     SendMessageW(g_nativeSettings,WM_CLOSE,0,0);
     Check(!g_nativeSettings,"settings close releases the window");
 }

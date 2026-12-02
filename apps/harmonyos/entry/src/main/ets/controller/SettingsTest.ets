@@ -31,7 +31,10 @@ export class SettingsTest {
   private canceled: boolean = false;
   cancel(): void { this.canceled = true; this.request?.destroy(); this.request = undefined; }
   async run(client: Client, link: string, receive: (status: TestStatus) => void): Promise<void> {
-    try { await client.ensure(); } catch (error) { if (this.canceled) { return; } throw error as Error; }
+    return this.stream(client, 'speedtest', link, (raw: string) => { const status = JSON.parse(raw) as TestStatus; if (typeof status.active !== 'boolean' || typeof status.stage !== 'string') { throw new Error(tr('无效响应')); } status.results = status.results ?? []; receive(status); return !status.active; });
+  }
+  async stream(client: Client, method: string, link: string, receive: (raw: string) => boolean): Promise<void> {
+    try { if (method === 'optimize-cloudflare-entry' || method === 'optimize-smart-cloudflare') { await client.prepareEntry(); } else { await client.ensure(); } } catch (error) { if (this.canceled) { return; } throw error as Error; }
     if (this.canceled) { return; }
     let address: NativeEndpoint;
     try { address = await client.call<NativeEndpoint>('native-transport'); } catch (error) { if (this.canceled) { return; } throw error as Error; }
@@ -54,10 +57,7 @@ export class SettingsTest {
             const envelope = JSON.parse(line) as NativeResponse;
             if (envelope.version !== address.version || envelope.id !== 'native-speedtest') { throw new Error(tr('无效响应')); }
             if (!envelope.ok) { throw new Error(envelope.error?.message ?? tr('测速失败')); }
-            const status = envelope.result;
-            if (typeof status.active !== 'boolean' || typeof status.stage !== 'string') { throw new Error(tr('无效响应')); }
-            status.results = status.results ?? [];
-            receive(status); completed = !status.active;
+            completed = receive(JSON.stringify(envelope.result));
           }
           newline = pending.indexOf('\n');
         }
@@ -66,7 +66,7 @@ export class SettingsTest {
     try {
       const status = await request.requestInStream(address.url, {
         method: http.RequestMethod.POST, header: { 'Authorization': 'Bearer ' + address.token, 'Content-Type': 'application/json' },
-        extraData: JSON.stringify({ version: address.version, id: 'native-speedtest', method: 'speedtest', params: { link: link } } as NativeInput), usingCache: false, usingProxy: false, maxRedirects: 0, connectTimeout: 5000, readTimeout: 360000
+        extraData: JSON.stringify({ version: address.version, id: 'native-speedtest', method: method, params: { link: link } } as NativeInput), usingCache: false, usingProxy: false, maxRedirects: 0, connectTimeout: 5000, readTimeout: 600000
       });
       if (streamError) { throw streamError; }
       if (!this.canceled && (status !== 200 || !completed)) { throw new Error(tr('测试连接已中断，请重试')); }

@@ -16,22 +16,37 @@ import (
 	"github.com/rectcircle/fn-connect-private-network/internal/client"
 )
 
-func showTestConfirmation(window fyne.Window, text fyne.CanvasObject, start func()) *widget.PopUp {
+// All settings confirmations share typography, spacing and explicit actions.
+func showSettingsConfirmation(window fyne.Window, title, action string, text fyne.CanvasObject, answer func(bool)) *widget.PopUp {
 	if window == nil {
 		return nil
 	}
-	title := settingsSectionTitle(tr("开始网络链路测试？"))
+	heading := widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	heading.Wrapping = fyne.TextWrapWord
+	titleView := container.NewThemeOverride(heading, textSizeTheme{theme.Current(), 18})
 	body := container.NewThemeOverride(text, textSizeTheme{theme.Current(), 14})
 	popup := widget.NewModalPopUp(container.NewVBox(), window.Canvas())
-	cancel := newTouchButton(tr("取消"), popup.Hide)
-	confirm := newTouchButton(tr("开始测试"), func() { popup.Hide(); start() })
+	done := func(ok bool) {
+		popup.Hide()
+		if answer != nil {
+			answer(ok)
+		}
+	}
+	cancel := newTouchButton(tr("取消"), func() { done(false) })
+	confirm := newTouchButton(action, func() { done(true) })
 	confirm.Importance = widget.HighImportance
 	buttons := container.NewHBox(layout.NewSpacer(), cancel, confirm)
-	content := container.New(layout.NewCustomPaddedLayout(20, 20, 20, 20), container.NewVBox(title, fixedGap(12), body, fixedGap(16), buttons))
-	popup.Content = content
+	popup.Content = container.New(layout.NewCustomPaddedLayout(20, 20, 20, 20), container.NewVBox(titleView, fixedGap(12), body, fixedGap(16), buttons))
 	fitSettingsPopup(popup, min(float32(360), window.Canvas().Size().Width-40), window.Canvas().Size().Height-40)
 	popup.Show()
 	return popup
+}
+func showTestConfirmation(window fyne.Window, text fyne.CanvasObject, start func()) *widget.PopUp {
+	return showSettingsConfirmation(window, tr("开始网络链路测试？"), tr("开始测试"), text, func(ok bool) {
+		if ok {
+			start()
+		}
+	})
 }
 
 func (v *clientView) openBrowser(address string) {
@@ -58,18 +73,47 @@ func (v *clientView) openBrowser(address string) {
 
 type priorityGrip struct {
 	widget.BaseWidget
-	offset float32
-	done   func(float32)
-	move   func(float32)
+	offset         float32
+	label          *widget.Label
+	toggle         *linkSwitch
+	background     *canvas.Rectangle
+	pressAnimation *fyne.Animation
+	pressActive    bool
+	done           func(float32)
+	move           func(float32)
 }
 
-func newPriorityGrip(done func(float32)) *priorityGrip {
-	g := &priorityGrip{done: done}
+func newPriorityGrip(label *widget.Label, toggle *linkSwitch, done func(float32)) *priorityGrip {
+	background := canvas.NewRectangle(color.Transparent)
+	background.CornerRadius = 8
+	g := &priorityGrip{label: label, toggle: toggle, background: background, done: done}
 	g.ExtendBaseWidget(g)
 	return g
 }
 func (g *priorityGrip) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(container.NewCenter(widget.NewLabel("⠿")))
+	label := priorityRowLabel(g.label, theme.ColorNameForeground)
+	return widget.NewSimpleRenderer(container.NewStack(g.background, container.NewBorder(nil, nil, nil, g.toggle, label)))
+}
+
+// Mobile scrolling takes precedence until a stationary hold is recognized.
+func (g *priorityGrip) MobileLongPressDrag() {}
+func (g *priorityGrip) SetMobileLongPressActive(active bool) {
+	if g.pressActive == active {
+		return
+	}
+	g.pressActive = active
+	if g.pressAnimation != nil {
+		g.pressAnimation.Stop()
+	}
+	var fill color.Color = color.Transparent
+	if active {
+		fill = theme.Color(theme.ColorNamePressed)
+	}
+	g.pressAnimation = canvas.NewColorRGBAAnimation(g.background.FillColor, fill, 100*time.Millisecond, func(value color.Color) {
+		g.background.FillColor = value
+		g.background.Refresh()
+	})
+	g.pressAnimation.Start()
 }
 func (g *priorityGrip) Dragged(event *fyne.DragEvent) {
 	g.offset += event.Dragged.DY
@@ -84,10 +128,14 @@ func (g *priorityGrip) DragEnd() {
 		g.done(offset)
 	}
 }
-func disabledGrip() fyne.CanvasObject {
-	label := widget.NewLabel("⠿")
-	label.Importance = widget.LowImportance
-	return container.NewCenter(label)
+func priorityRowLabel(label *widget.Label, iconColor fyne.ThemeColorName) fyne.CanvasObject {
+	dots := make([]fyne.CanvasObject, 6)
+	for i := range dots {
+		dot := canvas.NewCircle(theme.Color(iconColor))
+		dots[i] = container.NewGridWrap(fyne.NewSize(2, 2), dot)
+	}
+	icon := container.NewGridWithColumns(2, dots...)
+	return container.NewBorder(nil, nil, container.NewCenter(icon), nil, container.NewBorder(nil, nil, container.NewCenter(label), nil))
 }
 
 // The diagram consumes daemon measurements; its clock only interpolates pixels.
@@ -153,8 +201,10 @@ func (d *testDiagram) update(status client.SpeedTestStatus) {
 	if d.status.Stage != status.Stage {
 		d.animationStarted = time.Now()
 	}
+	status.Topology = client.SpeedTestTopology(status)
 	d.status = status
-	if status.Active && d.animation == nil {
+	moving := status.Active && status.Topology.Flow != ""
+	if moving && d.animation == nil {
 		d.animationStarted = time.Now()
 		d.animation = fyne.NewAnimation(time.Second, func(_ float32) {
 			elapsed := time.Since(d.animationStarted).Seconds()
@@ -164,7 +214,7 @@ func (d *testDiagram) update(status client.SpeedTestStatus) {
 		})
 		d.animation.RepeatCount = fyne.AnimationRepeatForever
 		d.animation.Start()
-	} else if !status.Active {
+	} else if !moving {
 		d.stop()
 	}
 	d.Refresh()
@@ -192,7 +242,13 @@ func (r *diagramRenderer) Layout(size fyne.Size) {
 	w := size.Width
 	left, right := float32(40), w-40
 	mid := w / 2
-	relay := d.status.Link == "fn-connect"
+	relay := len(d.status.Topology.Nodes) == 3
+	if relay {
+		r.labels[1].Text = tr(d.status.Topology.Nodes[1].Label)
+	} else {
+		r.labels[1].Text = ""
+	}
+	r.labels[1].Refresh()
 	for i, x := range []float32{left, mid, right} {
 		r.icons[i].Move(fyne.NewPos(x-22, 8))
 		r.icons[i].Resize(fyne.NewSize(44, 44))
@@ -220,8 +276,8 @@ func (r *diagramRenderer) Layout(size fyne.Size) {
 	for _, arrow := range r.arrows {
 		arrow.Hide()
 	}
-	upload, download := d.status.Stage == "upload", d.status.Stage == "download"
-	latency := d.status.Stage == "latency"
+	upload, download := d.status.Topology.Flow == "upload", d.status.Topology.Flow == "download"
+	latency := d.status.Topology.Flow == "bidirectional"
 	for i, segment := range segments {
 		for direction := 0; direction < 2; direction++ {
 			line := r.paths[i*2+direction]
@@ -531,6 +587,9 @@ func newLinkSwitch(label string) *linkSwitch {
 	s.ExtendBaseWidget(s)
 	return s
 }
+
+// A stationary long press on the switch belongs to row sorting.
+func (s *linkSwitch) TappedSecondary(*fyne.PointEvent) {}
 func (s *linkSwitch) CreateRenderer() fyne.WidgetRenderer {
 	track := canvas.NewRectangle(theme.Color(theme.ColorNameDisabled))
 	track.CornerRadius = 12

@@ -8,6 +8,7 @@ import { window } from '@kit.ArkUI';
 import { SystemAdapter } from '../platform/SystemAdapter';
 import bridge from 'libfncpnbridge.so';
 import BuildProfile from 'BuildProfile';
+import { configureEntryCore, stopEntryCore } from '../platform/EntryCore';
 export default class EntryAbility extends UIAbility {
   private adapter: SystemAdapter | undefined;
   private main: window.Window | undefined;
@@ -36,6 +37,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>('showDebugUI', BuildProfile.DEBUG && ['simulator'].includes(BuildProfile.PRODUCT_NAME));
   }
   async onWindowStageCreate(stage: window.WindowStage): Promise<void> {
+    configureEntryCore(this.context);
     const application = AppStorage.get<boolean>('uiDebug') === true;
     AppStorage.setOrCreate<string>('filesDir', this.context.filesDir + (application ? '/application-tunnel' : ''));
     if (application) { this.adapter = new SystemAdapter(this.context, this.context.filesDir + '/application-tunnel'); this.adapter.register(); }
@@ -84,6 +86,7 @@ export default class EntryAbility extends UIAbility {
   onWindowStageDestroy(): void { this.releaseWindowListeners(); }
   onDestroy(): void {
     this.releaseWindowListeners();
+    if (!this.adapter) { stopEntryCore().catch(() => {}); }
     const adapter = this.adapter;
     this.adapter = undefined;
     if (adapter) {

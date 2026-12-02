@@ -43,7 +43,6 @@ def main():
     env = dict(os.environ)
     for key in ("GOOS", "GOARCH", "CGO_ENABLED", "CC", "CXX", "SDKROOT"):
         env.pop(key, None)
-    env["GOTOOLCHAIN"] = "local"
     stage("检查 Xcode、SDK、Go")
     run("xcodebuild", "-version")
     run("xcodebuild", "-checkFirstLaunchStatus")

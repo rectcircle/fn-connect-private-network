@@ -51,7 +51,7 @@ FPK 构建要求通过 `FNPACK` 或 `PATH` 显式提供 `fnpack`，不依赖本�
 
 从 1.1.4 起，FPK 生命周期脚本生成 `fncpn-server.service` 和
 `fncpn-server-privileged.service`。前者以 `fncpn:fncpn` 运行且不授予 capabilities；
-后者以 `root:fncpn` 运行，仅保留 `CAP_NET_ADMIN`，负责内核 WireGuard、转发和 nftables。
+后者以 `root:fncpn` 运行，仅保留 `CAP_NET_ADMIN CAP_BPF CAP_PERFMON`，负责内核 WireGuard、转发、nftables 和 CF 专用 TCP 算法；应用进程不获得这些权限。
 两者启用 `NoNewPrivileges`、`ProtectSystem=strict`、`ProtectHome`、`PrivateTmp`，
 仅开放各自状态、日志和运行目录的写入。安装目录与二进制仍归 root，业务用户不可写。
 这仍是含 root 网络组件的应用，不声明为完全非 root。
@@ -1174,3 +1174,103 @@ python3 -m http.server 4174 --bind 127.0.0.1 --directory website
 链路偏好控件统一为开关（开启/关闭），不用勾选框；各端保留框架原生风格。局域网行与远程链路布局一致，始终开启且不可操作；关闭远程链路保留优先级位置。帮助文案统一采用“启用/禁用”语义，测速链路多选仍使用勾选框。
 
 Windows 安装包构建强制清理并重编译原生 UI，避免 CMake `--fresh` 仍复用 MSBuild 对象。UI 的 EXE 版本资源独立记录源码 revision；打包时与本次源指纹核对，清单同时记录 UI revision 和 SHA256，不能用 daemon 的 commit 代替 UI 产物追溯。
+
+
+### Cloudflare Quick Tunnel 链路（1.2.0 草稿）
+
+fnOS 管理页的网络设置默认允许 Cloudflare 隧道；仅客户端首次实际选择该候选时启动。每台 NAS 的 server 只管理一个
+cloudflared CLI 子进程；所有客户端共享 Tunnel，各自建立一个 WebSocket，会话中仅承载
+WireGuard 密文。客户端的“网络链路”设置和 `fncpn link` 支持 `cloudflare`；
+`fncpn link speedtest --link cloudflare` 测试单条链路，`--link ipv6,cloudflare` 测试子集，
+`--all` 顺序测试三条远程链路。测速仍访问隧道内 NAS 私网 API。
+
+`scripts/build-fpk.sh` 使用 `packaging/dependencies/cloudflared.json` 锁定的官方 Linux
+AMD64/ARM64 产物，校验 SHA256 和 ELF 架构后放入
+`app/third-party/cloudflared/`；构建缓存可预放在 `.dev/dependencies/cloudflared/<version>/`。
+缺少或错误的依赖必须导致构建失败，安装/运行时不下载，不自动更新。
+管理后台可配置 NAS 到 Cloudflare 的协议（HTTP/2、QUIC、自动）及 IP 版本（IPv4、IPv6、自动），
+默认 HTTP/2 + IPv4。缺少相应字段的旧配置采用默认值，显式 auto 保留。
+修改参数会先撤销旧地址再重建已启动的 Tunnel，尚未使用的 Tunnel 仍保持待使用。
+不提供城市选择。
+本机 `/quicktunnel` 和 `/ready` 仅由 server 内部读取；地址与状态复用现有设备配置和 watch。
+server 的普通快照更新不重建 Tunnel；进程停止/重建先撤销旧地址，新实例就绪后再发布 URL。
+客户端通过现有设备配置路径 `POST /api/v1/devices/{id}/config` 提交
+`{"activateLink":"cloudflare"}` 表达使用意图，现有配置 watch 返回就绪地址；普通配置读取
+不启动进程。准备最多等待 30 秒，不计入 WireGuard 握手和测速时间。多个客户端共享一次启动，
+不做客户端计数、租约或断连回收；手动关闭或 server 停止时退出，server 重启后重新等待首次使用。
+明确关闭的旧配置保持关闭，缺少 Cloudflare 字段的旧配置默认允许。
+Cloudflare 故障不阻止其他链路。首次注册与地址发现仍依赖现有 fnOS 控制面。
+
+本次 server 数据 schema 升至 4，保留 schema 1/2/3 升级备份；client 配置 schema 升至 5，
+保留 schema 2/3/4 的身份、配置及连接意图并备份原始文件；链路偏好 schema 升至 2，
+读取 schema 1 时保留原有两项顺序及开关并追加 Cloudflare，首次写入前备份旧偏好。
+降级使用相应备份恢复，旧程序不读取新 schema。远程产品准入仍只使用 MAJOR/MINOR。
+
+
+### Cloudflare 优化：fnOS 与 macOS
+
+完整行为、预算、默认值和 UI/核心责任边界统一见
+[Cloudflare 需求与实现契约](cloudflare-requirements.md)，TCP 控制以
+[算法文档](cloudflare-tcp-algorithm.md) 为准。其他客户端接入时复用结构化本地 IPC、
+`view`/`controls` 与共享 HTTP 引擎，不复制选址或评分逻辑。
+
+本地入口接口为 `cloudflare-entry`、`cloudflare-entry-candidates`、`entry-selection`、
+`prepare-cloudflare-entry`、`prepare-entry-application`、`set-cloudflare-entry` 和流式
+`optimize-cloudflare-entry`。推荐预览由 Go 生成完整应用请求，应用时再校验报告时间、
+网络与原设置；保留或关闭弹窗不写配置，交互完成清空本次展示。公共入口测试只依赖
+speed.cloudflare.com；真实链路和裸测试走 NAS 鉴权接口，macOS 不启动 cloudflared。
+
+管理后台的 `POST /api/v1/admin/cloudflare/optimize` 支持 protocol/family/ip/tcp/all；
+实验以未保存草稿为输入，推荐仅填入表单，统一保存才生效。访问侧入口优选复用半小时缓存，
+单次整体实验只准备一次，支持强制重选。取消回收临时进程并保留原配置。
+
+BPF 使用嵌入的 CO-RE struct_ops；安装及运行不下载或编译。初始要求 Linux 6.10+、
+BTF/struct_ops 和特权权限，不满足明确报错，不自动切换系统算法。fnOS 特权服务限定
+CAP_NET_ADMIN、CAP_BPF、CAP_PERFMON，应用服务不持有 capabilities。
+源码更改后执行 `BPF_CLANG=<支持 BPF 的 clang> bash scripts/build-cloudflare-tcp.sh`，
+脚本同时更新对象/源码摘要；发布检查验证摘要并编译实际 C 吞吐函数做边界回归。
+内核加载和目标 NAS 回归见 [TCP controller](../internal/cftcp/README.md)。
+
+发布前执行 `bash scripts/check-release.sh`。历史兼容门禁需要完整正式 git tags，编译原始
+客户端/服务端源码产生协议和数据夹具；不需要启动 cloudflared 或访问真实 NAS。
+它不能代替真实安装、WG、休眠、切网和内核验收。Nix vendor 哈希随依赖变化的更新及
+构建验证留到本轮构建草稿阶段完成。
+
+### CLI：客户端 Cloudflare 入口
+
+CLI 与 macOS 使用同一 daemon、结构化展示和应用预览；不重复候选、评分、流量或切换策略。
+命令作用于当前已授权 NAS，普通用户运行，`--socket PATH` 可指定 daemon。
+
+```sh
+fncpn link cloudflare-entry status
+fncpn link cloudflare-entry status --watch --json
+fncpn link cloudflare-entry mode auto
+fncpn link cloudflare-entry mode performance
+fncpn link cloudflare-entry mode saving
+fncpn link cloudflare-entry mode manual
+fncpn link cloudflare-entry address --family 6 --json
+fncpn link cloudflare-entry set --ip 104.16.1.1
+fncpn link cloudflare-entry set --family 4 --prefix 104.16.0.0/13 --suffix 16.1.1
+fncpn link cloudflare-entry refresh --family 6
+fncpn link cloudflare-entry optimize
+fncpn link cloudflare-entry results
+fncpn link cloudflare-entry apply --recommended
+fncpn link cloudflare-entry apply --ip 104.16.1.1
+fncpn link cloudflare-entry history
+fncpn link cloudflare-entry --help
+```
+
+`address` 返回官方网段和后端地址编辑结果，不保存；支持完整 IPv4/IPv6 或网段与地址后缀，
+格式/范围校验由 Go 地址编辑器完成。`status` 展示网络类型、模式、入口、最新指标及后台进度；
+`--watch` 每秒读取，变化后输出，Ctrl-C 结束观察。`history` 包含最近切换原因、机房和已有指标。
+
+`optimize` 先显示与 macOS 相同的流量确认；Ctrl-C 关闭流，daemon 取消并保留原配置。
+智能模式使用后端智能优化并自动应用，手动模式只保存测试结果，不自动改入口。`results` 可在
+独立调用中重新查看，`apply` 可选择任意完整有效结果或后端推荐。应用预览及实际应用再次校验
+NAS、网络、报告时效、完整结果和原设置；旧结果不可绕过校验。
+
+所有命令支持 `--json`；优化/持续观察输出 NDJSON。机器调用遇到流量或重连确认时需要显式
+`--yes`，不会混入交互提示；`--yes` 只表示确认，不表示跳过校验，也不自动应用手动模式推荐。
+普通交互默认不确认。CLI 进度/终态使用 Mbps、ms、s，错误保留具体信息便于排查。
+网络链路测速支持单项、逗号分隔多项以及 `--all`；`cloudflare` 为 WSS/WG，
+`cloudflare-http` 为 HTTP 裸测试，二者仍调用共享测速核心。

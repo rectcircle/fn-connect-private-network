@@ -258,6 +258,7 @@ func (e *Engine) statusLocked() model.ClientPrivilegedStatus {
 		s.LastError = model.PublicError(err)
 		return s
 	}
+	s.ReceiveBytes, s.TransmitBytes = wgconfig.TransferCounters(uapi)
 	var sec, nsec int64
 	for _, line := range strings.Split(uapi, "\n") {
 		key, value, _ := strings.Cut(line, "=")

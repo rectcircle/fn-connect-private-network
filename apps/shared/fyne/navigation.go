@@ -116,6 +116,13 @@ func (v *clientView) returnFromLogin() {
 }
 
 func (v *clientView) syncBackGesture() {
+	if v.homeMenuEdge != nil {
+		if v.homeMenuGestureAvailable() {
+			v.homeMenuEdge.Show()
+		} else {
+			v.homeMenuEdge.Hide()
+		}
+	}
 	if v.headerTitle != nil {
 		title := "FnCPN"
 		settingsOpen := v.settings != nil && v.settings.panel.Visible()

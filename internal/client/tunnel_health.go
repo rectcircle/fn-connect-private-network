@@ -94,3 +94,28 @@ func tunnelHTTPTransport(clientAddress string) (*http.Transport, error) {
 	}
 	return &http.Transport{DialContext: (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IP(address.Addr().AsSlice())}, Timeout: tunnelHealthProbeTimeout}).DialContext}, nil
 }
+
+// A bounded grace for meaningful authenticated receive progress. Keepalives,
+// sending into a dead path and unauthenticated WSS bytes are not sufficient.
+const tunnelTrafficGrace = 15 * time.Second
+const tunnelTrafficMinimum = 1024
+
+type tunnelTrafficEvidence struct {
+	interfaceName string
+	port          uint16
+	received      uint64
+	lastProgress  time.Time
+}
+
+func (e *tunnelTrafficEvidence) observe(s model.ClientPrivilegedStatus, now time.Time) bool {
+	if !s.Active || s.Degraded || e.interfaceName != s.Interface || e.port != s.ListenPort || s.ReceiveBytes < e.received {
+		*e = tunnelTrafficEvidence{interfaceName: s.Interface, port: s.ListenPort, received: s.ReceiveBytes}
+		return false
+	}
+	delta := s.ReceiveBytes - e.received
+	e.received = s.ReceiveBytes
+	if delta >= tunnelTrafficMinimum {
+		e.lastProgress = now
+	}
+	return !e.lastProgress.IsZero() && now.Sub(e.lastProgress) < tunnelTrafficGrace
+}

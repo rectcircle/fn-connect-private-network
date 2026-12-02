@@ -63,8 +63,8 @@
       border: 1px solid var(--border);
       border-radius: 8px;
     }
-    .metric { min-width: 0; padding: 16px; border-right: 1px solid var(--border); }
-    .metric:last-child { border-right: 0; }
+    .summary > .metric { min-width: 0; padding: 16px; border-right: 1px solid var(--border); }
+    .summary > .metric:last-child { border-right: 0; }
     .label { color: var(--muted); font-size: 12px; }
     .value { margin-top: 4px; overflow-wrap: anywhere; font-weight: 650; font-variant-numeric: tabular-nums; }
     section { margin-top: 16px; padding: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
@@ -88,7 +88,35 @@
     }
     dialog::backdrop { background: rgb(0 0 0 / .4); }
     dialog h2 { font-size: 16px; }
-    .confirmation-message { margin: 12px 0 20px; overflow-wrap: anywhere; }
+    .confirmation-refresh:not([hidden]) { display:flex; align-items:flex-start; gap:8px; line-height:1.6; margin:0 0 24px; }
+    .confirmation-refresh input {height:16px;width:16px;padding:0;flex:0 0 16px;margin:4px 0 0;}
+    .measurement-steps { display:flex;flex-wrap:wrap;gap:8px 16px;padding:12px 0;list-style:none;margin:0; }
+    .measurement-steps li {color:var(--muted);font-size:13px;}
+    .measurement-steps [data-state="running"] {color:var(--primary);font-weight:600;}
+    .measurement-steps [data-state="complete"] {color:var(--success);}
+    .measurement-results {overflow-x:auto;max-width:100%;min-width:0;margin-top:12px;}
+    .measurement-results table {width:100%;min-width:760px;table-layout:auto;border-collapse:collapse;font-size:13px;}
+    .measurement-results th:nth-child(1) {width:125px;}
+    .measurement-results th:nth-child(3),.measurement-results th:nth-child(4) {width:112px;}
+    .measurement-results th:nth-child(5) {width:170px;}
+    .measurement-status[data-has-detail="true"] {cursor:help;}
+    .measurement-tooltip {position:fixed;z-index:10000;max-width:min(440px,calc(100vw - 24px));max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);box-shadow:0 4px 18px #0002;font-size:12px;line-height:1.6;}
+    .measurement-results .stage-toggle {padding:0;border:0;background:transparent;min-height:24px;font:inherit;color:var(--muted);white-space:nowrap;}
+    .measurement-results th,.measurement-results td {white-space:nowrap;padding:6px 8px;text-align:left;border-bottom:1px solid var(--border);vertical-align:top;}
+    .measurement-results td:first-child {border-bottom-color:transparent;}
+    .measurement-results tr[data-group-end="true"] td:first-child {border-bottom-color:var(--border);}
+    .measurement-results th {color:var(--muted);font-weight:500;}
+    .measurement-results .metric {white-space:nowrap;font-variant-numeric:tabular-nums;}
+    .measurement-results .measurement-group {display:inline-block;padding:1px 5px;margin-right:6px;border-radius:4px;background:var(--surface-muted);color:var(--muted);font-size:11px;white-space:nowrap;}
+    .measurement-results .target {white-space:nowrap;min-width:180px;}
+    .measurement-results .target .metadata {display:inline;margin-left:6px;margin-top:0;}
+    .measurement-results .measurement-time {display:inline;margin-left:6px;color:var(--muted);font-size:12px;}
+    .measurement-results .metadata {color:var(--muted);font-size:12px;margin-top:3px;}
+    .measurement-results [hidden] {display:none !important;}
+    .measurement-results .failure-info {border:0;background:transparent;padding:2px 5px;color:var(--muted);cursor:pointer;}
+    #cloudflareOptimizeState {white-space:pre-line;}
+
+    .confirmation-message { white-space:pre-line; margin: 12px 0 20px; overflow-wrap: anywhere; }
     .confirmation-actions { display: flex; justify-content: flex-end; gap: 8px; }
     .network-form {
       display: grid;
@@ -109,6 +137,46 @@
     .field:nth-of-type(3) > * { grid-column: 3; }
     .network-form > button { grid-row: 2; height: 36px; margin: 0; white-space: nowrap; }
     .field small, .hint { color: var(--muted); font-size: 13px; line-height: 1.6; }
+    .cloudflare-row { display: flex; align-items: flex-start; gap: 24px; margin: 0; padding: 0; }
+    .cloudflare-description { flex: 1; min-width: 0; }
+    .cloudflare-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-top: 20px; }
+    .cloudflare-actions > div { display: flex; gap: 8px; }
+    .cloudflare-actions button { margin: 0; white-space: nowrap; }
+    .cloudflare-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .cloudflare-heading > label { font-weight: 600; cursor: pointer; }
+    .cloudflare-description p { margin: 8px 0 0; }
+    .cloudflare-description summary { cursor: pointer; }
+    .cloudflare-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 24px; margin: 18px 0 12px; }
+    .cloudflare-connection-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    @media (max-width: 800px) { .cloudflare-options { grid-template-columns: minmax(0, 1fr); } }
+    @keyframes cf-spin { to { transform:rotate(360deg); } }
+    .cloudflare-edge-control button.loading, .cf-field-label button.loading { animation:cf-spin .8s linear infinite; }
+    .cf-field-label { display:flex;align-items:center;justify-content:space-between;min-height:28px;gap:8px; }
+    .cf-field-label button { margin:0;height:24px;min-height:24px;border:0;background:transparent;padding:0 6px;font-size:20px;line-height:24px; }
+    .cloudflare-edge-control button { display:flex;align-items:center;justify-content:center; }
+    .cloudflare-edge-control { position:relative;display:block; }
+    .cloudflare-options .cloudflare-edge-control select { padding-right:70px; }
+    .cloudflare-edge-control button { position:absolute;right:29px;top:1px;width:32px;height:36px;padding:0;border:0;background:transparent;font-size:20px; }
+    .cloudflare-section-title { font-size:14px;margin:24px 0 0;font-weight:600; }
+    .cloudflare-actions > div { flex-wrap:wrap; }
+    .cf-ip-checks { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;max-height:320px;overflow:auto; }
+    .cf-ip-checks label { display:flex;gap:8px;align-items:center;overflow-wrap:anywhere; }
+    .cf-ip-checks input { width:auto; }
+    .cloudflare-runtime { padding:12px;background:var(--surface-muted);border-radius:8px;margin-top:16px; }
+    .cloudflare-options label { display: flex; flex-direction: column; align-items: stretch; gap: 8px; font-size: 13px; color: var(--muted); }
+    .cloudflare-options select { appearance: none; -webkit-appearance: none; box-sizing: border-box; width: 100%; min-width: 0; height: 38px; min-height: 38px; margin: 0; padding: 0 36px 0 12px; line-height: normal; font: inherit; color: var(--text); cursor: pointer; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%236b7280' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
+    .cloudflare-options select:disabled { opacity: .6; cursor: default; }
+    .cloudflare-status { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 12px; font-size: 12px; line-height: 20px; color: var(--muted); background: var(--surface-muted); }
+    .cloudflare-status::before { content: ''; width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: currentColor; }
+    .cloudflare-status[data-state="ready"] { color: #16834b; }
+    .cloudflare-status[data-state="starting"], .cloudflare-status[data-state="reconnecting"] { color: var(--primary); }
+    .cloudflare-status[data-state="failed"] { color: #c43c38; }
+    #cloudflareDetails { overflow-wrap: anywhere; }
+    input.tunnel-switch { appearance: none; -webkit-appearance: none; position: relative; flex: 0 0 44px; width: 44px; min-width: 44px; height: 26px; padding: 0; margin: 0; border: 0; border-radius: 13px; background: #929baa; cursor: pointer; transition: background .16s; }
+    input.tunnel-switch::before { content: ''; position: absolute; width: 20px; height: 20px; left: 3px; top: 3px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0002; transition: transform .16s; }
+    input.tunnel-switch:checked { background: var(--primary, #2563eb); }
+    input.tunnel-switch:checked::before { transform: translateX(18px); }
+    input.tunnel-switch:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
     .dns-address { overflow-wrap: anywhere; }
     .dns-result { white-space: pre-line; line-height: 1.8; overflow-wrap: anywhere; }
     #dnsTestDetails summary { cursor: pointer; color: var(--muted); }
@@ -120,15 +188,15 @@
     .dns-columns .field { min-width: 100px; }
     a[aria-disabled="true"] { color: var(--muted); cursor: default; }
     select { min-height: 36px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-muted); color: var(--text); padding: 0 10px; }
-    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-    th, td { padding: 11px 8px; text-align: left; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
-    th { color: var(--muted); font-size: 12px; font-weight: 550; }
-    th:nth-child(2) { width: 150px; }
-    th:nth-child(3) { width: 72px; }
-    th:nth-child(4) { width: 88px; }
-    th:nth-child(5) { width: 150px; }
-    th:nth-child(6) { width: 164px; }
-    td code { font: 12px/18px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .device-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    .device-table th, .device-table td { padding: 11px 8px; text-align: left; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+    .device-table th { color: var(--muted); font-size: 12px; font-weight: 550; }
+    .device-table th:nth-child(2) { width: 150px; }
+    .device-table th:nth-child(3) { width: 72px; }
+    .device-table th:nth-child(4) { width: 88px; }
+    .device-table th:nth-child(5) { width: 150px; }
+    .device-table th:nth-child(6) { width: 164px; }
+    .device-table td code { font: 12px/18px ui-monospace, SFMono-Regular, Menlo, monospace; }
     .device-actions { width: 52px; text-align: right; }
     .delete-device { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; color: var(--danger); }
     .delete-device:not(:disabled):hover { background: var(--surface-muted); border-color: var(--danger); }
@@ -148,17 +216,17 @@
     .access-denied h1 { margin: 0 0 8px; font-size: 20px; font-weight: 650; color: var(--text); }
     .access-denied p { margin: 0; color: var(--muted); }
     @media (max-width: 900px) {
-      table, thead, tbody, tr, th, td { display: block; }
-      thead { display: none; }
-      tr { padding: 10px 0; border-top: 1px solid var(--border); }
-      td { padding: 3px 8px; border: 0; }
+      .device-table, .device-table thead, .device-table tbody, .device-table tr, .device-table th, .device-table td { display: block; }
+      .device-table thead { display: none; }
+      .device-table tr { padding: 10px 0; border-top: 1px solid var(--border); }
+      .device-table td { padding: 3px 8px; border: 0; }
       .device-actions { width: auto; text-align: left; padding-top: 8px; }
     }
     @media (max-width: 720px) {
       .dns-columns { grid-template-columns: minmax(0, 1fr); }
       .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .metric:nth-child(2) { border-right: 0; }
-      .metric:nth-child(n+3) { border-top: 1px solid var(--border); }
+      .summary > .metric:nth-child(2) { border-right: 0; }
+      .summary > .metric:nth-child(n+3) { border-top: 1px solid var(--border); }
       .network-form { display: flex; flex-direction: column; gap: 12px; }
       .network-form > .field { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; }
       .network-form > button, .network-form > select { margin-top: 0; }
@@ -193,8 +261,43 @@
         <span class="label" id="networkState" data-i18n="正在读取">正在读取</span>
       </div>
       <form class="network-form" id="networkForm">
-<label class="field" for="overlayInput"><span  data-i18n="Overlay 地址段">Overlay 地址段</span><input id="overlayInput" placeholder="10.253.203.0/24" required><small  data-i18n="为 NAS 和客户端分配隧道地址，通常无需修改。">为 NAS 和客户端分配隧道地址，通常无需修改。</small></label><label class="field" for="portInput"><span  data-i18n="WireGuard UDP 端口">WireGuard UDP 端口</span><input id="portInput" aria-label="UDP 监听端口" data-i18n-aria-label="UDP 监听端口" type="number" min="1" max="65535" required><small  data-i18n="用于直连通信；修改后需同步防火墙规则。">用于直连通信；修改后需同步防火墙规则。</small></label><label class="field" for="lanInput"><span  data-i18n="允许访问的家庭网段">允许访问的家庭网段</span><input id="lanInput" placeholder="192.168.1.0/24"><small  data-i18n="连接后可以访问的 NAS 局域网，多个网段用逗号分隔。">连接后可以访问的 NAS 局域网，多个网段用逗号分隔。</small></label><button class="primary" type="submit" data-i18n="保存网络设置">保存网络设置</button>
-      </form><div class="error" id="networkError"></div>
+<label class="field" for="overlayInput"><span  data-i18n="Overlay 地址段">Overlay 地址段</span><input id="overlayInput" placeholder="10.253.203.0/24" required><small  data-i18n="为 NAS 和客户端分配隧道地址，通常无需修改。">为 NAS 和客户端分配隧道地址，通常无需修改。</small></label><label class="field" for="portInput"><span  data-i18n="WireGuard UDP 端口">WireGuard UDP 端口</span><input id="portInput" aria-label="UDP 监听端口" data-i18n-aria-label="UDP 监听端口" type="number" min="1" max="65535" required><small  data-i18n="用于直连通信；修改后需同步防火墙规则。">用于直连通信；修改后需同步防火墙规则。</small></label><label class="field" for="lanInput"><span  data-i18n="允许访问的家庭网段">允许访问的家庭网段</span><input id="lanInput" placeholder="192.168.1.0/24"><small  data-i18n="连接后可以访问的 NAS 局域网，多个网段用逗号分隔。">连接后可以访问的 NAS 局域网，多个网段用逗号分隔。</small></label><button class="primary" type="submit" data-i18n="保存网络参数">保存网络参数</button>
+      </form>
+      <div class="error" id="networkError"></div>
+    </section>
+    <section aria-labelledby="cloudflareTitle">
+      <form id="cloudflareForm">
+      <div class="cloudflare-row">
+        <div class="cloudflare-description"><div class="cloudflare-heading"><label id="cloudflareTitle" for="cloudflareEnabled" data-i18n="Cloudflare 隧道">Cloudflare 隧道</label><span class="cloudflare-status" id="cloudflareState" role="status" aria-live="polite"></span></div>
+          <p class="hint" data-i18n="允许客户端使用 Cloudflare 隧道。首次使用时自动创建，客户端断开后仍保持运行。">允许客户端使用 Cloudflare 隧道。首次使用时自动创建，客户端断开后仍保持运行。</p>
+          <h3 class="cloudflare-section-title" data-i18n="连接设置">连接设置</h3>
+          <div class="cloudflare-options cloudflare-connection-options">
+            <label><span class="cf-field-label"><span data-i18n="隧道协议">隧道协议</span></span><span class="cloudflare-edge-control"><select id="cloudflareProtocol"><option value="http2">HTTP/2</option><option value="quic">QUIC</option><option value="auto" data-i18n="自动">自动</option></select><button type="button" id="cloudflareTestProtocol" title="自动选择隧道协议" aria-label="自动选择隧道协议"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 20 12-12 4 4L8 24M13 3v4M11 5h4M20 2v4M18 4h4M21 17v4M19 19h4" transform="translate(0 -2)"/></svg></button></span></label>
+            <label><span class="cf-field-label"><span data-i18n="连接 IP 版本">连接 IP 版本</span><button type="button" id="cloudflareCheckIPv6" title="重新检测 IPv6" aria-label="重新检测 IPv6">↻</button></span><span class="cloudflare-edge-control"><select id="cloudflareIPVersion"><option value="4">IPv4</option><option value="6">IPv6</option><option value="auto" data-i18n="自动">自动</option></select><button type="button" id="cloudflareTestFamily" title="自动选择 IP 版本" aria-label="自动选择 IP 版本"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 20 12-12 4 4L8 24M13 3v4M11 5h4M20 2v4M18 4h4M21 17v4M19 19h4" transform="translate(0 -2)"/></svg></button></span><small id="cloudflareIPv6State" role="status"></small></label>
+            <label><span class="cf-field-label"><span title="选择自动由系统选择入口，也可以指定一个 IP。机房信息以实际连接为准。">NAS 入口 IP</span><button type="button" id="cloudflareRefreshIPs" title="刷新候选" aria-label="刷新候选">↻</button></span><span class="cloudflare-edge-control"><select id="cloudflareEdgeIP"><option value="">自动</option></select><button type="button" id="cloudflareTestIP" title="自动选择 NAS 入口 IP" aria-label="自动选择 NAS 入口 IP"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 20 12-12 4 4L8 24M13 3v4M11 5h4M20 2v4M18 4h4M21 17v4M19 19h4" transform="translate(0 -2)"/></svg></button></span><small id="cloudflareIPMismatch" role="status"></small></label>
+          </div>
+          <p class="hint">设置 NAS 连接 Cloudflare 隧道时使用的协议和入口 IP。仅在使用 Cloudflare 隧道时生效，客户端的入口由各设备独立选择。</p>
+
+          <h3 class="cloudflare-section-title" data-i18n="TCP 加速">TCP 加速</h3>
+          <div class="cloudflare-options">
+            <label><span data-i18n="TCP 算法">TCP 算法</span><span class="cloudflare-edge-control"><select id="cloudflareAlgorithm"><option value="fncpn" data-i18n="FnCPN 专用算法">FnCPN 专用算法</option><option value="system" data-i18n="系统默认算法">系统默认算法</option></select><button type="button" id="cloudflareOptimize" title="自动配置 TCP 加速" aria-label="自动配置 TCP 加速"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 20 12-12 4 4L8 24M13 3v4M11 5h4M20 2v4M18 4h4M21 17v4M19 19h4" transform="translate(0 -2)"/></svg></button></span></label>
+            <label><span title="这两个值是加速算法的下限，算法会根据网络情况自动调整。不了解时，保持默认即可。" data-i18n="窗口基线（MiB）">窗口基线（MiB）</span><input id="cloudflareWindow" type="number" min="0.0625" max="32" step="any" required></label>
+            <label><span title="这两个值是加速算法的下限，算法会根据网络情况自动调整。不了解时，保持默认即可。" data-i18n="pacing 基线（Mbps）">pacing 基线（Mbps）</span><input id="cloudflarePacing" type="number" min="1" max="1000" step="any" required></label>
+          </div>
+          <div class="cloudflare-runtime"><strong data-i18n="运行状态">运行状态</strong><p class="hint" id="cloudflareDetails" hidden></p><p class="hint" id="cloudflareTCPStatus"></p></div>
+          <p class="hint">改善通过 Cloudflare 从 NAS 下载数据的速度，不加速上传或其他局域网设备的流量。</p>
+
+
+          <p class="hint" id="cloudflareOptimizeState" role="status" aria-live="polite"></p>
+          <div id="cloudflareOptimizationResults" class="measurement-results"></div>
+
+
+        </div>
+        <input id="cloudflareEnabled" class="tunnel-switch" type="checkbox" role="switch" aria-label="Cloudflare 隧道" data-i18n-aria-label="Cloudflare 隧道">
+      </div>
+      <div class="cloudflare-actions"><span id="cloudflareFormState" class="hint" role="status" aria-live="polite"></span><div><button type="button" id="cloudflareOptimizeAll" class="primary">一键自动配置</button><button id="cloudflareReset" type="button" data-i18n="恢复默认">恢复默认</button><button id="cloudflareCancel" type="button" data-i18n="取消修改" hidden>取消修改</button><button id="cloudflareSave" class="primary" type="submit" data-i18n="保存隧道设置" disabled>保存隧道设置</button></div></div>
+      <div class="error" id="cloudflareError" role="alert"></div>
+      </form>
     </section>
     <section>
 <h2 data-i18n="内网域名">内网域名</h2>
@@ -215,7 +318,7 @@
         <h2 data-i18n="设备">设备</h2>
         <button type="button" id="refresh" title="刷新" data-i18n-title="刷新" data-i18n="刷新">刷新</button>
       </div>
-      <table>
+      <table class="device-table">
         <thead><tr><th data-i18n="名称">名称</th><th data-i18n="地址">地址</th><th data-i18n="启用">启用</th><th data-i18n="连接状态">连接状态</th><th data-i18n="流量">流量</th><th data-i18n="最近握手">最近握手</th><th class="device-actions" data-i18n="操作">操作</th></tr></thead>
         <tbody id="devices"></tbody>
       </table>
@@ -228,9 +331,16 @@
     <div><span data-i18n="服务端版本">服务端版本</span>: <span id="serverVersion">__FNCPN_SERVER_VERSION__</span></div>
     <div><span data-i18n="对应客户端版本下载">对应客户端版本下载</span>: <a id="releaseDownload" href="__FNCPN_RELEASE_URL__" target="_blank" rel="noopener noreferrer">__FNCPN_RELEASE_URL__</a></div>
   </footer>
+  <dialog id="cloudflareIPDialog" aria-labelledby="cloudflareIPDialogTitle">
+    <h2 id="cloudflareIPDialogTitle" data-i18n="选择 NAS IP 测试候选">选择 NAS IP 测试候选</h2>
+    <p class="hint" data-i18n="默认随机选择四个，最多十六个；超过四个会增加隧道创建频控风险。">默认随机选择四个，最多十六个；超过四个会增加隧道创建频控风险。</p>
+    <div id="cloudflareIPChecks" class="cf-ip-checks"></div><p id="cloudflareIPCount" role="status"></p>
+    <div class="confirmation-actions"><button type="button" id="cloudflareIPRandom" data-i18n="重新随机">重新随机</button><button type="button" id="cloudflareIPDismiss" data-i18n="取消">取消</button><button type="button" id="cloudflareIPAccept" class="primary" data-i18n="开始测试">开始测试</button></div>
+  </dialog>
   <dialog id="confirmation" aria-labelledby="confirmationTitle" aria-describedby="confirmationMessage">
     <h2 id="confirmationTitle"></h2>
     <p class="confirmation-message" id="confirmationMessage"></p>
+    <label class="confirmation-refresh" id="confirmationRefreshOption" hidden><input type="checkbox" id="confirmationRefreshAccess"> <span data-i18n="强制重新选取测试用入口 IP（不复用半小时缓存）">强制重新选取测试用入口 IP（不复用半小时缓存）</span></label>
     <div class="confirmation-actions">
       <button type="button" id="confirmationCancel" data-i18n="取消">取消</button>
       <button type="button" id="confirmationAccept"></button>
@@ -538,7 +648,7 @@
   "高级 DNS 设置": "Advanced DNS settings",
   "默认根据这台 NAS 的 FN Connect ID 自动生成，也可以自定义。": "Generated from this NAS's FN Connect ID by default. You can also set a custom suffix.",
   "自动检测": "Automatic detection",
-  "手动指定": "Specify manually",
+  "手动指定": "Specify Manually",
   "网络连接": "Network connection",
   "Overlay 地址段": "Overlay address range",
   "内网域名": "Local network domains",
@@ -733,7 +843,7 @@
   "当前网络不支持 IPv6": "The current network does not support IPv6",
   "本机没有到 NAS 的可用 IPv6 路由": "No usable IPv6 route to the NAS",
   "IPv6 直连握手失败，请检查 NAS 的 IPv6 可达性": "IPv6 handshake failed. Check NAS IPv6 reachability.",
-  "完成": "Done",
+  "完成": "Complete",
   "正在预热上传": "Warming up upload",
   "等待 NAS 接收数据": "Waiting for NAS to receive data",
   "等待 NAS 完成确认": "Waiting for NAS confirmation",
@@ -771,10 +881,265 @@
   "测试完成": "Test completed",
   "连接服务尚未就绪": "Connection service is not ready",
   "打开或关闭开关可启用或禁用对应链路；拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。": "Turn switches on or off to enable or disable links. Drag remote links to change priority. Enabled links are tried from top to bottom. The local network is always first and cannot be turned off or reordered.",
+  "打开或关闭开关可启用或禁用对应链路；长按并拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。": "Turn switches on or off to enable or disable links. Touch and hold a remote link, then drag it to change priority. Enabled links are tried from top to bottom. The local network is always first and cannot be turned off or reordered.",
   "复制 Commit": "Copy commit",
   "已复制 Commit": "Commit copied",
   "无法打开链接，请检查浏览器设置。": "Could not open the link. Check your browser settings.",
-  "中转": "Relay"
+  "中转": "Relay",
+  "Cloudflare 隧道": "Cloudflare tunnel",
+  "已选择 {0} 条链路": "{0} links selected",
+  "请选择至少一条链路": "Select at least one link",
+  "中转链路": "Relay link",
+  "NAS 的 Cloudflare 隧道尚未就绪": "The NAS Cloudflare tunnel is not ready",
+  "NAS 未启用 Cloudflare 隧道": "Cloudflare tunnel is disabled on the NAS",
+  "允许客户端使用 Cloudflare 隧道。首次使用时自动创建，客户端断开后仍保持运行。": "Allow clients to use the Cloudflare tunnel. It starts on first use and keeps running after clients disconnect.",
+  "已关闭": "Disabled",
+  "待使用": "Waiting for first use",
+  "正在启动": "Starting",
+  "已就绪": "Ready",
+  "启动失败": "Startup failed",
+  "无法准备 Cloudflare 隧道": "Unable to prepare the Cloudflare tunnel",
+  "无法等待 Cloudflare 隧道就绪": "Unable to wait for the Cloudflare tunnel",
+  "准备 Cloudflare 隧道失败": "Failed to prepare the Cloudflare tunnel",
+  "Cloudflare 隧道启动失败": "Failed to start the Cloudflare tunnel",
+  "已禁用 IPv6 直连": "IPv6 direct connection is disabled",
+  "Cloudflare 隧道暂不可用": "Cloudflare tunnel is temporarily unavailable",
+  "隧道协议": "Tunnel protocol",
+  "连接 IP 版本": "Connection IP version",
+  "协议与 IP 版本用于 NAS 连接 Cloudflare。修改后会重建已启动的隧道，连接可能短暂中断。": "These options control the NAS connection to Cloudflare. Changing them restarts an active tunnel and may briefly interrupt connections.",
+  "自动": "Automatic",
+  "NAS 尚未连通 Cloudflare": "The NAS has not connected to Cloudflare",
+  "Cloudflare 隧道连接失败": "Cloudflare tunnel connection failed",
+  "等待 Cloudflare 隧道就绪超时": "Timed out waiting for the Cloudflare tunnel",
+  "保存网络参数": "Save network parameters",
+  "取消修改": "Discard changes",
+  "保存隧道设置": "Save tunnel settings",
+  "隧道诊断（临时）": "Tunnel diagnostics (temporary)",
+  "NAS 入口 IP（留空自动选择）": "NAS edge IP (blank for automatic)",
+  "仅指定 NAS 连接 Cloudflare 的入口 IP，不改变客户端入口，也不保证接入城市。使用下方按钮保存，留空恢复自动选择。": "Override only the NAS-to-Cloudflare edge IP. This does not select the client edge or guarantee a city. Save below; clear to restore automatic selection.",
+  "对照下载：在当前隧道域名或 NAS IP 的私网 API 端口访问 /diagnostics/download。接口免鉴权，仅生成测试数据；每次默认 60 秒，最长 120 秒，最多 1 GiB。": "Comparison download: use /diagnostics/download on the current tunnel hostname or the NAS private API port. No authentication; synthetic data only. Default 60 seconds, maximum 120 seconds and 1 GiB per request.",
+  "Cloudflare HTTP 裸测试": "Cloudflare HTTP baseline test",
+  "Cloudflare 入口配置": "Cloudflare entry settings",
+  "IP 版本": "IP version",
+  "保存 Cloudflare 入口设置？": "Save Cloudflare entry settings?",
+  "保存入口设置": "Save entry settings",
+  "入口 IP": "Entry IP",
+  "入口已应用": "Entry applied",
+  "入口设置仅用于这台 Mac 连接当前 NAS，不修改 NAS 的算法和隧道配置。": "Entry settings apply only to this Mac and NAS. They do not change NAS TCP or tunnel settings.",
+  "刷新候选": "Refresh candidates",
+  "取消入口测试": "Cancel entry test",
+  "实际入口：{0}": "Connected entry: {0}",
+  "已保存入口已失效，请重新选择或测试：{0}": "Saved entry expired. Select or test again: {0}",
+  "已保存入口：{0}": "Saved entry: {0}",
+  "已取消，保留原入口设置": "Canceled; previous entry retained",
+  "当前使用 Cloudflare 时会立即重新连接，正在进行的访问可能中断。": "An active Cloudflare connection will reconnect immediately. Current transfers may be interrupted.",
+  "指定 NAS 入口 IP": "NAS connector edge IP",
+  "最多 3 分钟、64 MiB 下载流量。成功后替换这台 Mac 的入口设置并按需重连；失败或取消保留原设置。": "Up to 3 minutes and 64 MiB downloaded. Success applies the selected entry to this Mac and reconnects if needed. Failure or cancellation retains the previous settings.",
+  "最近测试：{0}": "Last test: {0}",
+  "正在应用入口": "Applying entry",
+  "正在测试入口": "Testing entries",
+  "正在读取 Cloudflare 入口": "Loading Cloudflare entries",
+  "测试并选择 Cloudflare 入口？": "Test and select a Cloudflare entry?",
+  "测试并选择入口": "Test and select entry",
+  "自动选择已验证的可用入口": "Automatically select a verified available entry",
+  "隧道尚未就绪或没有对应 DNS 候选": "Tunnel is not ready, or no DNS candidate is available",
+  "TCP 算法": "TCP algorithm",
+  "FnCPN 专用算法": "FnCPN custom algorithm",
+  "系统默认算法": "System default algorithm",
+  "窗口基线（MiB）": "Window baseline (MiB)",
+  "pacing 基线（Mbps）": "Pacing baseline (Mbps)",
+  "测试并自动配置": "Test and configure automatically",
+  "取消测试": "Cancel test",
+  "专用算法会在两个基线以上动态调整。仅作用于 NAS 本机经 CF 发送的业务 TCP；上传和其他 LAN 设备不在加速范围内。保存会断开受影响的 CF 业务连接。": "The custom algorithm adjusts above both baselines. It applies to TCP sent by the NAS over CF, not client uploads or other LAN devices. Saving resets affected CF TCP connections.",
+  "正在准备隧道并读取入口": "Preparing the tunnel and loading entries",
+  "NAS 已禁用 Cloudflare 隧道，请管理员启用后刷新候选": "Cloudflare is disabled on the NAS. Ask an administrator to enable it, then refresh.",
+  "隧道尚未就绪，点击刷新候选将准备隧道并读取入口": "The tunnel is not ready. Refresh candidates to prepare it and load entries.",
+  "当前 IP 版本没有可用的 DNS 入口，请切换 IP 版本后刷新": "No DNS entries are available for this IP version. Change the IP version and refresh.",
+  "连接设置": "Connection settings",
+  "TCP 加速": "TCP acceleration",
+  "运行状态": "Runtime status",
+  "当前入口已是本次测试的最优选择，无需修改配置": "Your current entry is the best choice in this test. No change is needed.",
+  "知道了": "OK",
+  "是否使用本次推荐入口？": "Use the recommended entry?",
+  "当前为自动选择，是否固定使用推荐入口：{0}": "Currently automatic. Pin the recommended entry: {0}?",
+  "当前入口：{0}；推荐入口：{1}": "Current entry: {0}; recommended entry: {1}",
+  "应用推荐入口": "Apply recommended entry",
+  "保持自动": "Keep automatic",
+  "保留当前配置": "Keep current settings",
+  "入口测试或应用未完成": "Entry test or application did not complete",
+  "最多 3 分钟、64 MiB 下载流量。测试会占用带宽，可能启动 NAS 隧道；完成后由你确认是否更改入口配置。": "Up to 3 minutes and 64 MiB of downloads. Testing uses bandwidth and may start the NAS tunnel. You decide whether to apply the recommendation afterward.",
+  "本次测试或应用失败，已保留原配置": "The test or application failed. Original settings were retained.",
+  "通过 Cloudflare HTTP 测试，不切换当前连接；可能启动 NAS 隧道并占用带宽。": "Tests through Cloudflare HTTP without switching your connection. May start the NAS tunnel and use bandwidth.",
+  "确认": "Confirm",
+  "本次未能得出可靠推荐": "No reliable recommendation this time",
+  "本次测速波动较大，无法给出可靠推荐，未修改配置。请在网络空闲时重试。": "Speeds varied too much for a reliable recommendation. Settings were unchanged. Try again when the network is idle.",
+  "本次未获得足够的完整有效测速结果，无法给出可靠推荐，未修改配置。": "Not enough complete valid measurements for a reliable recommendation. Settings were unchanged.",
+  "机房待检测": "Location not tested",
+  "上次检测": "Last checked",
+  "测试隧道协议": "Test tunnel protocol",
+  "测试 IP 版本": "Test IP version",
+  "测试 NAS IP": "Test NAS IP",
+  "测试并自动配置 TCP": "Test and configure TCP",
+  "重新检测 IPv6": "Recheck IPv6",
+  "选择 NAS IP 测试候选": "Select NAS tunnel IP candidates",
+  "默认随机选择四个，最多十六个；超过四个会增加隧道创建频控风险。": "Four IPs are selected at random by default, up to sixteen. Selecting more than four increases tunnel creation rate-limit risk.",
+  "重新随机": "Randomize again",
+  "IPv6（不支持，降级 IPv4）": "IPv6 (unavailable, using IPv4)",
+  "一键自动配置": "Auto-configure",
+  "一键自动配置 Cloudflare 入口？": "Automatically configure the Cloudflare entry?",
+  "IPv6 不支持，已降级 IPv4": "IPv6 is unavailable; using IPv4",
+  "已完成": "Completed",
+  "本次没有完整有效结果": "No complete valid result",
+  "第 {0}/2 轮": "Round {0}/2",
+  "正在测试": "Testing",
+  "应用配置": "Apply settings",
+  "每个候选下载两轮，每轮 10 秒，最多 5 分钟。网速越快，消耗流量越多；测试可能启动 NAS 隧道，完成后由你确认是否更改入口配置。": "Each candidate downloads twice for 10 seconds per round, up to 5 minutes total. Faster connections use more data. Testing may start the NAS tunnel; you decide whether to change the entry afterward.",
+  "每个入口测试两轮下载和上传，每项持续 10 秒，最多 6 分钟。网速越快，消耗流量越多；测试可能启动 NAS 隧道，完成后由你确认是否更改入口配置。": "Each entry runs two rounds of download and upload, 10 seconds each, up to 6 minutes total. Faster connections use more data. Testing may start the NAS tunnel; you decide whether to change the entry afterward.",
+  "已保存入口不在当前候选中，请刷新核验：{0}": "The saved entry is not in the current candidates. Refresh to verify: {0}",
+  "选择 Cloudflare 入口": "Choose a Cloudflare entry",
+  "测速结果反映这台 Mac 到 Cloudflare 入口的速度，按下载 80%、上传 20% 评分。你也可以选择其他入口。": "Results measure speed from this Mac to Cloudflare. Recommendations weigh download at 80% and upload at 20%. You can select another entry.",
+  "应用所选入口": "Apply selected entry",
+  "应用所选入口？": "Apply selected entry?",
+  "当前已使用所选入口，无需修改配置": "The selected entry is already configured. No changes are needed.",
+  "推荐": "Recommended",
+  "当前配置": "Current",
+  "状态": "Status",
+  "没有入口完成下载和上传，未修改配置。请查看各项失败原因。": "No entry completed download and upload. Configuration is unchanged. Check each failure for details.",
+  "测速已完成，但无法确认当前 NAS 配置。结果仅供查看，原配置未修改，请稍后重试。": "Testing completed, but the current NAS configuration could not be verified. Results are view-only and configuration is unchanged. Please try again later.",
+  "测速已完成，但无法恢复 NAS 登录。结果仅供查看，原配置未修改，请重新登录后重试。": "Testing completed, but the NAS session could not be restored. Results are view-only and configuration is unchanged. Sign in again and retry.",
+  "尚未尝试 IPv6 直连": "IPv6 direct connection not attempted",
+  "正在筛选入口 · 已检查 {0}/{1} · 可用 {2}": "Screening entries · Checked {0}/{1} · Available {2}",
+  "没有找到可用入口，原配置未修改。": "No usable entry was found. Configuration is unchanged.",
+  "先筛选最多 200 个候选，再对最多 6 个入口各测一次下载和上传。下载和上传从小块开始递增，各限时 10 秒。": "Screen up to 200 candidates, then test download and upload once on up to 6 entries. Each direction starts with small requests that grow in size, with a 10-second limit.",
+  "正在切换入口模式": "Switching entry mode",
+  "等待响应": "Waiting for response",
+  "正在完成最后一块上传": "Finishing the final upload requests",
+  "综合评分": "Combined score",
+  "智能模式": "Smart mode",
+  "手动模式": "Manual mode",
+  "入口模式": "Entry mode",
+  "立即优化": "Optimize now",
+  "首次使用此网络时自动优选入口": "Optimize the entry automatically when first using this network",
+  "上次优化：{0}": "Last optimized: {0}",
+  "首次使用此网络，正在优选入口": "Optimizing the entry for this new network",
+  "正在使用智能入口": "Using a smart entry",
+  "正在后台优选入口": "Optimizing entry in the background",
+  "等待低流量时复核": "Waiting for low traffic to review",
+  "新网络首次连接": "First connection on this network",
+  "入口恢复": "Entry recovery",
+  "低流量时链路响应异常": "Poor response during low traffic",
+  "定期复核": "Scheduled review",
+  "手动发起优化": "Manual optimization",
+  "已优选": "Optimized",
+  "已连接，待优化": "Connected; optimization pending",
+  "保留当前入口": "Kept current entry",
+  "已切换": "Switched",
+  "已记忆入口：{0}": "Remembered entry: {0}",
+  "强制重新选取测试用入口 IP（不复用半小时缓存）": "Force a new test entry IP selection (ignore the 30-minute cache)",
+  "入口应用失败": "Could not apply the entry",
+  "切换入口模式失败": "Could not change entry mode",
+  "地址校验失败": "Could not validate the address",
+  "填写地址后缀或粘贴完整 IP": "Enter the address suffix or paste a full IP",
+  "应用": "Apply",
+  "应用入口设置？": "Apply entry settings?",
+  "当前": "Current",
+  "当前入口最新测试结果": "Latest test of the current entry",
+  "智能切换": "Smart switching",
+  "测试目标": "Test target",
+  "网段": "Network range",
+  "读取入口配置失败": "Could not read entry settings",
+  "筛选入口": "Screen entries",
+  "测试候选": "Test candidates",
+  "选择结果": "Select a result",
+  "准备访问入口": "Prepare access entry",
+  "准备测试隧道": "Prepare test tunnels",
+  "测试组合": "Test combinations",
+  "TCP 基线": "TCP baselines",
+  "准备链路": "Prepare link",
+  "等待测试": "Waiting",
+  "等待上传确认": "Waiting for upload acknowledgement",
+  "设备到 Cloudflare 入口": "Device to Cloudflare entry",
+  "设备经当前链路到 NAS": "Device to NAS over the selected link",
+  "NAS 经 Cloudflare 的 HTTP 路径（专用 TCP 算法未参与）": "NAS HTTP path through Cloudflare (custom TCP algorithm not measured)",
+  "请求受限": "Requests limited",
+  "下载失败": "Download failed",
+  "上传失败": "Upload failed",
+  "一键配置": "Auto configure",
+  "手动触发": "Run now",
+  "测试完成，等待选择": "Testing complete; select an entry",
+  "等待最后上传确认": "Waiting for final upload acknowledgement",
+  "未切换：请求超时": "Kept current entry: request timed out",
+  "入口 IP 不属于 Cloudflare 官方网段": "The entry IP is outside Cloudflare official ranges",
+  "请输入有效的 IPv4 或 IPv6 地址": "Enter a valid IPv4 or IPv6 address",
+  "请选择对应 IP 版本的 Cloudflare 官方网段": "Choose a Cloudflare range for this IP version",
+  "地址格式无效或超出所选网段范围": "Invalid address or outside the selected range",
+  "先筛选最多 200 个候选，再测试最多 6 个新入口和当前入口。下载窗口 10 秒，上传采样 10 秒并等待最后请求确认；测试仅反映设备到 Cloudflare 入口的速度。": "Screen up to 200 candidates, then test up to 6 alternatives plus the current entry. Download runs for 10 seconds; upload samples for 10 seconds and waits for final acknowledgements. Results measure only the device-to-Cloudflare path.",
+  "智能选择": "Smart selection",
+  "触发选择": "Select now",
+  "待选择": "Not selected",
+  "根据网络情况自动优选并切换入口，可能产生额外流量消耗。": "Automatically selects and switches entries based on network conditions. May use additional data.",
+  "失败原因": "Failure reason",
+  "阶段": "Stage",
+  "未选出结果": "No result selected",
+  "蜂窝数据模式": "Cellular Data Mode",
+  "跟随系统": "Follow System",
+  "始终开启": "Always On",
+  "始终关闭": "Always Off",
+  "蜂窝数据模式设置失败": "Could not update Cellular Data Mode",
+  "设置读取失败，已暂停自动入口优选": "Settings could not be read. Automatic entry optimization is paused.",
+  "已开启：暂停自动入口优选，仍可手动触发。": "On: automatic entry optimization is paused. You can still start it manually.",
+  "已关闭：允许自动入口优选。": "Off: automatic entry optimization is allowed.",
+  "跟随系统：已开启，暂停自动入口优选。": "Following system: on. Automatic entry optimization is paused.",
+  "跟随系统：未开启。": "Following system: off.",
+  "蜂窝数据模式已开启。本次手动选择会产生额外流量消耗，是否继续？": "Cellular Data Mode is on. This manual selection uses additional data. Continue?",
+  "蜂窝数据模式：已暂停自动入口优选": "Cellular Data Mode: automatic entry optimization is paused",
+  "蜂窝数据模式首次连接": "First connection in Cellular Data Mode",
+  "蜂窝数据模式已开启，已停止自动入口优选": "Cellular Data Mode was enabled. Automatic entry optimization stopped.",
+  "蜂窝数据模式：正在选择可用入口": "Cellular Data Mode: selecting an available entry",
+  "已选择可用入口": "Selected an available entry",
+  "自动跟随系统的计费网络或低数据模式标记；未识别的手机热点可手动开启。": "Follows system metered-network or Low Data Mode flags. Turn it on manually for hotspots the system does not recognize.",
+  "入口选择": "Entry Selection",
+  "自动（推荐）": "Automatic (Recommended)",
+  "优先性能": "Prefer Performance",
+  "节省流量": "Save Data",
+  "普通网络自动优选；计费网络下减少额外流量消耗。": "Optimizes automatically on ordinary networks; reduces extra data use on metered networks.",
+  "当前网络按节省流量处理，仍可手动触发选择。": "Saving data on this network. You can still start selection manually.",
+  "自动优选更合适的入口，可能产生额外流量消耗。": "Automatically optimizes entries for better connectivity. May use additional data.",
+  "减少额外流量消耗，仅选择可用入口；仍可手动触发选择。": "Reduces extra data use by checking connectivity only. You can still start selection manually.",
+  "自行指定入口 IP，也可使用一键配置。": "Specify an entry IP, or use one-click configuration.",
+  "入口选择设置读取失败": "Could not read entry selection settings",
+  "入口选择设置失败": "Could not update entry selection settings",
+  "当前已按节省流量处理。本次手动选择会产生额外流量消耗，是否继续？": "Saving data is enabled. This manual selection uses additional data. Continue?",
+  "本次选择会产生额外流量消耗，是否继续？": "This selection uses additional data. Continue?",
+  "正在选择可用入口（节省流量）": "Selecting an available entry (saving data)",
+  "节省流量首次连接": "First connection while saving data",
+  "已暂停自动入口优选（节省流量）": "Automatic entry optimization paused (saving data)",
+  "已启用节省流量，已停止自动入口优选": "Saving data was enabled. Automatic entry optimization stopped.",
+  "当前网络待选择": "Not selected for this network",
+  "当前网络尚未选择入口；连接时会自动选择，也可点击“触发选择”。": "No entry selected for this network. One will be selected when connecting, or click “Select now”.",
+  "最近使用的入口（其他网络，仅供参考）：": "Last used entry (another network, for reference only):",
+  "当前网络已选择入口，暂无测试结果。": "An entry is selected for this network. No test results yet.",
+  "普通网络": "Ordinary network",
+  "计费网络": "Metered network",
+  "未检测到计费标记；部分手机热点可能无法识别，可手动选择节省流量。": "No metered flag detected. Some hotspots may go unrecognized; choose Save data manually if needed.",
+  "检测到计费或低数据模式标记；自动模式将减少额外流量消耗。": "Metered or Low Data Mode flag detected. Automatic mode reduces extra data use.",
+  "最近入口记录": "Recent entry history",
+  "自动（普通网络）": "Automatic (ordinary network)",
+  "自动（计费网络）": "Automatic (metered network)",
+  "当前网络暂无入口，连接时自动选择。": "No entry for this network yet. One will be selected when connecting.",
+  "普通网络优先性能，计费网络节省流量。": "Prioritizes performance on ordinary networks and saves data on metered networks.",
+  "自动优选入口，可能产生额外流量消耗。": "Automatically optimizes entry selection. May use additional data.",
+  "仅做必要的入口选择，减少额外流量消耗。": "Performs only necessary entry selection to reduce extra data use.",
+  "自行填写入口 IP，也可使用一键配置。": "Enter an entry IP, or use one-click configuration.",
+  "检测到计费、低数据模式或 OpenHarmony 设备标记；自动模式按计费网络处理。": "Metered, Low Data Mode, or OpenHarmony device flag detected. Automatic mode treats this as a metered network.",
+  "已取消，继续使用原入口": "Canceled; kept the current entry",
+  "DNS 解析": "DNS resolution",
+  "使用隧道域名的 DNS 解析结果，不进行入口优选。": "Use the tunnel hostname’s DNS results without entry optimization.",
+  "使用 DNS 解析入口": "Using a DNS-resolved entry",
+  "DNS 模式不进行入口优选，请切换入口选择方式后重试": "DNS mode does not optimize entries. Change the entry selection mode to continue.",
+  "测试结果仅供参考，会受到当前设备与 NAS 当时的网络状况及可用带宽影响；使用 FN Connect 时，还受中转服务器带宽限制。": "Results are for reference only and depend on the current network conditions and available bandwidth of this device and NAS. FN Connect results are also affected by relay server bandwidth.",
+  "选择本设备连接当前 NAS 时使用的 Cloudflare 入口 IP。可由客户端自动选择，也可手动指定。仅在使用 Cloudflare 隧道时生效。": "Choose the Cloudflare entry IP this device uses to reach the current NAS. The client can select it automatically, or you can specify it manually. Applies only to Cloudflare tunnel connections.",
+  "设置 NAS 连接 Cloudflare 隧道时使用的协议和入口 IP。仅在使用 Cloudflare 隧道时生效，客户端的入口由各设备独立选择。": "Set the protocol and entry IP the NAS uses to connect to Cloudflare. Applies only to Cloudflare tunnel connections. Each client device chooses its own entry."
 };
     const language = (globalThis.navigator?.languages?.[0] || globalThis.navigator?.language || 'en')
       .toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
@@ -800,6 +1165,9 @@
     let snapshotCursor = '';
     let watchController = null;
     let formInitialized = false;
+    let savedCloudflare = null;
+    let cloudflareSaving = false;
+    let cloudflareSaveNote = '';
  let dnsFormInitialized = false;
  let savedDNSSuffix = '';
  let defaultDNSSuffix = '';
@@ -854,17 +1222,20 @@
       <path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
     </svg>`;
     // Native confirm() can be suppressed by the NAS desktop's iframe sandbox.
-    function requestConfirmation(title, message, acceptLabel) {
+    function requestConfirmation(title, message, acceptLabel, informational = false, refreshAccess = false) {
       if (resolveConfirmation) return Promise.resolve(false);
       const dialog = byId('confirmation');
       byId('confirmationTitle').textContent = title;
       byId('confirmationMessage').textContent = message;
-      byId('confirmationAccept').textContent = acceptLabel;
-      byId('confirmationAccept').className = 'danger';
+      byId('confirmationRefreshOption').hidden=!refreshAccess;
+      byId('confirmationRefreshAccess').checked=false;
+      byId('confirmationAccept').textContent = acceptLabel || t('确认');
+      byId('confirmationAccept').className = acceptLabel === t('删除') ? 'danger' : 'primary';
       confirmationFocus = document.activeElement;
       dialog.returnValue = 'cancel';
       dialog.showModal();
-      byId('confirmationCancel').focus();
+      byId('confirmationCancel').hidden = informational;
+      byId(informational?'confirmationAccept':'confirmationCancel').focus();
       return new Promise(resolve => { resolveConfirmation = resolve; });
     }
     byId('confirmationCancel').addEventListener('click', () => byId('confirmation').close('cancel'));
@@ -975,7 +1346,54 @@
       byId('lanInput').value = (settings.lanCIDRs || []).join(', ');
       formInitialized = true;
     }
+    function normalizeCloudflare(settings) { return settings; }
+    let cfResetDraft=false, cfRecommendationDraft=null, cfFormView=null, cfFormPending=false, cfFormGeneration=0;
+    function readCloudflareForm(){return {enabled:byId('cloudflareEnabled').checked,protocol:byId('cloudflareProtocol').value,ipVersion:byId('cloudflareIPVersion').value,edgeIP:byId('cloudflareEdgeIP').value||'',tcp:{algorithm:byId('cloudflareAlgorithm').value,windowBytes:Math.round(Number(byId('cloudflareWindow').value)*1048576),pacingBps:Math.round(Number(byId('cloudflarePacing').value)*125000)}};}
+    function cloudflareDirty(){return cfFormPending||Boolean(cfFormView?.dirty);}
+    async function previewCFForm(){return api('/api/v1/admin/cloudflare/form-preview',{method:'POST',body:JSON.stringify({settings:readCloudflareForm(),reset:cfResetDraft,recommendation:cfRecommendationDraft})});}
+    async function updateCloudflareForm(){
+      const generation=++cfFormGeneration;cfFormPending=true;
+      try{
+        const view=await previewCFForm();if(generation!==cfFormGeneration)return;cfFormView=view;cfFormPending=false;
+        byId('cloudflareEnabled').disabled=cloudflareSaving;
+        for(const id of ['cloudflareProtocol','cloudflareIPVersion','cloudflareAlgorithm','cloudflareOptimize','cloudflareTestProtocol','cloudflareTestFamily','cloudflareTestIP','cloudflareOptimizeAll'])byId(id).disabled=cloudflareSaving||!view.connectionEditable;
+        byId('cloudflareOptimizeAll').disabled=cfOptimizationAbort?false:(cloudflareSaving||!view.connectionEditable);
+        byId('cloudflareOptimizeAll').textContent=t(cfOptimizationAbort?'取消测试':'一键自动配置');
+        byId('cloudflareEdgeIP').disabled=cfRefreshing||cloudflareSaving||!view.connectionEditable;
+        for(const id of ['cloudflareWindow','cloudflarePacing'])byId(id).disabled=cloudflareSaving||!view.baselineEditable;
+        byId('cloudflareRefreshIPs').disabled=cfRefreshing||cloudflareSaving||!view.connectionEditable;
+        byId('cloudflareCheckIPv6').disabled=cloudflareSaving;
+        byId('cloudflareReset').disabled=cloudflareSaving||cfRefreshing;
+        byId('cloudflareSave').disabled=cloudflareSaving||!view.canSave;
+        byId('cloudflareCancel').disabled=cloudflareSaving||cfRefreshing;byId('cloudflareCancel').hidden=!view.dirty;
+        byId('cloudflareIPMismatch').textContent=t(view.mismatch||'');
+        byId('cloudflareFormState').textContent=cloudflareSaving?(cfOptimizationAbort?t('正在测试'):t('正在应用')):view.dirty?t('有未保存的修改'):cloudflareSaveNote;
+      }catch(error){if(generation===cfFormGeneration){cfFormPending=false;byId('cloudflareSave').disabled=true;byId('cloudflareError').textContent=error.message;}}
+    }
+    let cfCandidatesLoaded=false;
+    let cfCandidates = [], cfRefreshing = false, cfRefreshGeneration = 0;
+    let cfIPv6Available=null, cfIPv6Generation=0, cfIPv6Protocol='', cfActualFamily='4', cfLocations=new Map();
+    function fillCloudflareForm() {
+      cfResetDraft=false;cfRecommendationDraft=null;
+      byId('cloudflareEnabled').checked = savedCloudflare.enabled;
+      byId('cloudflareProtocol').value = savedCloudflare.protocol;
+      byId('cloudflareIPVersion').value = savedCloudflare.ipVersion;
+      setCFIPChoices(cfCandidates, savedCloudflare.edgeMode==='manual'?savedCloudflare.edgeIP:'');
+      byId('cloudflareAlgorithm').value = savedCloudflare.tcp.algorithm;
+      byId('cloudflareWindow').value = savedCloudflare.tcp.windowBytes / 1048576;
+      byId('cloudflarePacing').value = savedCloudflare.tcp.pacingBps * 8 / 1000000;
+      updateCloudflareForm();
+    }
+    function syncCloudflareForm(settings) {
+      const preserveDraft = cloudflareDirty() || cloudflareSaving || cfRefreshing;
+      savedCloudflare = normalizeCloudflare(settings.cloudflare);
+      if (!preserveDraft) fillCloudflareForm();
+      else updateCloudflareForm();
+      if(cfIPv6Protocol!==byId('cloudflareProtocol').value) checkCFIPv6();
+      if(!cfCandidatesLoaded){cfCandidatesLoaded=true;refreshCFIPs();}
+    }
     function renderSnapshot(snapshot) {
+        syncCloudflareForm(snapshot.settings);
         const active = Boolean(snapshot.network?.fresh && snapshot.network?.network?.active &&
           !snapshot.network?.network?.degraded);
         byId('status').dataset.active = String(active);
@@ -988,7 +1406,10 @@
         }
         byId('port').textContent = snapshot.settings.listenPort;
         currentOverlay = snapshot.settings.overlayCIDR;
-        const devices = snapshot.devices || [];
+        const cf=snapshot.cloudflare||{};cfActualFamily=cf.ipVersion||'4';for(const sample of snapshot.cloudflareTest?.samples||[])if(sample.tunnelIP&&sample.location&&!cfLocations.has(sample.tunnelIP))cfLocations.set(sample.tunnelIP,{location:sample.location,current:false});for(const row of cfLocations.values())row.current=false;if(cf.edgeIP&&(cf.edgeLocations||[]).length){cfLocations.set(cf.edgeIP,{location:cf.edgeLocations.join(', '),current:true});setCFIPChoices(cfCandidates,byId('cloudflareEdgeIP').value);}
+        const tcp=cf.tcp||{};const source={default:'初始基线（未校准）',manual:'手动基线',calibrated:'测试校准'}[snapshot.settings.cloudflare?.tcp?.source]||'未校准';
+        byId('cloudflareTCPStatus').textContent = source + ' · 实际算法：' + (tcp.state==='ready' ? (tcp.algorithm==='fncpn'?'FnCPN 专用算法':'系统默认算法') : '尚未核验') + (tcp.error?' · '+tcp.error:'');if(tcp.sampledConnections>0){byId('cloudflareTCPStatus').textContent+=' · 当前已采样连接最大目标：'+(tcp.maxTargetWindow/1048576).toFixed(2)+' MiB / '+(tcp.maxTargetPacing*8/1000000).toFixed(2)+' Mbps';}const cfStates={disabled:'已关闭',idle:'待使用',starting:'正在启动',ready:'已就绪',reconnecting:'正在重新连接',failed:'启动失败'};byId('cloudflareState').textContent=t(cfStates[cf.state]||'待使用');byId('cloudflareState').dataset.state=cf.state||'idle';const cfDetails=[cf.relayUrl,cf.edgeIP?cfIPLabel(cf.edgeIP):'',cf.protocol,cf.ipVersion,cf.version,cf.lastError?.message,cf.lastError?.detail].filter(Boolean).join(' · ');byId('cloudflareDetails').textContent=cfDetails;byId('cloudflareDetails').hidden=!cfDetails;
+ const devices = snapshot.devices || [];
         currentDevices = devices;
         devicesFresh = active;
         byId('count').textContent = devices.length;
@@ -1171,7 +1592,7 @@
       event.preventDefault();
       byId('networkError').textContent = '';
       const overlayCIDR = byId('overlayInput').value.trim();
-      const controls = byId('networkForm').querySelectorAll('input, button');
+      const controls = Array.from(byId('networkForm').elements);
       try {
         if (overlayCIDR !== currentOverlay &&
             !await requestConfirmation(t('修改 Overlay'),
@@ -1197,6 +1618,214 @@
         controls.forEach(control => { control.disabled = false; });
       }
     });
+    for (const id of ['cloudflareEnabled','cloudflareProtocol','cloudflareIPVersion','cloudflareEdgeIP','cloudflareAlgorithm','cloudflareWindow','cloudflarePacing']) {
+      for(const event of ['input','change'])byId(id).addEventListener(event, () => {
+        cloudflareSaveNote = '';
+        byId('cloudflareError').textContent = '';
+        updateCloudflareForm();
+      });
+    }
+    byId('cloudflareCancel').addEventListener('click', () => {
+      cloudflareSaveNote = '';
+      byId('cloudflareError').textContent = '';
+      fillCloudflareForm();
+    });
+    byId('cloudflareForm').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (cloudflareSaving) return;
+      const form=await previewCFForm();if(!form.canSave)return;
+      const cloudflare=form.settings;
+      if (!await requestConfirmation(t('保存隧道设置'), '应用后，正在通过 Cloudflare 进行的访问可能短暂中断。', t('保存'))) return;
+      cloudflareSaving = true;
+      byId('cloudflareError').textContent = '';
+      updateCloudflareForm();
+      try {
+        const state = await api('/api/v1/admin/networks', {method: 'PUT', body: JSON.stringify({cloudflare})});
+        savedCloudflare = normalizeCloudflare(state.settings.cloudflare);
+        cloudflareSaveNote = t('设置已保存');
+        fillCloudflareForm();
+        await refresh();
+      } catch (error) {
+        byId('cloudflareError').textContent = error.name === 'TypeError' ? t('无法连接服务，请检查网络后重试。') + ' ' + error.message : error.message;
+      } finally {
+        cloudflareSaving = false;
+        updateCloudflareForm();
+      }
+    });
+
+    function cfIPLabel(ip){const row=cfLocations.get(ip);return ip+(row?.location?' · '+row.location+(row.current?'':'（上次检测）'):'');}
+    function renderCFOptimization(row) {
+      const view=row.view;if(!view)return;
+      const root=byId('cloudflareOptimizationResults');
+      byId('cloudflareOptimizeState').textContent=t(view.summary||'');
+      if(!root._cfHint){
+        const node=document.createElement('div');node.className='measurement-tooltip';node.id='cfMeasurementTooltip';node.setAttribute('role','tooltip');node.hidden=true;root.append(node);
+        root._cfHint={node,anchor:null,timer:null};
+        node.addEventListener('mouseenter',()=>clearTimeout(root._cfHint.timer));node.addEventListener('mouseleave',()=>hideHint());
+      }
+      const hint=root._cfHint;
+      const hideHint=()=>{hint.node.hidden=true;hint.anchor=null;};
+      const deferHide=()=>{clearTimeout(hint.timer);hint.timer=setTimeout(hideHint,120);};
+      const showHint=status=>{
+        clearTimeout(hint.timer);
+        const text=status.dataset.detail||'';if(!text){hideHint();return;}
+        hint.anchor=status;if(hint.node.textContent!==text)hint.node.textContent=text;hint.node.hidden=false;
+        const rect=status.getBoundingClientRect(),box=hint.node.getBoundingClientRect();
+        hint.node.style.left=Math.max(12,Math.min(rect.left,window.innerWidth-box.width-12))+'px';
+        const top=rect.bottom+6+box.height<=window.innerHeight-12?rect.bottom+6:rect.top-box.height-6;
+        hint.node.style.top=Math.max(12,top)+'px';
+      };
+      let flow=root.querySelector('.measurement-steps');if(!flow){flow=document.createElement('ol');flow.className='measurement-steps';root.append(flow);}
+      flow.replaceChildren();for(const step of view.steps||[]){const item=document.createElement('li');item.dataset.state=step.state;item.textContent=({complete:'✓ ',running:'◉ ',failed:'',pending:'○ ',skipped:'– '}[step.state]||'')+t(step.label);flow.append(item);}
+      let scope=root.querySelector('.measurement-scope');if(!scope){scope=document.createElement('p');scope.className='metadata measurement-scope';root.append(scope);}scope.textContent=t(view.scope||'');
+      let table=root.querySelector('table');if(!table){table=document.createElement('table');const head=document.createElement('tr');for(const title of ['阶段','测试目标','下载','上传','状态']){const th=document.createElement('th');th.textContent=t(title);head.append(th);}table.append(head);root.append(table);}
+      const set=(element,text)=>{if(element.textContent!==text)element.textContent=text;};
+      if(!root._cfExpanded)root._cfExpanded=new Map();
+      root._cfSnapshot=row;
+      const groups=view.groups||[{id:'legacy',label:'',state:'running',rows:view.rows||[]}];
+      const displayed=[];
+      for(const group of groups){
+        const expanded=root._cfExpanded.has(group.id)?root._cfExpanded.get(group.id):group.state==='running';
+        const rows=expanded?group.rows:[group.summary];
+        for(let i=0;i<rows.length;i++)if(rows[i])displayed.push({row:rows[i],group,expanded,first:i===0,last:i===rows.length-1});
+      }
+      const ids=new Set();
+      for(const item of displayed){
+        const {row,group,expanded,first,last}=item,key=group.id+':'+row.id;
+        ids.add(key);let tr=[...table.rows].find(item=>item.dataset.key===key);
+        if(!tr){tr=document.createElement('tr');tr.dataset.key=key;
+          const phase=document.createElement('td'),toggle=document.createElement('button');toggle.type='button';toggle.className='stage-toggle';phase.append(toggle);tr.append(phase);
+          toggle.addEventListener('click',()=>{root._cfExpanded.set(toggle.dataset.group,toggle.getAttribute('aria-expanded')!=='true');renderCFOptimization(root._cfSnapshot);});
+          const target=document.createElement('td');target.className='target';const name=document.createElement('span'),marks=document.createElement('span');name.className='measurement-target';marks.className='metadata';target.append(name,marks);tr.append(target);
+          for(let i=0;i<2;i++){const td=document.createElement('td');td.className='metric';tr.append(td);}
+          const state=document.createElement('td'),status=document.createElement('span'),time=document.createElement('span');
+          status.className='measurement-status';time.className='measurement-time';
+          status.addEventListener('mouseenter',()=>showHint(status));status.addEventListener('mouseleave',deferHide);
+          status.addEventListener('focus',()=>showHint(status));status.addEventListener('blur',deferHide);status.addEventListener('keydown',event=>{if(event.key==='Escape')hideHint();});
+          state.append(status,time);tr.append(state);table.append(tr);
+        }
+        tr.dataset.state=row.state;tr.dataset.groupEnd=String(last);
+        const toggle=tr.cells[0].querySelector('.stage-toggle');toggle.hidden=!first||!group.label;toggle.dataset.group=group.id;toggle.setAttribute('aria-expanded',String(expanded));set(toggle,(expanded?'▾ ':'▸ ')+t(group.label));
+        set(tr.cells[1].querySelector('.measurement-target'),[row.label,row.protocol,row.family?'IPv'+row.family:'',row.ip,row.location].filter(Boolean).join(' · '));
+        set(tr.cells[1].querySelector('.metadata'),[row.current?t('当前'):null,row.recommended?t('推荐'):null].filter(Boolean).join(' · '));
+        tr.cells[1].title=row.testedAt?new Date(row.testedAt).toLocaleString():'';
+        set(tr.cells[2],typeof row.downloadMbps==='number'?row.downloadMbps.toFixed(2)+' Mbps':'—');
+        set(tr.cells[3],typeof row.uploadMbps==='number'?row.uploadMbps.toFixed(2)+' Mbps':'—');
+        set(tr.cells[4].querySelector('.measurement-status'),({complete:'✓ ',failed:'✕ ',running:'◉ ',skipped:'– '}[row.state]||'')+t(row.status||''));
+        set(tr.cells[4].querySelector('.measurement-time'),row.state==='running'&&row.elapsedMs!==undefined?(row.elapsedMs/1000).toFixed(1)+' s':'');
+        const status=tr.cells[4].querySelector('.measurement-status');
+        status.dataset.detail=row.detail||'';status.dataset.hasDetail=String(!!row.detail);status.tabIndex=row.detail?0:-1;
+        status.setAttribute('aria-describedby',row.detail?'cfMeasurementTooltip':'');
+        if(hint.anchor===status)showHint(status);
+      }
+      for(const tr of [...table.rows])if(tr.dataset.key&&!ids.has(tr.dataset.key))tr.remove();
+      // Restore backend group order only when topology changes; steady refreshes
+      // keep focused toggles and hovered status nodes in place.
+      for(let i=0;i<displayed.length;i++){
+        const key=displayed[i].group.id+':'+displayed[i].row.id;
+        if(table.rows[i+1]?.dataset.key!==key){const tr=[...table.rows].find(row=>row.dataset.key===key);table.insertBefore(tr,table.rows[i+1]||null);}
+      }
+      if(hint.anchor?.isConnected===false)hideHint();
+      let diagnostic=root.querySelector('.measurement-diagnostic');if(!diagnostic){diagnostic=document.createElement('button');diagnostic.type='button';diagnostic.className='measurement-diagnostic failure-info';diagnostic.textContent=t('失败原因');diagnostic.addEventListener('click',()=>requestConfirmation(t('失败原因'),diagnostic.title,t('知道了'),true));root.append(diagnostic);}
+      diagnostic.hidden=!view.detail;diagnostic.title=view.detail||'';
+    }
+    async function checkCFIPv6(){
+      const protocol=byId('cloudflareProtocol').value,generation=++cfIPv6Generation;cfIPv6Protocol=protocol;cfIPv6Available=null;byId('cloudflareCheckIPv6').classList.add('loading');
+      byId('cloudflareIPv6State').textContent='';updateCloudflareForm();
+      try{const row=await api('/api/v1/admin/cloudflare/ipv6?protocol='+protocol);if(generation!==cfIPv6Generation)return;cfIPv6Available=row.available===true;byId('cloudflareIPv6State').textContent='';}
+      catch(error){if(generation!==cfIPv6Generation)return;cfIPv6Available=false;byId('cloudflareIPv6State').textContent=error.message;}
+      finally{if(generation===cfIPv6Generation){byId('cloudflareCheckIPv6').classList.remove('loading');byId('cloudflareIPVersion').querySelector('option[value="6"]').textContent=cfIPv6Available===false?t('IPv6（不支持，降级 IPv4）'):'IPv6';updateCloudflareForm();}}
+    }
+    byId('cloudflareCheckIPv6').addEventListener('click',checkCFIPv6);
+    function setCFIPChoices(ips, selected) {
+      const field=byId('cloudflareEdgeIP');const values=[...new Set(ips)];
+      field.replaceChildren(new Option(t('自动'),''));
+      for(const ip of values) field.add(new Option(cfIPLabel(ip),ip));
+      if(selected&&!values.includes(selected)){const option=new Option(cfIPLabel(selected)+'（需刷新核验）',selected);field.add(option);}
+      field.value=selected||'';
+    }
+    async function refreshCFIPs(){
+      if(cfRefreshing || cloudflareSaving)return;
+      const generation=++cfRefreshGeneration, protocol=byId('cloudflareProtocol').value, family=byId('cloudflareIPVersion').value;
+      cfRefreshing=true;byId('cloudflareRefreshIPs').classList.add('loading');updateCloudflareForm();byId('cloudflareError').textContent='';
+      try{const result=await api('/api/v1/admin/cloudflare/candidates?protocol='+(protocol==='quic'?'quic':'http2')+'&ipVersion='+family);
+        for(const [ip,row] of Object.entries(result.locations||{}))cfLocations.set(ip,{...row,location:row.location||''});
+        if(generation===cfRefreshGeneration && protocol===byId('cloudflareProtocol').value && family===byId('cloudflareIPVersion').value){cfCandidates=result.candidates||[];setCFIPChoices(cfCandidates,byId('cloudflareEdgeIP').value);}
+      }catch(error){byId('cloudflareError').textContent=error.message;}
+      finally{cfRefreshing=false;byId('cloudflareRefreshIPs').classList.remove('loading');updateCloudflareForm();if(generation!==cfRefreshGeneration)refreshCFIPs();}
+    }
+    byId('cloudflareRefreshIPs').addEventListener('click',refreshCFIPs);
+    for(const id of ['cloudflareProtocol','cloudflareIPVersion'])byId(id).addEventListener('change',()=>{++cfRefreshGeneration;if(id==='cloudflareIPVersion'){const selected=byId('cloudflareEdgeIP').value,family=byId('cloudflareIPVersion').value;setCFIPChoices(cfCandidates,selected);updateCloudflareForm();}else checkCFIPv6();refreshCFIPs();});
+    byId('cloudflareReset').addEventListener('click',()=>{
+      const defaults=cfFormView?.defaults;if(!defaults)return;byId('cloudflareProtocol').value=defaults.protocol;byId('cloudflareIPVersion').value=defaults.ipVersion;
+      ++cfRefreshGeneration;cfCandidates=[];setCFIPChoices([],'');
+      byId('cloudflareAlgorithm').value=defaults.tcp.algorithm;byId('cloudflareWindow').value=defaults.tcp.windowBytes/1048576;byId('cloudflarePacing').value=defaults.tcp.pacingBps/125000;
+      cfResetDraft=true;cfRecommendationDraft=null;updateCloudflareForm();
+    });
+    let cfOptimizationAbort=null, cfIPDialogResolve=null;
+    async function randomCFIPs(){
+      const row=await api('/api/v1/admin/cloudflare/candidates?ipVersion='+byId('cloudflareIPVersion').value);
+      const selected=new Set(row.selected||[]);for(const input of byId('cloudflareIPChecks').querySelectorAll('input'))input.checked=selected.has(input.value);
+      await updateCFIPCount();
+    }
+    async function updateCFIPCount(){
+      const ips=[...byId('cloudflareIPChecks').querySelectorAll('input:checked')].map(input=>input.value);
+      const preview=await api('/api/v1/admin/cloudflare/test-preview',{method:'POST',body:JSON.stringify({mode:'ip',ips})});
+      byId('cloudflareIPCount').textContent=preview.selectionSummary;byId('cloudflareIPAccept').disabled=!preview.canChoose;
+    }
+    byId('cloudflareIPRandom').addEventListener('click',randomCFIPs);
+    byId('cloudflareIPChecks').addEventListener('change',updateCFIPCount);
+    byId('cloudflareIPDismiss').addEventListener('click',()=>byId('cloudflareIPDialog').close('cancel'));
+    byId('cloudflareIPAccept').addEventListener('click',()=>byId('cloudflareIPDialog').close('test'));
+    byId('cloudflareIPDialog').addEventListener('close',()=>{const resolve=cfIPDialogResolve;cfIPDialogResolve=null;resolve?.(byId('cloudflareIPDialog').returnValue==='test'?[...byId('cloudflareIPChecks').querySelectorAll('input:checked')].map(input=>input.value):null);});
+    async function chooseCFTestIPs(){
+      const family=byId('cloudflareIPVersion').value;
+      const row=await api('/api/v1/admin/cloudflare/candidates?ipVersion='+family);const list=byId('cloudflareIPChecks');for(const [ip,item] of Object.entries(row.locations||{}))cfLocations.set(ip,{...item,location:item.location||''});list.replaceChildren();
+      for(const ip of row.candidates||[]){const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.value=ip;label.append(input,document.createTextNode(cfIPLabel(ip)));list.append(label);}
+      await randomCFIPs();byId('cloudflareIPDialog').showModal();return new Promise(resolve=>cfIPDialogResolve=resolve);
+    }
+    for(const [id,mode] of [['cloudflareTestProtocol','protocol'],['cloudflareTestFamily','family'],['cloudflareTestIP','ip'],['cloudflareOptimize','tcp'],['cloudflareOptimizeAll','all']])byId(id).addEventListener('click',()=>{if(id==='cloudflareOptimizeAll'&&cfOptimizationAbort){cfOptimizationAbort.abort();return;}runCFTest(mode);});
+    function fillCFRecommendation(next){
+      cfResetDraft=false;cfRecommendationDraft=next;
+      byId('cloudflareEnabled').checked=next.enabled;
+      byId('cloudflareProtocol').value=next.protocol;
+      byId('cloudflareIPVersion').value=next.ipVersion;
+
+      setCFIPChoices(cfCandidates,next.edgeMode==='manual'?next.edgeIP:'');
+      byId('cloudflareAlgorithm').value=next.tcp.algorithm;
+      byId('cloudflareWindow').value=next.tcp.windowBytes/1048576;
+      byId('cloudflarePacing').value=next.tcp.pacingBps*8/1000000;
+      updateCloudflareForm();
+    }
+    async function runCFTest(mode){
+      if(cloudflareSaving)return;
+      let ips=[];try{if(mode==='ip'){ips=await chooseCFTestIPs();if(!ips)return;}}catch(error){byId('cloudflareError').textContent=error.message;return;}
+      let draft,preview;
+      try{draft=(await previewCFForm()).settings;preview=await api('/api/v1/admin/cloudflare/test-preview',{method:'POST',body:JSON.stringify({mode,ips,settings:draft})});}
+      catch(error){byId('cloudflareError').textContent=t('操作失败，请重试或查看诊断详情。');byId('cloudflareError').title=error.message;return;}
+      const title=preview.title,message=preview.message;
+      if(!await requestConfirmation(title,message,t('开始测试'),false,true))return;
+      const forceAccessRefresh=byId('confirmationRefreshAccess').checked;
+
+      byId('cloudflareOptimizationResults').textContent='';byId('cloudflareOptimizationResults')._cfExpanded=new Map();byId('cloudflareOptimizationResults')._cfHint=null;byId('cloudflareOptimizeState').textContent='正在准备测试';
+
+      const abort=new AbortController();cfOptimizationAbort=abort;cloudflareSaving=true;updateCloudflareForm();let final=null;
+      try{
+        const response=await fetch(root+'/api/v1/admin/cloudflare/optimize',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode,ips,settings:draft,confirmOverride:preview.confirmOverride,confirmMany:preview.confirmMany,forceAccessRefresh}),signal:abort.signal});
+        if(!response.ok){const value=await response.json();throw new Error(value.error?.message||'测试失败');}
+        const reader=response.body.getReader(),decoder=new TextDecoder();let pending='';
+        const consume=line=>{if(line.trim()){final=JSON.parse(line);renderCFOptimization(final);}};
+        while(true){const {done,value}=await reader.read();pending+=decoder.decode(value||new Uint8Array(),{stream:!done});let end;while((end=pending.indexOf('\n'))>=0){consume(pending.slice(0,end));pending=pending.slice(end+1);}if(done){consume(pending);break;}}
+        if(final?.stage==='recommended'){
+          const next=final.settings,details=final.recommendations||final.changes||[];
+          if(!final.changed){await requestConfirmation('无需修改',details.join('\n')+'\n\n当前配置已经合适，无需修改。',t('知道了'),true);}
+          else if(await requestConfirmation('使用推荐值？',details.join('\n')+'\n\n仅填入表单，点击“保存隧道设置”后生效。','填入表单')){fillCFRecommendation(next);}
+
+
+        }else{await requestConfirmation(final?.stage==='completed'?'测试完成':'测试未完成',final?.view?.summary||'本次没有可用结果，未修改配置。',t('知道了'),true);}
+      }catch(error){if(!abort.signal.aborted)await requestConfirmation('测试或应用未完成',error.message,t('知道了'),true);}
+      finally{cfOptimizationAbort=null;cloudflareSaving=false;updateCloudflareForm();await refresh();}
+    }
     byId('refresh').addEventListener('click', refresh);
     document.addEventListener('visibilitychange', async () => {
       if (document.hidden) {

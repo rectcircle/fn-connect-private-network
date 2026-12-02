@@ -9,6 +9,7 @@ $catalog = Join-Path $projectRoot 'apps/windows/Localization.h'
 $source = Join-Path $projectRoot 'apps/windows/main.cpp'
 $catalogText = Get-Content -LiteralPath $catalog -Raw
 $sourceText = (Get-Content -LiteralPath $source -Raw) + "`n" + (Get-Content -LiteralPath (Join-Path $projectRoot 'apps/windows/settings_native.h') -Raw)
+$sourceText += "`n" + (Get-Content -LiteralPath (Join-Path $projectRoot 'apps/windows/entry_native.h') -Raw)
 $catalogKeys = (Get-Content -LiteralPath (Join-Path $projectRoot 'apps/windows/messages.json') -Raw | ConvertFrom-Json -AsHashtable).Keys
 $duplicates = $catalogKeys | Group-Object | Where-Object Count -gt 1
 if ($duplicates) { throw "Duplicate native UI localization keys: $($duplicates.Name -join ', ')" }

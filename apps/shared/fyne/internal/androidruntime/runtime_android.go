@@ -62,19 +62,26 @@ var state struct {
 }
 
 //export fncpnStart
-func fncpnStart(directory *C.char) *C.char {
+func fncpnStart(directory *C.char) *C.char { return C.CString(startHost(C.GoString(directory), true)) }
+
+func startHost(directory string, active bool) string {
 	state.Lock()
 	defer state.Unlock()
 	if state.host != nil {
-		return C.CString("")
+		if active {
+			if err := state.host.Activate(); err != nil {
+				return err.Error()
+			}
+		}
+		return ""
 	}
 	if state.stopping {
-		return C.CString("Android service is still stopping; reopen the app")
+		return "Android service is still stopping; reopen the app"
 	}
 	sys := system{}
-	writer, err := logging.Open(filepath.Join(C.GoString(directory), "logs/client.log"), 2<<20, 2)
+	writer, err := logging.Open(filepath.Join(directory, "logs/client.log"), 2<<20, 2)
 	if err != nil {
-		return C.CString("Cannot open Android client log")
+		return "Cannot open Android client log"
 	}
 	keepLog := false
 	defer func() {
@@ -102,7 +109,7 @@ func fncpnStart(directory *C.char) *C.char {
 	if err := sys.Call("device.name", nil, &deviceName); err != nil || deviceName == "" {
 		deviceName = "Android device"
 	}
-	store := client.NewConfigStore(filepath.Join(C.GoString(directory), "client.json"), androidvpn.Secrets{System: sys})
+	store := client.NewConfigStore(filepath.Join(directory, "client.json"), androidvpn.Secrets{System: sys})
 	manager, err := client.NewManager(client.ManagerOptions{Store: store, Discoverer: client.DiscoveryClient{}, Logger: logger,
 		Remote: func(id string, cookies []client.Cookie, onCookies func([]client.Cookie) error) (client.RemoteService, error) {
 			url, err := client.DefaultRemoteURL(id)
@@ -115,14 +122,18 @@ func fncpnStart(directory *C.char) *C.char {
 		IPv6RouteChecker: network.HasIPv6Route,
 	})
 	if err != nil {
-		return C.CString(err.Error())
+		return err.Error()
 	}
 	host, err := clienthost.New(manager)
 	if err == nil {
-		err = host.Start(context.Background())
+		if active {
+			err = host.Start(context.Background())
+		} else {
+			err = host.StartCommands(context.Background())
+		}
 	}
 	if err != nil {
-		return C.CString(err.Error())
+		return err.Error()
 	}
 	state.host, state.network = host, network
 	state.manager = manager
@@ -142,7 +153,7 @@ func fncpnStart(directory *C.char) *C.char {
 			_ = sys.Call("notification", map[string]string{"text": string(result.Status.State) + " " + result.Status.Path}, nil)
 		}
 	}()
-	return C.CString("")
+	return ""
 }
 
 //export fncpnStop
@@ -215,16 +226,21 @@ func fncpnCommand(method, params *C.char) *C.char {
 	return C.CString(string(encoded))
 }
 
-// Call is the UI command port. Service creation is delegated to Java, and all
-// state remains owned by that Service even when Fyne has no active window.
+// Call is the UI command port. Settings and public measurements can own an
+// inactive core; actual connection maintenance is promoted by the VPN service.
 func Call(ctx context.Context, method string, params, result any) error {
 	switch method {
-	case client.MethodConnect, client.MethodDisconnect, client.MethodRetry, client.MethodAuthorizationBegin:
+	case client.MethodConnect, client.MethodRetry:
 		if err := (system{}).Call("service.ensure", nil, nil); err != nil {
 			return err
 		}
 	case client.MethodShutdown:
 		return errors.New("only Android may stop the service")
+	}
+	if method != client.MethodStatus {
+		if err := ensureControlHost(ctx); err != nil {
+			return err
+		}
 	}
 	state.Lock()
 	host := state.host
@@ -372,7 +388,12 @@ func fncpnUIProfile(directory *C.char) {
 }
 
 func Stream(ctx context.Context, method string, params any, receive func(json.RawMessage) (bool, error)) error {
-	if err := (system{}).Call("service.ensure", nil, nil); err != nil {
+	if method == client.MethodSpeedTest {
+		if err := (system{}).Call("service.ensure", nil, nil); err != nil {
+			return err
+		}
+	}
+	if err := ensureControlHost(ctx); err != nil {
 		return err
 	}
 	state.Lock()
@@ -382,4 +403,18 @@ func Stream(ctx context.Context, method string, params any, receive func(json.Ra
 		return model.NewError(model.ErrorUnavailable, "client service is not running", true)
 	}
 	return host.Stream(ctx, method, params, receive)
+}
+
+func ensureControlHost(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var directory string
+	if err := (system{}).Call("settings.directory", nil, &directory); err != nil {
+		return err
+	}
+	if message := startHost(directory, false); message != "" {
+		return errors.New(message)
+	}
+	return nil
 }

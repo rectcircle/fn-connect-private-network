@@ -34,7 +34,8 @@ def generated_files():
                  if not match[1].startswith('menu-')]
     settings = ROOT / 'apps/shared/wails/frontend/src'
     keys += re.findall(r'data-i18n>([^<]+)<', (settings / 'settings.html').read_text(encoding='utf-8'))
-    keys += re.findall(r"\bL\('([^'\n]+)'", (settings / 'settings.js').read_text(encoding='utf-8'))
+    for source in ['settings.js', 'entry-settings.js']:
+        keys += re.findall(r"\bL\('([^'\n]+)'", (settings / source).read_text(encoding='utf-8'))
     missing = sorted(set(keys) - messages.keys())
     if missing:
         raise ValueError('Missing translations: ' + ', '.join(missing))

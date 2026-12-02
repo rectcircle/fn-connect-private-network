@@ -18,6 +18,9 @@ const (
 var sharedAddressPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 func ValidateSettings(settings model.ServerSettings) error {
+	if err := settings.Cloudflare.Validate(); err != nil {
+		return err
+	}
 	if settings.DNSSuffix != "" {
 		if err := dnsresolver.ValidateSuffix(settings.DNSSuffix); err != nil {
 			return err

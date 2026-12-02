@@ -12,6 +12,8 @@
     <string name="state_local">Connected locally</string>
     <string name="state_direct">Connected directly</string>
     <string name="state_relay">Connected through relay</string>
+    <string name="state_cloudflare">Connected · Cloudflare tunnel</string>
+    <string name="state_fn_connect">Connected · FN Connect relay</string>
     <string name="state_reconnecting">Reconnecting</string>
     <string name="state_probing">Checking connection</string>
     <string name="state_auth">Sign-in required</string>

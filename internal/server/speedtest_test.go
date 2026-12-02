@@ -271,3 +271,72 @@ func TestUploadIdleConfirmationDoesNotExtendMeasurement(t *testing.T) {
 	}
 	t.Fatal("no complete confirmation", scanner.Err())
 }
+
+func TestTimedDownloadModeStreamsAndKeepsFixedByteCompatibility(t *testing.T) {
+	s, d := speedFixture(t)
+	server := testSpeedServer(s, d)
+	defer server.Close()
+	for _, query := range []string{"durationMs=-1", "durationMs=10001", "durationMs=10000&bytes=1024"} {
+		req, _ := http.NewRequest("GET", server.URL+model.SpeedTestPath+"/download?"+query, nil)
+		authorizeSpeed(req, s, d)
+		response, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != 400 {
+			t.Fatal(query, response.StatusCode)
+		}
+	}
+	req, _ := http.NewRequest("GET", server.URL+model.SpeedTestPath+"/download?durationMs=10000", nil)
+	authorizeSpeed(req, s, d)
+	response, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != 200 || response.Header.Get("X-FnCPN-Test-Duration-Ms") != "10000" || response.ContentLength != -1 {
+		t.Fatal(response.Status, response.Header, response.ContentLength)
+	}
+	if _, err = io.ReadFull(response.Body, make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	req, _ = http.NewRequest("GET", server.URL+model.SpeedTestPath+"/download?bytes=1024", nil)
+	authorizeSpeed(req, s, d)
+	response, err = server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || len(body) != 1024 || response.ContentLength != 1024 || response.Header.Get("X-FnCPN-Test-Duration-Ms") != "" {
+		t.Fatal(len(body), err, response.Header)
+	}
+}
+
+func TestFiniteUploadReturnsExactReceiptAndRejectsInvalidLength(t *testing.T) {
+	s, d := speedFixture(t)
+	server := testSpeedServer(s, d)
+	defer server.Close()
+	for _, tc := range []struct {
+		size, body int
+		status     int
+	}{{1024, 1024, 200}, {1024, 512, 400}, {5 << 20, 1, 400}} {
+		req, _ := http.NewRequest("POST", server.URL+model.SpeedTestPath+"/upload?chunkBytes="+strconv.Itoa(tc.size), bytes.NewReader(make([]byte, tc.body)))
+		authorizeSpeed(req, s, d)
+		response, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != tc.status {
+			t.Fatal(response.Status)
+		}
+		if tc.status == 200 {
+			var receipt model.SpeedTestStats
+			if err = json.NewDecoder(response.Body).Decode(&receipt); err != nil || receipt.Bytes != 1024 || response.Header.Get("X-FnCPN-Upload-Mode") != "chunks-v1" {
+				t.Fatal(receipt, err, response.Header)
+			}
+		}
+		response.Body.Close()
+	}
+}

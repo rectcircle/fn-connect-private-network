@@ -282,6 +282,7 @@ static BOOL backGestureEnabled=NO;
 }
 @end
 void fncpn_ui_install_back_gesture(void) {
+    if(UIDevice.currentDevice.userInterfaceIdiom!=UIUserInterfaceIdiomPhone) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         static FnCPNBackGesture *handler;
         if(!handler) {
@@ -475,7 +476,7 @@ void fncpn_ui_share(const char *input) {
     });
 }
 // Called from a Go UI worker, never from the UIKit main thread.
-char *fncpn_ui_call(const char *input) {
+char *fncpn_ui_call(const char *input, int allow_start) {
  @autoreleasepool {
     if ([NSThread isMainThread]) return NULL;
     NSData *data=[[NSString stringWithUTF8String:input] dataUsingEncoding:NSUTF8StringEncoding];
@@ -530,6 +531,7 @@ char *fncpn_ui_call(const char *input) {
             id result=([method isEqualToString:@"status"]?status:([method isEqualToString:@"diagnose"]?@{@"status":status}:@{@"status":status,@"changed":@NO,@"generation":@0}));
             reply=[[NSJSONSerialization dataWithJSONObject:@{@"version":request[@"version"],@"id":request[@"id"],@"ok":@YES,@"result":result} options:0 error:nil] copy];dispatch_semaphore_signal(done);return;
         }
+        if(!allow_start){failure(@"VPN provider is not running; retry the entry operation");return;}
         if(!manager){manager=[NETunnelProviderManager new];NETunnelProviderProtocol *protocol=[NETunnelProviderProtocol new];protocol.providerBundleIdentifier=identifier;protocol.serverAddress=@"FnCPN";manager.protocolConfiguration=protocol;manager.localizedDescription=@"FnCPN";}
         manager.enabled=YES;
         NETunnelProviderManager *configured=manager;
@@ -550,7 +552,7 @@ char *fncpn_ui_call(const char *input) {
             }];
         }];
     }];
-    if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,45*NSEC_PER_SEC))!=0) return NULL;
+    if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,610*NSEC_PER_SEC))!=0) return NULL;
     if(!reply || reply.length>262144)return NULL;
     NSString *text=[[NSString alloc] initWithData:reply encoding:NSUTF8StringEncoding];
     char *output=text?strdup(text.UTF8String):NULL;
@@ -609,4 +611,32 @@ char *fncpn_ui_shared_settings_directory(void) {
   if(![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:@{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication} error:nil])return NULL;
   return strdup(directory.path.fileSystemRepresentation);
  }
+}
+
+// Inspect only; never saves VPN preferences or starts a provider.
+int fncpn_ui_provider_active(void) {
+ dispatch_semaphore_t done=dispatch_semaphore_create(0);__block int active=-1;
+ [NETunnelProviderManager loadAllFromPreferencesWithCompletionHandler:^(NSArray<NETunnelProviderManager *> *managers,NSError *error){
+  if(!error){active=0;NSString *identifier=[NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".PacketTunnel"];
+   for(NETunnelProviderManager *m in managers)if([((NETunnelProviderProtocol *)m.protocolConfiguration).providerBundleIdentifier isEqualToString:identifier]){
+    if(m.connection.status==NEVPNStatusConnected||m.connection.status==NEVPNStatusReasserting)active=1;
+    else if(m.connection.status!=NEVPNStatusDisconnected&&m.connection.status!=NEVPNStatusInvalid)active=2;
+    break;
+   }
+  }
+  dispatch_semaphore_signal(done);
+ }];
+ if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)))return -1;
+ return active;
+}
+#import <Network/Network.h>
+#include <stdatomic.h>
+static atomic_bool entryMetered=true;
+int fncpn_ui_entry_metered(void){
+ static dispatch_once_t once;dispatch_once(&once,^{
+  static nw_path_monitor_t monitor;monitor=nw_path_monitor_create();
+  nw_path_monitor_set_queue(monitor,dispatch_get_global_queue(QOS_CLASS_UTILITY,0));
+  nw_path_monitor_set_update_handler(monitor,^(nw_path_t path){atomic_store(&entryMetered,nw_path_get_status(path)!=nw_path_status_satisfied||nw_path_is_expensive(path)||nw_path_is_constrained(path));});
+  nw_path_monitor_start(monitor);
+ });return atomic_load(&entryMetered)?1:0;
 }

@@ -85,6 +85,8 @@ func (n *Network) Events(ctx context.Context) <-chan model.NetworkChange {
 }
 func (n *Network) Snapshot() (client.NetworkSnapshot, error) {
 	var info struct {
+		Cellular  bool     `json:"cellular"`
+		Metered   bool     `json:"metered"`
 		Name      string   `json:"name"`
 		Index     int      `json:"index"`
 		Identity  string   `json:"identity"`
@@ -97,7 +99,7 @@ func (n *Network) Snapshot() (client.NetworkSnapshot, error) {
 	if info.Index <= 0 {
 		return client.NetworkSnapshot{}, errors.New("no physical network")
 	}
-	s := client.NetworkSnapshot{InterfaceName: info.Name, InterfaceIndex: info.Index}
+	s := client.NetworkSnapshot{InterfaceName: info.Name, InterfaceIndex: info.Index, Metered: info.Metered}
 	link := client.PhysicalLink{Name: info.Name, Index: info.Index, Identity: info.Identity}
 	for _, value := range info.Prefixes {
 		p, e := netip.ParsePrefix(value)
@@ -118,6 +120,9 @@ func (n *Network) Snapshot() (client.NetworkSnapshot, error) {
 			s.HasPublicIPv6 = true
 			s.IPv6Networks = append(s.IPv6Networks, a.String())
 		}
+	}
+	if info.Cellular {
+		s.EntryIdentity = "harmonyos-cellular-v1"
 	}
 	s.Links = []client.PhysicalLink{link}
 	return s, nil

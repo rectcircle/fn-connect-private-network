@@ -15,8 +15,11 @@ import (
 )
 
 func runLinkCommand(ctx context.Context, args []string, env Environment) error {
+	if len(args) > 0 && (args[0] == "cloudflare-entry" || args[0] == "entry") {
+		return runEntryCommand(ctx, args[1:], env)
+	}
 	invalid := func() error {
-		return model.NewError(model.ErrorInvalidArgument, "use link list, priority ipv6 fn-connect, enable|disable <link>, reset, or speedtest [--link <link>|--all]", false)
+		return model.NewError(model.ErrorInvalidArgument, "use link list, priority ipv6 fn-connect cloudflare, enable|disable <link>, reset, cloudflare-entry <action>, or speedtest [--link <link>|--all]", false)
 	}
 	if len(args) == 0 {
 		return invalid()
@@ -49,8 +52,8 @@ func runLinkCommand(ctx context.Context, args []string, env Environment) error {
 	flags.SetOutput(env.Stderr)
 	socket := flags.String("socket", defaultClientSocket(), "client daemon socket")
 	asJSON := flags.Bool("json", false, "JSON output (speedtest progress is NDJSON)")
-	link := flags.String("link", "", "ipv6 or fn-connect")
-	all := flags.Bool("all", false, "test both links serially")
+	link := flags.String("link", "", "ipv6, fn-connect, cloudflare or cloudflare-http (comma-separated allowed)")
+	all := flags.Bool("all", false, "test all remote links serially")
 	if err := flags.Parse(options); err != nil {
 		return invalid()
 	}
@@ -74,7 +77,7 @@ func runLinkCommand(ctx context.Context, args []string, env Environment) error {
 			return invalid()
 		}
 		if !*asJSON {
-			fmt.Fprintln(env.Stderr, "Testing the real tunnel; Ctrl-C cancels and restores normal selection.")
+			fmt.Fprintln(env.Stderr, "Testing the selected path; Ctrl-C cancels and restores normal selection.")
 		}
 		rpc.Timeout = 5 * time.Minute
 		var status client.SpeedTestStatus
@@ -134,12 +137,12 @@ func runLinkCommand(ctx context.Context, args []string, env Environment) error {
 		if len(positional) != 0 {
 			return invalid()
 		}
-		settings.Links = []client.LinkPreference{{Link: "ipv6", Enabled: true}, {Link: "fn-connect", Enabled: true}}
+		settings.Links = client.DefaultLinkPreferences()
 	case "priority":
-		if len(positional) != 2 || positional[0] == positional[1] {
+		if len(positional) != len(settings.Links) {
 			return invalid()
 		}
-		reordered := make([]client.LinkPreference, 0, 2)
+		reordered := make([]client.LinkPreference, 0, len(settings.Links))
 		for _, name := range positional {
 			for _, entry := range settings.Links {
 				if entry.Link == name {
@@ -147,7 +150,7 @@ func runLinkCommand(ctx context.Context, args []string, env Environment) error {
 				}
 			}
 		}
-		if len(reordered) != 2 {
+		if len(reordered) != len(settings.Links) {
 			return invalid()
 		}
 		settings.Links = reordered
@@ -190,7 +193,23 @@ func runLinkCommand(ctx context.Context, args []string, env Environment) error {
 // Carriage return moves the cursor but does not erase a longer previous frame.
 // Space padding also works on terminals without ANSI escape support.
 func writeSpeedTestProgress(out io.Writer, previousWidth *int, status client.SpeedTestStatus) error {
-	line := fmt.Sprintf("%-12s %s", status.Link, status.Stage)
+	line := fmt.Sprintf("%-12s ", status.Link)
+	for _, result := range status.Results {
+		if result.Link != status.Link || status.Stage == "restoring" {
+			continue
+		}
+		if result.LatencyMS != nil && status.Stage != "latency" {
+			line += "latency " + speedTestMetric(result.LatencyMS, "ms", false) + " | "
+		}
+		if result.DownloadMbps != nil && status.Stage != "download" {
+			line += "download " + speedTestMetric(result.DownloadMbps, "Mbps", result.DownloadLimited) + " | "
+		}
+		if result.UploadMbps != nil && status.Stage != "upload" {
+			line += "upload " + speedTestMetric(result.UploadMbps, "Mbps", result.UploadLimited) + " | "
+		}
+		break
+	}
+	line += status.Stage
 	switch status.Stage {
 	case "latency":
 		line += fmt.Sprintf("  %.2f ms", status.RTTMS)
@@ -258,10 +277,10 @@ func (p *speedTestText) update(status client.SpeedTestStatus) error {
 		}
 		p.printed[result.Link] = true
 	}
-	if status.Active {
+	if status.Active && (!p.printed[status.Link] || status.Stage == "restoring") {
 		return writeSpeedTestProgress(p.out, &p.width, status)
 	}
-	return nil
+	return p.clear()
 }
 func (p *speedTestText) summary(status client.SpeedTestStatus) error {
 	counts := make(map[string]int)

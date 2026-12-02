@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	cf "github.com/rectcircle/fn-connect-private-network/internal/cloudflare"
 	"io"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -159,12 +161,27 @@ func coordinationFixture(t *testing.T) (*Manager, *coordinatedProbe, *coordinate
 	manager, err := NewManager(ManagerOptions{
 		Store: store, Probe: probe, Privileged: network, Discoverer: discoverer, Monitor: coordinatedMonitor{events}, Bridge: &coordinatedBridge{events: make(chan error, 1)},
 		Remote: func(string, []Cookie, func([]Cookie) error) (RemoteService, error) {
-			return &fakeRemoteService{configuration: managerClientConfiguration()}, nil
+			return &fakeRemoteService{configuration: managerClientConfiguration(), probeConfiguration: model.PrivateAPIConfiguration{SpeedTestKey: strings.Repeat("A", 43)}}, nil
 		},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	manager.cellularNetwork = func() bool { return false }
+	manager.smartSupported = false
+	// Connection tests must not run the public Internet throughput engine when
+	// an initially empty manual entry is prepared.
+	manager.smartMeasure = func(_ context.Context, emit func(CloudflareEntryStatus) error, _ bool, _ string) error {
+		return emit(CloudflareEntryStatus{Stage: "completed", Settings: model.CloudflareEntry{IPVersion: "4", IP: "103.31.4.209", Source: "calibrated"}, Candidates: []string{"103.31.4.209"}})
+	}
+	manager.cfPublicProbe = func(_ context.Context, ip string) (cf.ClientProbe, error) { return cf.ClientProbe{IP: ip}, nil }
+	manager.cfQuickRelayProbe = func(_ context.Context, _, ip string) cf.ClientProbe { return cf.ClientProbe{IP: ip} }
+	manager.cfEntryTrace = func(context.Context, string) (cf.Area, error) { return cf.Area{}, nil }
+	manager.smartIdentity = func() string { return "test-gateway" }
+	manager.cfEntryIPv6 = func(context.Context, string) bool { return false }
+	manager.cfEntryProbe = func(_ context.Context, _ string, ip string, _ string, _ []byte) (cf.ClientProbe, error) {
+		return cf.ClientProbe{IP: ip, RTT: time.Millisecond}, nil
 	}
 	return manager, probe, network, discoverer, events
 }
@@ -388,7 +405,7 @@ func TestCoordinatorAuthenticationRecoveryStopsAfterRepeatedRejection(t *testing
 		auth := &fakeNativeAuthenticator{recovered: session}
 		m.authenticator = auth
 		m.remote = func(string, []Cookie, func([]Cookie) error) (RemoteService, error) {
-			return &fakeWatchingRemoteService{fakeRemoteService: &fakeRemoteService{configuration: managerClientConfiguration()}, watch: func(context.Context, string, string) (ConfigurationWatchResult, error) {
+			return &fakeWatchingRemoteService{fakeRemoteService: &fakeRemoteService{configuration: managerClientConfiguration(), probeConfiguration: model.PrivateAPIConfiguration{SpeedTestKey: strings.Repeat("A", 43)}}, watch: func(context.Context, string, string) (ConfigurationWatchResult, error) {
 				return ConfigurationWatchResult{}, model.NewError(model.ErrorAuthRequired, "still rejected after recovery", false)
 			}}, nil
 		}

@@ -37,7 +37,7 @@ for path, (pattern, replacement) in updates.items():
     after, count = re.subn(pattern, replacement, before)
     if path.name == 'manifest':
         after, desc_count = re.subn(r'(?m)^desc=.*$',
-            f'desc=<p>让任意设备一键连接到 NAS 所在的私有网络。</p><p>Connect any device to the private network of your NAS with one click.</p><p><a href="https://github.com/rectcircle/fn-connect-private-network/releases/tag/v{version}" target="_blank" rel="noopener noreferrer">下载当前版本客户端 / Download current version</a></p><p><a href="https://fncpn.rectcircle.cn" target="_blank" rel="noopener noreferrer">官方网站 / Official website</a></p><p><a href="https://fncpn.rectcircle.cn/?donate=1" target="_blank" rel="noopener noreferrer">打赏作者 / Tip the author</a></p>', after)
+            f'desc=<p>让任意设备一键连接到 NAS 所在的私有网络。点击上方「发布者」可进入官网下载客户端。</p><p>Connect any device to the private network of your NAS with one click. Tap Publisher above to download the client from the official website.</p><p><a href="https://github.com/rectcircle/fn-connect-private-network/releases/tag/v{version}" target="_blank" rel="noopener noreferrer">下载当前版本客户端 / Download current version</a></p><p><a href="https://fncpn.rectcircle.cn" target="_blank" rel="noopener noreferrer">官方网站 / Official website</a></p><p><a href="https://fncpn.rectcircle.cn/?donate=1" target="_blank" rel="noopener noreferrer">打赏作者 / Tip the author</a></p>', after)
         if desc_count != 1:
             raise SystemExit('Missing description in fnOS manifest')
         description = re.search(r'(?m)^desc=(.*)$', after)

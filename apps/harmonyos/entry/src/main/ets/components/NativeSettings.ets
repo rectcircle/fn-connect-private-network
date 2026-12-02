@@ -1,3 +1,5 @@
+import { EntryPreview } from '../controller/EntryModels';
+import { EntrySettings } from './EntrySettings';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { Client, LinkPreference, LinkSettings } from '../platform/Client';
 import { BuildInfo, TestStatus, TestResult, SettingsTest, emptyTest, ipv6Availability } from '../controller/SettingsTest';
@@ -19,6 +21,8 @@ export struct NativeSettings {
   @State notice: string = '';
   @State chooseIPv6: boolean = true;
   @State chooseRelay: boolean = true;
+ @State chooseCloudflare: boolean = true;
+ @State chooseHTTP: boolean = true;
   @State selectorOpen: boolean = false;
   @State test: TestStatus = emptyTest();
   @State samples: ThroughputPoint[] = [];
@@ -35,7 +39,6 @@ export struct NativeSettings {
   @State dragOffset: number = 0;
   @State dragSettling: boolean = false;
   private dragEpoch: number = 0;
-  private dragStartY: number = 0;
   private readonly rowStep: number = 64.5;
   private diagram: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private graph: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
@@ -72,40 +75,44 @@ export struct NativeSettings {
     this.save(this.preferences.links.map((item: LinkPreference): LinkPreference => ({ link: item.link, enabled: item.link === link ? enabled : item.enabled })));
   }
   private beginDrag(link: string, index: number): void {
-    if (index < 0 || this.saving || this.test.active || !this.preferences.fnId || this.dragSettling) { return; }
+    if (index < 0 || this.saving || this.test.active || !this.preferences.fnId || this.draggingLink) { return; }
     this.dragEpoch++; this.dragFrom = index; this.draggingLink = link; this.dragOffset = 0;
   }
   private drag(offset: number): void {
     if (!this.draggingLink || this.dragSettling) { return; }
-    this.dragOffset = this.dragFrom === 0 ? Math.max(0, Math.min(this.rowStep, offset)) : Math.min(0, Math.max(-this.rowStep, offset));
+    this.dragOffset = Math.max(-this.dragFrom*this.rowStep,Math.min((this.preferences.links.length-1-this.dragFrom)*this.rowStep,offset));
   }
   private rowOffset(link: string, index: number): number {
     if (index < 0 || !this.draggingLink) { return 0; }
     if (link === this.draggingLink) { return this.dragOffset; }
-    return Math.abs(this.dragOffset) > this.rowStep / 2 ? (this.dragFrom === 0 ? -this.rowStep : this.rowStep) : 0;
+    const target=this.dragFrom+Math.round(this.dragOffset/this.rowStep);
+ return target>this.dragFrom&&index>this.dragFrom&&index<=target?-this.rowStep:target<this.dragFrom&&index>=target&&index<this.dragFrom?this.rowStep:0;
   }
   private finishDrag(canceled: boolean = false): void {
     if (!this.draggingLink || this.dragSettling) { return; }
     const epoch = this.dragEpoch;
-    const swap = !canceled && Math.abs(this.dragOffset) > this.rowStep / 2;
+    const target=canceled?this.dragFrom:this.dragFrom+Math.round(this.dragOffset/this.rowStep);
+ const swap=target!==this.dragFrom;
     this.dragSettling = true;
-    this.dragOffset = swap ? (this.dragFrom === 0 ? this.rowStep : -this.rowStep) : 0;
+    this.dragOffset=(target-this.dragFrom)*this.rowStep;
     setTimeout(() => {
       if (epoch !== this.dragEpoch || this.disposed) { return; }
-      const links = swap ? [this.preferences.links[1], this.preferences.links[0]] : this.preferences.links;
+      const links=this.preferences.links.slice();
+ if(swap){const entry=links.splice(this.dragFrom,1)[0];links.splice(target,0,entry);}
       this.preferences = { fnId: this.preferences.fnId, links: links };
       this.draggingLink = ''; this.dragOffset = 0; this.dragSettling = false; this.dragFrom = -1;
       if (swap) { this.save(links); }
     }, 180);
   }
-  private linkName(link: string): string { return tr(link === 'ipv6' ? 'IPv6 直连' : link === 'fn-connect' ? 'FN Connect 中继' : '局域网'); }
-  private selectionTitle(): string { return tr(this.chooseIPv6 && this.chooseRelay ? 'IPv6 与 FN Connect' : this.chooseIPv6 ? 'IPv6 直连' : this.chooseRelay ? 'FN Connect 中继' : '选择测试链路'); }
-  private confirm(): void {
-    if (!this.chooseIPv6 && !this.chooseRelay) { return; }
+  private linkName(link: string): string { return tr(link === 'ipv6' ? 'IPv6 直连' : link === 'fn-connect' ? 'FN Connect 中继' : link==='cloudflare'?'Cloudflare 隧道':link==='cloudflare-http'?'Cloudflare HTTP 裸测试':'局域网'); }
+  private selectedLinks(): string[] { const links: string[]=[];if(this.chooseIPv6){links.push('ipv6');}if(this.chooseRelay){links.push('fn-connect');}if(this.chooseCloudflare){links.push('cloudflare');}if(this.chooseHTTP){links.push('cloudflare-http');}return links; }
+  private selectionTitle(): string {const links=this.selectedLinks();return links.length>1?tr('已选择 {0} 条链路').replace('{0}',String(links.length)):links.length?this.linkName(links[0]):tr('选择测试链路');}
+  private async confirm(): Promise<void> {
+    if (!this.chooseIPv6 && !this.chooseRelay && !this.chooseCloudflare && !this.chooseHTTP) { return; }
     this.selectorOpen = false;
-    AlertDialog.show({ title: tr('开始网络链路测试？'),
-      message: tr('测试期间会重新建立连接，当前网络访问可能短暂中断。') + '\n\n' + tr('测试结果仅供参考，受当前设备与 NAS 的网络状况、可用带宽及 FN Connect 中转服务器带宽限制。'),
-      primaryButton: { value: tr('取消'), action: () => {} }, secondaryButton: { value: tr('开始测试'), action: () => { this.startTest(); } } });
+    try{const preview=await this.client.call<EntryPreview>('measurement-preview',{kind:'link',link:this.selectedLinks().join(',')});
+    AlertDialog.show({title:tr(preview.title),message:preview.messages.map((v:string)=>tr(v)).join('\n\n'),primaryButton:{value:tr('取消'),action:()=>{}},secondaryButton:{value:tr('开始测试'),action:()=>{this.startTest();}}});
+    }catch(e){this.notice=(e as Error).message;}
   }
   private follow(): void { setTimeout(() => { if (!this.disposed && this.page === 'links') { this.scroll.scrollEdge(Edge.Bottom); } }, 0); }
   private async startTest(): Promise<void> {
@@ -113,7 +120,7 @@ export struct NativeSettings {
     const stream = new SettingsTest(); this.stream = stream; this.samples = []; this.notice = '';
     this.test = { active: true, stage: 'preparing', results: [] }; this.follow();
     try {
-      await stream.run(this.client, this.chooseIPv6 && this.chooseRelay ? 'all' : this.chooseIPv6 ? 'ipv6' : 'fn-connect', (status: TestStatus) => {
+      await stream.run(this.client, this.selectedLinks().join(','), (status: TestStatus) => {
         if (generation !== this.generation || this.disposed) { return; }
         const now = Date.now();
         if (status.link !== this.test.link || (status.stage === 'latency' && this.test.stage !== 'latency')) {
@@ -186,7 +193,7 @@ export struct NativeSettings {
     const c = this.diagram, width = this.diagramWidth; if (width <= 0) { return; }
     c.clearRect(0, 0, width, 145);
     const accent = this.color('primary'), muted = this.color('secondary'), line = this.color('divider');
-    const relay = this.test.link === 'fn-connect', centers = relay ? [32, width / 2, width - 32] : [32, width - 32];
+    const relay = (this.test.link === 'fn-connect'||this.test.link==='cloudflare'), centers = relay ? [32, width / 2, width - 32] : [32, width - 32];
     const moving = this.test.active && ['download', 'upload', 'latency'].includes(this.test.stage);
     const left = centers[0] + 30, right = centers[centers.length - 1] - 30;
     for (let lane = 0; lane < 2; lane++) {
@@ -215,7 +222,7 @@ export struct NativeSettings {
     for (let index = 0; index < centers.length; index++) {
       const kind = index === 0 ? isDesktop() ? 'computer' : 'phone' : index === centers.length - 1 ? 'nas' : 'relay';
       this.device(c, centers[index], kind);
-      if (kind === 'relay') { c.fillText('FN Connect', centers[index], 91); c.fillText(tr('中转'), centers[index], 108); }
+      if (kind === 'relay') { c.fillText(this.test.link==='cloudflare'?'Cloudflare':'FN Connect', centers[index], 91); c.fillText(tr('中转'), centers[index], 108); }
       else { c.fillText(index === 0 ? tr('当前设备') : 'NAS', centers[index], 96, 75); }
     }
     if (moving && this.animationTimer < 0) { this.animationTimer = setInterval(() => { this.draw(); }, 33); }
@@ -237,7 +244,7 @@ export struct NativeSettings {
     catch (error) { this.notice = (error as Error).message; }
   }
   @Builder private policyHelp() {
-    Text(tr('打开或关闭开关可启用或禁用对应链路；拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。')).fontSize(13).width(280).padding(14)
+    Text(tr('打开或关闭开关可启用或禁用对应链路；长按并拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。')).fontSize(13).width(280).padding(14)
   }
   @Builder private menuRow(title: string, page: string) {
     Button({ type: ButtonType.Normal }) {
@@ -277,21 +284,38 @@ export struct NativeSettings {
   }
   @Builder private policyRow(link: string, enabled: boolean, index: number) {
     Row({ space: 12 }) {
-      Text('⠿').fontSize(22).fontColor($r('app.color.secondary')).padding({ top: 14, bottom: 14, right: 6 })
-        .onTouch((event: TouchEvent) => {
-          if (index < 0) { return; }
-          event.stopPropagation();
-          if (event.type === TouchType.Down && event.touches.length) {
-            this.beginDrag(link, index); this.dragStartY = event.touches[0].windowY;
-          } else if (event.type === TouchType.Move && event.touches.length) {
-            this.drag(event.touches[0].windowY - this.dragStartY);
-          } else if (event.type === TouchType.Up) { this.finishDrag(); }
-          else if (event.type === TouchType.Cancel) { this.finishDrag(true); }
-        })
+      Column({ space: 3 }) {
+        ForEach([0, 1, 2], (_: number) => {
+          Row({ space: 3 }) {
+            Circle({ width: 3, height: 3 }).fill($r('app.color.secondary'))
+            Circle({ width: 3, height: 3 }).fill($r('app.color.secondary'))
+          }
+        }, (dotRow: number) => dotRow.toString())
+      }.width(18)
       Text(this.linkName(link) + (index < 0 ? tr(' · 始终优先') : '')).layoutWeight(1).fontSize(15).fontColor(index < 0 ? $r('app.color.secondary') : $r('app.color.foreground'))
       Toggle({ type: ToggleType.Switch, isOn: enabled }).enabled(index >= 0 && !!this.preferences.fnId && !this.saving && !this.test.active && !this.draggingLink)
         .onChange((on: boolean) => { if (index >= 0) { this.toggle(link, on); } }).accessibilityText(this.linkName(link))
-    }.height(64).width('100%')
+    }.height(64).width('100%').alignItems(VerticalAlign.Center)
+      .priorityGesture(
+        GestureGroup(GestureMode.Sequence,
+          LongPressGesture({ fingers: 1, duration: 500 })
+            .onAction(() => { this.beginDrag(link, index); }),
+          PanGesture({ fingers: 1, direction: PanDirection.Vertical })
+            .onActionUpdate((event: GestureEvent) => {
+              if (this.draggingLink === link) { this.drag(event.offsetY); }
+            })
+            .onActionEnd(() => {
+              if (this.draggingLink === link) { this.finishDrag(); }
+            })
+        ).onCancel(() => {
+          if (this.draggingLink === link) { this.finishDrag(true); }
+        })
+      )
+      .onTouch((event: TouchEvent) => {
+        if (this.draggingLink !== link) { return; }
+        if (event.type === TouchType.Cancel) { this.finishDrag(true); }
+        if (event.type === TouchType.Up && this.dragOffset === 0) { this.finishDrag(); }
+      })
       .backgroundColor(this.draggingLink === link ? $r('app.color.control_background') : Color.Transparent)
       .borderRadius(8).zIndex(this.draggingLink === link ? 2 : 0)
       .shadow({ radius: this.draggingLink === link ? 5 : 0, color: this.draggingLink === link ? '#18000000' : '#00000000', offsetY: 2 })
@@ -302,6 +326,8 @@ export struct NativeSettings {
     Column({ space: 12 }) {
       Row({ space: 10 }) { Checkbox().select(this.chooseIPv6).onChange((on: boolean) => { this.chooseIPv6 = on; }); Text(tr('IPv6 直连')); }
       Row({ space: 10 }) { Checkbox().select(this.chooseRelay).onChange((on: boolean) => { this.chooseRelay = on; }); Text(tr('FN Connect 中继')); }
+ Row({ space: 10 }) { Checkbox().select(this.chooseHTTP).onChange((on: boolean) => { this.chooseHTTP = on; }); Text(tr('Cloudflare HTTP 裸测试')); }
+ Row({ space: 10 }) { Checkbox().select(this.chooseCloudflare).onChange((on: boolean) => { this.chooseCloudflare = on; }); Text(tr('Cloudflare 隧道')); }
       Button(tr('完成')).onClick(() => { this.selectorOpen = false; })
     }.alignItems(HorizontalAlign.Start).padding(18)
   }
@@ -341,8 +367,9 @@ export struct NativeSettings {
           Divider().color($r('app.color.divider')).strokeWidth(0.5)
           this.policyRow(link.link, link.enabled, index)
         }, (link: LinkPreference, index: number) => link.link + ':' + link.enabled + ':' + index)
-        Button(tr('恢复默认设置')).backgroundColor($r('app.color.control_background')).fontColor($r('app.color.foreground')).enabled(!!this.preferences.fnId && !this.saving && !this.test.active).margin({ top: 12 }).onClick(() => { this.save([{ link: 'ipv6', enabled: true }, { link: 'fn-connect', enabled: true }]); })
+        Button(tr('恢复默认设置')).backgroundColor($r('app.color.control_background')).fontColor($r('app.color.foreground')).enabled(!!this.preferences.fnId && !this.saving && !this.test.active).margin({ top: 12 }).onClick(() => { this.save([{ link: 'ipv6', enabled: true }, { link: 'fn-connect', enabled: true }, { link: 'cloudflare', enabled: true }]); })
       }.width('100%').padding(16).backgroundColor($r('app.color.surface')).borderRadius(12)
+      EntrySettings({client:this.client})
       Text(tr('网络链路测试')).fontSize(18).fontWeight(FontWeight.Bold).margin({ top: 10 })
       Column({ space: 16 }) {
         Row({ space: 8 }) {
@@ -355,7 +382,7 @@ export struct NativeSettings {
           }.layoutWeight(1).backgroundColor($r('app.color.control_background')).fontColor($r('app.color.foreground')).borderRadius(8).onClick(() => { this.selectorOpen = !this.selectorOpen; })
           .bindPopup(this.selectorOpen, { builder: this.testChoices, placement: Placement.Bottom, onStateChange: (event) => { this.selectorOpen = event.isVisible; } })
         Row({ space: 12 }) {
-          if (!this.test.active) { Button(tr(this.test.stage === 'idle' ? '开始测试' : '重新测试')).fontSize(12).padding({ left: 10, right: 10 }).enabled(!!this.preferences.fnId && (this.chooseIPv6 || this.chooseRelay)).onClick(() => { this.confirm(); }) }
+          if (!this.test.active) { Button(tr(this.test.stage === 'idle' ? '开始测试' : '重新测试')).fontSize(12).padding({ left: 10, right: 10 }).enabled(!!this.preferences.fnId && (this.chooseIPv6 || this.chooseRelay || this.chooseCloudflare || this.chooseHTTP)).onClick(() => { this.confirm(); }) }
           if (this.test.active) { Button(tr('取消')).backgroundColor($r('app.color.control_background')).fontColor($r('app.color.foreground')).onClick(() => { this.cancel(); }) }
         }
         }.width('100%')

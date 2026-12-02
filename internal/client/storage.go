@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	localConfigVersion  = 3
+	localConfigVersion  = 5
 	maxLocalConfigSize  = 256 * 1024
 	wireGuardSecret     = privileged.WireGuardSecret
 	cookieSecret        = privileged.CookieSecret
@@ -61,6 +62,7 @@ type SecretStore interface {
 }
 
 type ConfigStore struct {
+	entryOnly    bool
 	path         string
 	sharedLinks  string
 	secrets      SecretStore
@@ -72,6 +74,16 @@ func NewConfigStore(path string, secrets SecretStore) *ConfigStore {
 }
 
 func (s *ConfigStore) Load() (_ *LocalConfig, failure error) {
+	if s.entryOnly {
+		links, err := s.LinkSettings(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		if links.FNID == "" {
+			return nil, nil
+		}
+		return &LocalConfig{FNID: links.FNID}, nil
+	}
 	defer func() {
 		if failure != nil {
 			failure = model.WithOperation(failure, "configuration.load")
@@ -108,7 +120,8 @@ func (s *ConfigStore) Load() (_ *LocalConfig, failure error) {
 	if err := model.DecodeStrict(data, &config); err != nil {
 		return nil, model.WrapError(model.ErrorFailedPrecondition, "invalid client configuration JSON", false, err)
 	}
-	migrate := config.Version == 2
+	previousVersion := config.Version
+	migrate := config.Version == 2 || config.Version == 3 || config.Version == 4
 	if migrate {
 		config.Version = localConfigVersion
 	}
@@ -116,7 +129,7 @@ func (s *ConfigStore) Load() (_ *LocalConfig, failure error) {
 		return nil, err
 	}
 	if migrate {
-		backup := s.path + ".schema-2.backup"
+		backup := fmt.Sprintf("%s.schema-%d.backup", s.path, previousVersion)
 		if err := writeClientFileAtomic(backup, data); err != nil {
 			return nil, err
 		}
@@ -128,6 +141,9 @@ func (s *ConfigStore) Load() (_ *LocalConfig, failure error) {
 }
 
 func (s *ConfigStore) Save(config LocalConfig) (failure error) {
+	if s.entryOnly {
+		return errors.New("entry-only context cannot save client identity")
+	}
 	defer func() {
 		if failure != nil {
 			failure = model.WithOperation(failure, "configuration.save")

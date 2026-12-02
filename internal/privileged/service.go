@@ -248,6 +248,22 @@ func (s *Service[NetworkStatus, StatusEnvelope]) Handle(
 	request ipc.Request,
 ) ipc.Response {
 	switch request.Method {
+	case "cloudflare-policy":
+		engine, ok := s.engine.(interface {
+			CloudflarePolicy(context.Context, model.CloudflarePolicy) (model.CloudflareTCPStatus, error)
+		})
+		if !ok {
+			return ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "Cloudflare TCP policy unavailable", false))
+		}
+		input, err := ipc.DecodeParams[model.CloudflarePolicy](request)
+		if err != nil {
+			return ipc.Failure(request.ID, err)
+		}
+		result, err := engine.CloudflarePolicy(ctx, input)
+		if err != nil {
+			return ipc.Failure(request.ID, err)
+		}
+		return ipc.Success(request.ID, result)
 	case MethodStatus:
 		return ipc.Success(request.ID, s.status())
 	case MethodWatchLifecycle:

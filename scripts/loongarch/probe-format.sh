@@ -2,7 +2,7 @@
 # Runs only in a disposable candidate image; never publishes FnCPN. Runtime checks use a separate clean container.
 set -euo pipefail
 cd /workspace
-export PATH=/opt/go/bin:/opt/tools:$PATH GOTOOLCHAIN=local
+export PATH=/opt/go/bin:/opt/tools:$PATH
 export ARCH=loong64 FRONTEND_PREBUILT=1 DEFER_LINUX_MANIFEST=1
 export RELEASE="${RELEASE:-0}"
 export NFPM=/opt/tools/nfpm DIST_DIR="${DIST_DIR:-/workspace/dist/linux}"

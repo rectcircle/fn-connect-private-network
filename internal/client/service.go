@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	cf "github.com/rectcircle/fn-connect-private-network/internal/cloudflare"
 	"log/slog"
 	"sync"
 	"time"
@@ -115,6 +116,12 @@ type pendingAuthorization struct {
 	changed   chan struct{}
 }
 
+// Implemented by Manager and platform runtimes that embed it.
+type entryPresentationRuntime interface {
+	entryEnvelope(context.Context, CloudflareEntryStatus) EntrySnapshot
+	cloudflareEntryStatus(context.Context, bool) (CloudflareEntryStatus, error)
+}
+
 type Service struct {
 	Logger           *slog.Logger
 	mu               sync.RWMutex
@@ -151,6 +158,185 @@ func (s *Service) Handle(
 	}
 	var err error
 	switch request.Method {
+	case "measurement-preview":
+		input, err := ipc.DecodeParams[MeasurementPreviewRequest](request)
+		if err != nil {
+			return ipc.Failure(request.ID, err)
+		}
+		runtime, ok := s.runtime.(interface {
+			MeasurementPreview(context.Context, MeasurementPreviewRequest) (MeasurementPreview, error)
+		})
+		if !ok {
+			return ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "测速预览不可用", false))
+		}
+		result, err := runtime.MeasurementPreview(ctx, input)
+		if err != nil {
+			return ipc.Failure(request.ID, err)
+		}
+		return ipc.Success(request.ID, result)
+	case "cloudflare-address":
+		input, e := ipc.DecodeParams[cf.AddressDraft](request)
+		if e != nil {
+			return ipc.Failure(request.ID, e)
+		}
+		return ipc.Success(request.ID, cf.EditAddress(input))
+	case "prepare-cloudflare-entry":
+		input, e := ipc.DecodeParams[EntryEditRequest](request)
+		if e != nil {
+			return ipc.Failure(request.ID, e)
+		}
+		runtime, ok := s.runtime.(interface {
+			PrepareCloudflareEntry(context.Context, EntryEditRequest) (EntryEditPreview, error)
+		})
+		if !ok {
+			return ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "入口编辑不可用", false))
+		}
+		result, e := runtime.PrepareCloudflareEntry(ctx, input)
+		if e != nil {
+			return ipc.Failure(request.ID, e)
+		}
+		return ipc.Success(request.ID, result)
+	case "cloudflare-entry-report":
+		runtime, ok := s.runtime.(interface {
+			CloudflareEntryReport(context.Context) (CloudflareEntryStatus, error)
+		})
+		if !ok {
+			return ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "入口结果不可用", false))
+		}
+		result, e := runtime.CloudflareEntryReport(ctx)
+		if e != nil {
+			return ipc.Failure(request.ID, e)
+		}
+		if presenter, ok := s.runtime.(entryPresentationRuntime); ok {
+			return ipc.Success(request.ID, presenter.entryEnvelope(ctx, result))
+		}
+		return ipc.Success(request.ID, result)
+	case "prepare-entry-application":
+		input, e := ipc.DecodeParams[EntryApplicationSelection](request)
+		if e != nil {
+			return ipc.Failure(request.ID, e)
+		}
+		runtime, ok := s.runtime.(interface {
+			PrepareEntryApplication(context.Context, EntryApplicationSelection) (EntryApplicationPreview, error)
+		})
+		if !ok {
+			return ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "入口编辑不可用", false))
+		}
+		result, e := runtime.PrepareEntryApplication(ctx, input)
+		if e != nil {
+			return ipc.Failure(request.ID, e)
+		}
+		return ipc.Success(request.ID, result)
+	case "entry-selection":
+		runtime, ok := s.runtime.(interface {
+			EntrySelection(context.Context) (EntrySelectionView, error)
+			SetEntrySelection(context.Context, string, string) (EntrySelectionView, error)
+		})
+		if !ok {
+			return ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "入口选择不可用", false))
+		}
+		var in struct {
+			FNID string `json:"fnId"`
+			Mode string `json:"mode"`
+		}
+		if len(request.Params) > 0 {
+			in, err = ipc.DecodeParams[struct {
+				FNID string `json:"fnId"`
+				Mode string `json:"mode"`
+			}](request)
+			if err != nil {
+				return ipc.Failure(request.ID, err)
+			}
+		}
+		var view EntrySelectionView
+		if in.Mode != "" {
+			view, err = runtime.SetEntrySelection(ctx, in.FNID, in.Mode)
+		} else {
+			view, err = runtime.EntrySelection(ctx)
+		}
+		if err != nil {
+			return ipc.Failure(request.ID, err)
+		}
+		return ipc.Success(request.ID, view)
+	case "cellular-mode":
+		runtime, ok := s.runtime.(interface {
+			CellularMode() CellularEntryView
+			SetCellularMode(context.Context, string, string) (CellularEntryView, error)
+		})
+		if !ok {
+			return ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "蜂窝数据模式不可用", false))
+		}
+		var in struct {
+			FNID string `json:"fnId"`
+			Mode string `json:"mode"`
+		}
+		if len(request.Params) > 0 {
+			in, err = ipc.DecodeParams[struct {
+				FNID string `json:"fnId"`
+				Mode string `json:"mode"`
+			}](request)
+			if err != nil {
+				return ipc.Failure(request.ID, err)
+			}
+		}
+		if in.Mode != "" {
+			result, e := runtime.SetCellularMode(ctx, in.FNID, in.Mode)
+			if e != nil {
+				return ipc.Failure(request.ID, e)
+			}
+			return ipc.Success(request.ID, result)
+		}
+		return ipc.Success(request.ID, runtime.CellularMode())
+	case "cloudflare-entry", "cloudflare-entry-candidates", "set-cloudflare-entry":
+		runtime, ok := s.runtime.(interface {
+			CloudflareEntry(context.Context) (CloudflareEntryStatus, error)
+			RefreshCloudflareEntry(context.Context, string) (CloudflareEntryStatus, error)
+			SetCloudflareEntry(context.Context, CloudflareEntryRequest) (CloudflareEntryStatus, error)
+		})
+		if !ok {
+			return ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "Cloudflare entry settings unavailable", false))
+		}
+		var result CloudflareEntryStatus
+		if request.Method == "cloudflare-entry-candidates" {
+			var in struct {
+				IPVersion string `json:"ipVersion"`
+			}
+			in, err = ipc.DecodeParams[struct {
+				IPVersion string `json:"ipVersion"`
+			}](request)
+			if err == nil {
+				result, err = runtime.RefreshCloudflareEntry(ctx, in.IPVersion)
+			}
+		} else if request.Method == "cloudflare-entry" {
+			var options struct {
+				LocalOnly bool `json:"localOnly"`
+			}
+			if len(request.Params) > 0 {
+				options, err = ipc.DecodeParams[struct {
+					LocalOnly bool `json:"localOnly"`
+				}](request)
+			}
+			if err == nil {
+				if presenter, ok := s.runtime.(entryPresentationRuntime); ok && options.LocalOnly {
+					result, err = presenter.cloudflareEntryStatus(ctx, true)
+				} else {
+					result, err = runtime.CloudflareEntry(ctx)
+				}
+			}
+		} else {
+			var input CloudflareEntryRequest
+			input, err = ipc.DecodeParams[CloudflareEntryRequest](request)
+			if err == nil {
+				result, err = runtime.SetCloudflareEntry(ctx, input)
+			}
+		}
+		if err != nil {
+			return ipc.Failure(request.ID, err)
+		}
+		if presenter, ok := s.runtime.(entryPresentationRuntime); ok {
+			return ipc.Success(request.ID, presenter.entryEnvelope(ctx, result))
+		}
+		return ipc.Success(request.ID, result)
 	case "build-info":
 		return ipc.Success(request.ID, map[string]string{"version": version.Current, "commit": version.Revision})
 	case MethodLinkSettings, MethodSetLinkSettings:
@@ -748,6 +934,46 @@ func (s *Service) PrepareMaintenanceShutdown() (func(), error) {
 const MethodSpeedTest = "speedtest"
 
 func (s *Service) HandleStream(ctx context.Context, request ipc.Request, emit func(ipc.Response) error) bool {
+	if peer, ok := ipc.PeerIdentityFromContext(ctx); ok && peer.SID == "S-1-5-18" && (request.Method == "optimize-cloudflare-entry" || request.Method == "optimize-smart-cloudflare" || request.Method == MethodSpeedTest) {
+		_ = emit(ipc.Failure(request.ID, model.NewError(model.ErrorPermissionDenied, "LocalSystem may only stop the daemon", false)))
+		return true
+	}
+	if request.Method == "optimize-smart-cloudflare" {
+		runtime, ok := s.runtime.(interface {
+			OptimizeSmartCloudflare(context.Context, func(CloudflareEntryStatus) error) error
+		})
+		if !ok {
+			_ = emit(ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "智能入口不可用", false)))
+			return true
+		}
+		if err := runtime.OptimizeSmartCloudflare(ctx, func(status CloudflareEntryStatus) error {
+			if presenter, ok := s.runtime.(entryPresentationRuntime); ok {
+				return emit(ipc.Success(request.ID, presenter.entryEnvelope(ctx, status)))
+			}
+			return emit(ipc.Success(request.ID, status))
+		}); err != nil {
+			_ = emit(ipc.Failure(request.ID, err))
+		}
+		return true
+	}
+	if request.Method == "optimize-cloudflare-entry" {
+		runtime, ok := s.runtime.(interface {
+			OptimizeCloudflareEntry(context.Context, func(CloudflareEntryStatus) error) error
+		})
+		if !ok {
+			_ = emit(ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "Cloudflare entry optimization unavailable", false)))
+			return true
+		}
+		if err := runtime.OptimizeCloudflareEntry(ctx, func(status CloudflareEntryStatus) error {
+			if presenter, ok := s.runtime.(entryPresentationRuntime); ok {
+				return emit(ipc.Success(request.ID, presenter.entryEnvelope(ctx, status)))
+			}
+			return emit(ipc.Success(request.ID, status))
+		}); err != nil {
+			_ = emit(ipc.Failure(request.ID, err))
+		}
+		return true
+	}
 	if request.Method != MethodSpeedTest {
 		return false
 	}
@@ -764,10 +990,46 @@ func (s *Service) HandleStream(ctx context.Context, request ipc.Request, emit fu
 	}
 	input, err := ipc.DecodeParams[SpeedTestRequest](request)
 	if err == nil {
-		err = runtime.RunSpeedTest(ctx, input, func(status SpeedTestStatus) error { return emit(ipc.Success(request.ID, status)) })
+		err = runtime.RunSpeedTest(ctx, input, func(status SpeedTestStatus) error {
+			return emit(ipc.Success(request.ID, struct {
+				SpeedTestStatus
+				View cf.MeasurementView `json:"view"`
+			}{status, speedView(status)}))
+		})
 	}
 	if err != nil {
 		_ = emit(ipc.Failure(request.ID, err))
 	}
 	return true
+}
+
+// Leave time for the optimizer to send its terminal result and release resources.
+func (s *Service) RequestTimeout(request ipc.Request) time.Duration {
+	switch request.Method {
+	case "authorize-native", "authorization-wait", "cloudflare-entry-candidates", "connect", "retry", "set-cloudflare-entry", "optimize-cloudflare-entry", "optimize-smart-cloudflare", MethodSpeedTest:
+		return LocalOperationTimeout(request.Method)
+	default:
+		return 0
+	}
+}
+
+// LocalOperationTimeout keeps socket, embedded and platform message bridges on
+// the same operation budget. It is unrelated to remote version admission.
+func LocalOperationTimeout(method string) time.Duration {
+	if method == MethodSpeedTest {
+		return 5 * time.Minute
+	}
+	if method == "authorize-native" || method == "authorization-wait" {
+		return 310 * time.Second
+	}
+	if method == "cloudflare-entry-candidates" {
+		return 90 * time.Second
+	}
+	if method == "connect" || method == "retry" || method == "set-cloudflare-entry" {
+		return 10 * time.Minute
+	}
+	if method == "optimize-cloudflare-entry" || method == "optimize-smart-cloudflare" {
+		return cloudflareEntryMeasurementTimeout + 10*time.Second
+	}
+	return 30 * time.Second
 }

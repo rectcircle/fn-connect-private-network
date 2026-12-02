@@ -36,6 +36,8 @@ const (
 // PrivateAPIService serves identity probes and DNS queries on the
 // same private LAN listener; login, configuration and administration stay on the gateway.
 type PrivateAPIService struct {
+	uploadMu  sync.Mutex
+	uploads   map[string]*uploadMeasurement
 	mu        sync.RWMutex
 	store     *Service
 	masterKey []byte
@@ -252,6 +254,13 @@ func (s *PrivateAPIService) Close() {
 	s.listeners = nil
 	s.endpoints = nil
 	s.mu.Unlock()
+	s.uploadMu.Lock()
+	for id, measurement := range s.uploads {
+		measurement.expiry.Stop()
+		measurement.stop()
+		delete(s.uploads, id)
+	}
+	s.uploadMu.Unlock()
 	for _, entry := range listeners {
 		_ = entry.server.Close()
 	}
@@ -375,4 +384,40 @@ func loadOrCreateProbeMasterKey(stateDirectory string) ([]byte, error) {
 		return nil, err
 	}
 	return key, nil
+}
+
+// ServeCloudflareRelay uses the probe TCP port on loopback, with a relay-only
+// handler. No DNS, probe, administration
+// or authenticated speed test HTTP paths are exposed.
+func (s *PrivateAPIService) ServeCloudflareRelay(ctx context.Context) error {
+	listener, err := s.listen("tcp4", net.JoinHostPort("127.0.0.1", fmt.Sprint(s.port)))
+	if err != nil {
+		return err
+	}
+
+	server := &http.Server{Handler: s.cloudflareRelayHandler(), ReadHeaderTimeout: 2 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096}
+	go func() {
+		stop := context.AfterFunc(ctx, func() { listener.Close(); server.Close() })
+		defer stop()
+		defer listener.Close()
+		if err := server.Serve(listener); err != nil && ctx.Err() == nil && !errors.Is(err, http.ErrServerClosed) {
+			s.store.logger.Error("serve Cloudflare tunnel", "error", err)
+		}
+	}()
+	return nil
+}
+
+func (s *PrivateAPIService) cloudflareRelayHandler() http.Handler {
+	handler := newRelayHandler(s.store, s.store.logger)
+	handler.anonymous = true
+	mux := http.NewServeMux()
+	mux.HandleFunc(model.SpeedTestPath+"/", s.cloudflareSpeedTest)
+	mux.HandleFunc("GET /relay/v1/wireguard", func(w http.ResponseWriter, r *http.Request) {
+		if !s.store.Snapshot().Settings.Cloudflare.Enabled {
+			writeHTTPError(s.store.logger, w, r, model.NewError(model.ErrorUnavailable, "Cloudflare tunnel is disabled", false))
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+	return mux
 }

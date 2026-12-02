@@ -28,6 +28,9 @@ func TestNativeSettingsUsesWindowBackStack(t *testing.T) {
 	if view.settings.page != "menu" || !view.settings.panel.Visible() {
 		t.Fatal("mobile settings must open menu in native window")
 	}
+	if view.body.Visible() {
+		t.Fatal("home controls must be hidden while settings is open")
+	}
 	if view.headerTitle.Text != tr("设置") || view.headerIcon.Visible() || view.headerVersion.Visible() {
 		t.Fatal("settings must replace the product header")
 	}
@@ -40,7 +43,7 @@ func TestNativeSettingsUsesWindowBackStack(t *testing.T) {
 		t.Fatal("system back must return to settings menu")
 	}
 	view.back()
-	if view.settings.panel.Visible() {
+	if view.settings.panel.Visible() || !view.body.Visible() {
 		t.Fatal("second back must return to main window")
 	}
 	if view.headerTitle.Text != "FnCPN" || !view.headerIcon.Visible() || !view.headerVersion.Visible() {
@@ -68,7 +71,11 @@ func TestSettingsInitialPreferencesDoNotTriggerSave(t *testing.T) {
 		row := object.(*fyne.Container)
 		found := false
 		for _, child := range row.Objects {
-			if check, ok := child.(*linkSwitch); ok {
+			check, _ := child.(*linkSwitch)
+			if grip, ok := child.(*priorityGrip); ok {
+				check = grip.toggle
+			}
+			if check != nil {
 				found = true
 				if !check.Checked {
 					t.Fatal("saved enabled value not rendered")
@@ -193,5 +200,33 @@ func TestSparklineUsesDaemonTimeInsteadOfEventCount(t *testing.T) {
 	graph.update(client.SpeedTestStatus{Active: true, Stage: "download", Link: "ipv6", Mbps: 4, SampleElapsedMS: 10000, TargetSampleMS: 8000})
 	if len(graph.samples) != count {
 		t.Fatal("duplicate heartbeat became a throughput sample")
+	}
+}
+
+func TestBareHTTPDiagramUsesCloudflareAndStopsDuringConfirmation(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	d := newTestDiagram()
+	defer d.stop()
+	d.update(client.SpeedTestStatus{Link: "cloudflare-http", Stage: "download", Active: true})
+	r := d.CreateRenderer().(*diagramRenderer)
+	defer r.Destroy()
+	r.Layout(fyne.NewSize(400, 90))
+	if !r.icons[1].Visible() || r.labels[1].Text != tr("Cloudflare 隧道") {
+		t.Fatal("HTTP raw diagram omitted Cloudflare")
+	}
+	count := 0
+	for _, line := range r.paths {
+		if line.Visible() {
+			count++
+		}
+	}
+	if count != 4 {
+		t.Fatal("HTTP raw needs both directions through two segments", count)
+	}
+	d.update(client.SpeedTestStatus{Link: "cloudflare-http", Stage: "upload-confirming", Active: true})
+	r.Layout(fyne.NewSize(400, 90))
+	if d.animation != nil {
+		t.Fatal("confirmation must not animate data transfer")
 	}
 }

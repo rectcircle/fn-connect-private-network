@@ -231,7 +231,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
    limitations under the License.
 ```
 
-## github.com/google/go-cmp v0.6.0
+## github.com/google/go-cmp v0.7.0
 
 ### LICENSE
 
@@ -1583,3 +1583,42 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## Artwork and trademarks
 
 Release icons are drawn by `scripts/generate-icons.swift` using a storage cylinder and network geometry, and contain no fnOS logo. fnOS and FN Connect names belong to their respective rights holders. This independent project is not affiliated with or endorsed by them.
+
+## cloudflared (fnOS packages)
+
+Copyright Cloudflare, Inc. Licensed under Apache-2.0. Tunnel TLS probe trust anchors in `internal/cloudflare/tunnel-roots.pem` are copied from the same pinned release’s `tlsconfig/cloudflare_ca.go` under Apache-2.0. The official Linux connector is distributed unmodified; its pinned version and checksum are recorded in `packaging/dependencies/cloudflared.json`. The complete license is included beside the binary in fnOS packages.
+
+## github.com/cilium/ebpf v0.21.0
+
+### LICENSE
+
+```text
+MIT License
+
+Copyright (c) 2017 Nathan Sweet
+Copyright (c) 2018, 2019 Cloudflare
+Copyright (c) 2019 Authors of Cilium
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+## FnCPN Cloudflare TCP eBPF component
+
+`internal/cftcp/bpf/algorithm.bpf.c` and its compiled eBPF object are GPL-2.0-only. The source, build script and object manifest ship in the corresponding source release. This component has a separate license from the MIT Go application.

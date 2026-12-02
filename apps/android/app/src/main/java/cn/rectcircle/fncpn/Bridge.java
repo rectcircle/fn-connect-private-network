@@ -87,6 +87,11 @@ public final class Bridge {
             if (params == null) params = new JSONObject();
             Object result;
             if (method.equals("service.ensure")) { ensure(); result = JSONObject.NULL; }
+            else if(method.startsWith("network.")) { Context context=application;if(context==null)throw new Exception("Open FnCPN first");result=PhysicalNetwork.get(context).dispatch(method,params); }
+            else if(method.startsWith("secret.")) { Context context=application;if(context==null)throw new Exception("Open FnCPN first");result=new Credentials(context).dispatch(method,params); }
+            else if(method.equals("notification")&&service==null){result=JSONObject.NULL;}
+            else if(method.equals("vpn.establish")){ensure();result=service.dispatch(method,params);}
+            else if(method.equals("vpn.remove")&&service==null){result=JSONObject.NULL;}
             else if(method.equals("settings.directory")) { if(application==null)throw new Exception("Open FnCPN first");result=application.getFilesDir().getAbsolutePath(); }
             else if(method.equals("settings.status")) {
                 Context context=application;if(context==null)throw new Exception("Open FnCPN first");

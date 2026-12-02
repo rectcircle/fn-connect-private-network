@@ -4,7 +4,7 @@ package iosui
 
 /*
 #include <stdlib.h>
-char *fncpn_ui_call(const char *request);
+char *fncpn_ui_call(const char *request, int allow_start);
 int fncpn_ui_simulator(void);
 char *fncpn_ui_shared_settings_directory(void);
 void fncpn_ui_open(const char *url, int embedded);
@@ -39,7 +39,27 @@ func Call(ctx context.Context, method string, params, result any) error {
 		return simulatorCall(ctx, method, params, result)
 	}
 
+	if entryRequest(method, params) {
+		active, err := providerActive()
+		if err != nil {
+			return err
+		}
+		if !active {
+			host, err := applicationEntryHost()
+			if err != nil {
+				return err
+			}
+			return host.Call(ctx, method, params, result)
+		}
+	}
 	if method == client.MethodLinkSettings || method == client.MethodSetLinkSettings {
+		active, providerErr := providerActive()
+		if providerErr != nil {
+			return providerErr
+		}
+		if active {
+			return providerCall(ctx, method, params, result, false)
+		}
 		directory := C.fncpn_ui_shared_settings_directory()
 		if directory == nil {
 			return errors.New("shared settings directory unavailable")
@@ -72,6 +92,10 @@ func Call(ctx context.Context, method string, params, result any) error {
 		}
 		return json.Unmarshal(raw, result)
 	}
+	return providerCall(ctx, method, params, result, !entryRequest(method, params))
+}
+
+func providerCall(ctx context.Context, method string, params, result any, allowStart bool) error {
 	request, err := ipc.NewRequest("ios-ui", method, params)
 	if err != nil {
 		return err
@@ -85,7 +109,11 @@ func Call(ctx context.Context, method string, params, result any) error {
 	}
 	input := C.CString(string(data))
 	defer C.free(unsafe.Pointer(input))
-	output := C.fncpn_ui_call(input)
+	wake := C.int(0)
+	if allowStart {
+		wake = 1
+	}
+	output := C.fncpn_ui_call(input, wake)
 	if output == nil {
 		return errors.New("VPN provider unavailable")
 	}
@@ -142,8 +170,21 @@ func Stream(ctx context.Context, method string, params any, receive func(json.Ra
 	if Simulator() {
 		return simulatorStream(ctx, method, params, receive)
 	}
+	if client.IsEntryOperation(method) {
+		active, err := providerActive()
+		if err != nil {
+			return err
+		}
+		if !active {
+			host, err := applicationEntryHost()
+			if err != nil {
+				return err
+			}
+			return host.Stream(ctx, method, params, receive)
+		}
+	}
 	var endpoint ipc.NativeEndpoint
-	if err := Call(ctx, "native-transport", nil, &endpoint); err != nil {
+	if err := providerCall(ctx, "native-transport", nil, &endpoint, !client.IsEntryOperation(method)); err != nil {
 		return err
 	}
 	return ipc.StreamNative(ctx, endpoint, method, params, receive)

@@ -165,6 +165,7 @@ type ClientStatus struct {
 }
 
 type ClientDiagnostics struct {
+	ConnectionDetails   []string          `json:"connectionDetails,omitempty"`
 	Status              ClientStatus      `json:"status"`
 	FNID                string            `json:"fnId,omitempty"`
 	Username            string            `json:"username,omitempty"`
@@ -241,11 +242,37 @@ type LocalProbeResponse struct {
 	Proof         string `json:"proof"`
 }
 
+type CloudflareSettings struct {
+	EdgeMode string                `json:"edgeMode,omitempty"`
+	TCP      CloudflareTCPSettings `json:"tcp"`
+	// EdgeIP optionally selects the NAS connector edge, not the client endpoint.
+	EdgeIP    string `json:"edgeIP,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	Protocol  string `json:"protocol,omitempty"`
+	IPVersion string `json:"ipVersion,omitempty"`
+}
+
+// CloudflareStatus is runtime discovery metadata, never a permanent endpoint.
+type CloudflareStatus struct {
+	TCP           CloudflareTCPStatus `json:"tcp"`
+	EdgeIP        string              `json:"edgeIP,omitempty"`
+	Protocol      string              `json:"protocol,omitempty"`
+	IPVersion     string              `json:"ipVersion,omitempty"`
+	Enabled       bool                `json:"enabled"`
+	State         string              `json:"state"`
+	RelayURL      string              `json:"relayUrl,omitempty"`
+	InstanceID    string              `json:"instanceId,omitempty"`
+	LastError     *Error              `json:"lastError,omitempty"`
+	Version       string              `json:"version,omitempty"`
+	EdgeLocations []string            `json:"edgeLocations,omitempty"`
+}
+
 type ServerSettings struct {
-	DNSSuffix   string   `json:"dnsSuffix,omitempty"`
-	OverlayCIDR string   `json:"overlayCIDR"`
-	ListenPort  uint16   `json:"listenPort"`
-	LANCIDRs    []string `json:"lanCIDRs"`
+	Cloudflare  CloudflareSettings `json:"cloudflare"`
+	DNSSuffix   string             `json:"dnsSuffix,omitempty"`
+	OverlayCIDR string             `json:"overlayCIDR"`
+	ListenPort  uint16             `json:"listenPort"`
+	LANCIDRs    []string           `json:"lanCIDRs"`
 }
 
 type Device struct {
@@ -267,6 +294,8 @@ type ServerState struct {
 }
 
 type ClientPrivilegedStatus struct {
+	ReceiveBytes  uint64     `json:"receiveBytes,omitempty"`
+	TransmitBytes uint64     `json:"transmitBytes,omitempty"`
 	LastError     *Error     `json:"lastError,omitempty"`
 	Active        bool       `json:"active"`
 	Degraded      bool       `json:"degraded"`
@@ -311,14 +340,15 @@ type ClientPlan struct {
 }
 
 type ClientConfiguration struct {
-	DNSSuffix       string   `json:"dnsSuffix,omitempty"`
-	DNSRevision     string   `json:"dnsRevision,omitempty"`
-	DeviceID        string   `json:"deviceId"`
-	ServerPublicKey string   `json:"serverPublicKey"`
-	ServerAddress   string   `json:"serverAddress"`
-	ClientAddress   string   `json:"clientAddress"`
-	ListenPort      uint16   `json:"listenPort"`
-	AllowedIPs      []string `json:"allowedIPs"`
+	Cloudflare      CloudflareStatus `json:"cloudflare,omitempty"`
+	DNSSuffix       string           `json:"dnsSuffix,omitempty"`
+	DNSRevision     string           `json:"dnsRevision,omitempty"`
+	DeviceID        string           `json:"deviceId"`
+	ServerPublicKey string           `json:"serverPublicKey"`
+	ServerAddress   string           `json:"serverAddress"`
+	ClientAddress   string           `json:"clientAddress"`
+	ListenPort      uint16           `json:"listenPort"`
+	AllowedIPs      []string         `json:"allowedIPs"`
 }
 
 type DeviceRegistration struct {

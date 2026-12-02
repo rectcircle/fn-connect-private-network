@@ -22,8 +22,8 @@ type Runtime interface {
 	Close(context.Context) error
 }
 
-// Host is single-use. The Android Service owns Start and Close; UI clients only
-// receive the Call interface. A stopped host requires a fresh manager instance.
+// Host is single-use. The platform lifecycle owns startup, activation and Close;
+// UI clients only receive command interfaces. A stopped host needs a fresh manager.
 type Host struct {
 	mu        sync.Mutex
 	runtime   Runtime
@@ -43,7 +43,12 @@ func New(runtime Runtime) (*Host, error) {
 	return &Host{runtime: runtime, service: client.NewWithRuntime(runtime)}, nil
 }
 
-func (h *Host) Start(parent context.Context) error {
+func (h *Host) Start(parent context.Context) error { return h.start(parent, true) }
+
+// StartCommands exposes commands without starting automatic connection maintenance.
+func (h *Host) StartCommands(parent context.Context) error { return h.start(parent, false) }
+
+func (h *Host) start(parent context.Context, active bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -59,9 +64,30 @@ func (h *Host) Start(parent context.Context) error {
 		return err
 	}
 	h.ctx, h.cancel = context.WithCancel(parent)
-	h.runDone = make(chan struct{})
-	go func() { defer close(h.runDone); h.runtime.Run(h.ctx) }()
+	if active {
+		h.activateLocked()
+	}
 	return nil
+}
+
+// Activate promotes a command-only core without replacing its manager or APIs.
+func (h *Host) Activate() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ctx == nil || h.closed || h.ctx.Err() != nil {
+		return errors.New("client host is not running")
+	}
+	h.activateLocked()
+	return nil
+}
+func (h *Host) activateLocked() {
+	if h.runDone != nil {
+		return
+	}
+	done := make(chan struct{})
+	h.runDone = done
+	ctx := h.ctx
+	go func() { defer close(done); h.runtime.Run(ctx) }()
 }
 
 // Call preserves the existing daemon command contract without opening a socket.
@@ -178,10 +204,12 @@ func (h *Host) Close(ctx context.Context) error {
 	h.cancel()
 	done := h.runDone
 	h.mu.Unlock()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return ctx.Err()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	callsDone := make(chan struct{})
 	go func() { h.calls.Wait(); close(callsDone) }()

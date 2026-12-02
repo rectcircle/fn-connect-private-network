@@ -82,8 +82,10 @@ PY
     [ "$(lipo -archs "$binary")" = "$MACH_ARCH" ] || { echo "Unexpected architecture: $binary" >&2; return 1; }
   done
   local minos
-  minos="$(otool -l "$APP/Contents/MacOS/FnCPN" | awk '/minos/{print $2; exit}')"
-  [ "$minos" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "UI minimum macOS $minos differs from $MACOSX_DEPLOYMENT_TARGET" >&2; return 1; }
+  for binary in "$APP/Contents/MacOS/FnCPN" "$resources/fncpn"; do
+    minos="$(otool -l "$binary" | awk '/minos/{print $2; exit}')"
+    [ "$minos" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "Minimum macOS $minos differs from $MACOSX_DEPLOYMENT_TARGET: $binary" >&2; return 1; }
+  done
   codesign --force --sign - "$resources/fncpn"
   codesign --force --sign - "$APP"
   codesign --verify --deep --strict "$APP"

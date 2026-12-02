@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
@@ -123,5 +124,49 @@ func TestExternalDrawerSharesVisibilityAndRunsActions(t *testing.T) {
 	d.Dispose()
 	if expanded || d.visible {
 		t.Fatal("dispose must hide native panel")
+	}
+}
+
+type homeSwipeBackend struct{}
+
+func (homeSwipeBackend) Call(context.Context, string, any, any) error { return nil }
+func (homeSwipeBackend) HomeMenuSwipe() bool                          { return true }
+func TestHomeSwipeOpensMenuButSettingsNeverIntercepts(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	w := app.NewWindow("home")
+	defer w.Close()
+	w.Resize(fyne.NewSize(390, 700))
+	v := newClientView(homeSwipeBackend{})
+	v.window = w
+	defer v.cancel()
+	defer v.settings.dispose()
+	w.SetContent(v.content)
+	v.statusReceived = true
+	v.editing = false
+	v.syncBackGesture()
+	edge := v.homeMenuEdge
+	if edge == nil || !edge.Visible() {
+		t.Fatal("home menu swipe missing")
+	}
+	edge.Dragged(&fyne.DragEvent{Dragged: fyne.Delta{DY: -20}})
+	if edge.direction != 2 || v.drawer != nil && v.drawer.visible {
+		t.Fatal("vertical home swipe must remain scrolling")
+	}
+	edge.DragEnd()
+	edge.Dragged(&fyne.DragEvent{Dragged: fyne.Delta{DX: 80, DY: 1}})
+	if v.drawer == nil || !v.drawer.visible || v.drawer.layout.progress <= 0 {
+		t.Fatal("right swipe on home must reveal menu")
+	}
+	v.drawer.Dispose()
+	v.openSettings()
+	if edge.Visible() {
+		t.Fatal("settings must not install a side-back strip")
+	}
+	before := v.settings.page
+	edge.Dragged(&fyne.DragEvent{Dragged: fyne.Delta{DX: 100}})
+	edge.DragEnd()
+	if v.settings.page != before || !v.settings.panel.Visible() {
+		t.Fatal("home gesture navigated back in settings")
 	}
 }

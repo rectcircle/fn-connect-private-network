@@ -1,12 +1,16 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"github.com/rectcircle/fn-connect-private-network/internal/version"
 	"io"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,52 +18,8 @@ import (
 	"time"
 
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
-	"github.com/rectcircle/fn-connect-private-network/internal/version"
 )
 
-func TestUploadUsesSSEReceiverCountAndRequiresCompletion(t *testing.T) {
-	for _, tc := range []struct {
-		name, events string
-		wantError    bool
-	}{
-		{"complete", "event: progress\ndata: {\"receivedBytes\":262144,\"totalBytes\":524288,\"elapsedMs\":1000}\n\nevent: complete\ndata: {\"receivedBytes\":524288,\"totalBytes\":1048576,\"elapsedMs\":2000}\n\n", false},
-		{"idle-before-complete", "event: progress\ndata: {\"receivedBytes\":524288,\"totalBytes\":1048576,\"elapsedMs\":2000}\n\nevent: progress\ndata: {\"receivedBytes\":524288,\"totalBytes\":1048576,\"elapsedMs\":2000}\n\nevent: complete\ndata: {\"receivedBytes\":524288,\"totalBytes\":1048576,\"elapsedMs\":2000}\n\n", false},
-		{"sampling-ended-without-confirmation", "event: progress\ndata: {\"receivedBytes\":524288,\"totalBytes\":1048576,\"elapsedMs\":9000}\n\n", true},
-		{"interrupted", "event: progress\ndata: {\"receivedBytes\":262144,\"totalBytes\":524288,\"elapsedMs\":1000}\n\n", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				manager, p, n, _, _ := coordinationFixture(t)
-				now := time.Now()
-				n.status = model.ClientPrivilegedStatus{Active: true, Interface: "utun9", LastHandshake: &now}
-				manager.setStatus(model.ClientDirect, "ipv6", "utun9", nil)
-				measurement := &speedMeasurement{Manager: manager, status: SpeedTestStatus{Results: []SpeedTestResult{{Link: "ipv6"}}}, report: func(SpeedTestStatus) error { return nil }}
-				h := &speedHTTP{base: "http://nas", client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					if _, err := io.CopyN(io.Discard, r.Body, 1048576); err != nil {
-						return nil, err
-					}
-					return &http.Response{StatusCode: 200, Header: http.Header{"X-Fncpn-Version": {version.Current}, "Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.events))}, nil
-				})}}
-				snap, _ := p.Snapshot()
-				err := measurement.measureUpload(t.Context(), h, model.SpeedTestPath, 0, snap.Fingerprint())
-				if (err != nil) != tc.wantError {
-					t.Fatal(err)
-				}
-				if tc.name == "sampling-ended-without-confirmation" {
-					if measurement.status.SampleElapsedMS != 9000 || measurement.status.Results[0].UploadMbps != nil || measurement.status.Stage == "upload-complete" {
-						t.Fatal("sampling target was mistaken for completed upload", measurement.status)
-					}
-				}
-				if !tc.wantError {
-					got := measurement.status.Results[0].UploadMbps
-					if got == nil || *got != 2.097152 || measurement.status.Mbps != *got || measurement.status.Stage != "upload-complete" {
-						t.Fatal("upload counted socket writes instead of NAS reads", got)
-					}
-				}
-			})
-		})
-	}
-}
 func TestSpeedTestDiscoveryAndCancellationRestoreIntent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		manager, _, n, _, _ := coordinationFixture(t)
@@ -99,32 +59,6 @@ func TestSpeedTestDiscoveryAndCancellationRestoreIntent(t *testing.T) {
 			t.Fatal("disconnect intent was resurrected")
 		}
 	})
-}
-
-func TestUploadHeartbeatsDoNotBecomeZeroRateSamples(t *testing.T) {
-	meter := uploadProgressMeter{}
-	started := time.Now()
-	rate, stage := meter.observe(model.SpeedTestStats{Bytes: 100000, TotalBytes: 200000, ElapsedMS: 1000}, started, false)
-	if rate != 0.8 || stage != "upload" {
-		t.Fatal(rate, stage)
-	}
-	// Repeated SSE frames (including an old server advancing only its timer) carry no new payload.
-	rate, stage = meter.observe(model.SpeedTestStats{Bytes: 100000, TotalBytes: 200000, ElapsedMS: 1250}, started.Add(250*time.Millisecond), false)
-	if rate != 0.8 || stage != "upload" {
-		t.Fatal("heartbeat erased the measured rate", rate, stage)
-	}
-	rate, stage = meter.observe(model.SpeedTestStats{Bytes: 100000, TotalBytes: 200000, ElapsedMS: 1250}, started.Add(1500*time.Millisecond), false)
-	if stage != "upload-waiting" {
-		t.Fatal("stalled transfer was displayed as normal throughput", rate, stage)
-	}
-	_, stage = meter.observe(model.SpeedTestStats{Bytes: 100000, TotalBytes: 200000, ElapsedMS: 1250}, started.Add(1750*time.Millisecond), true)
-	if stage != "upload-confirming" {
-		t.Fatal("sender completion did not enter acknowledgment wait", stage)
-	}
-	rate, stage = meter.observe(model.SpeedTestStats{Bytes: 200000, TotalBytes: 300000, ElapsedMS: 2000}, started.Add(2*time.Second), true)
-	if stage != "upload" || rate <= 0 {
-		t.Fatal("receiver increments failed to resume throughput", rate, stage)
-	}
 }
 
 func TestSpeedTestDoesNotRejectIPv6WhenInterfaceClassificationIsFalse(t *testing.T) {
@@ -229,4 +163,43 @@ func TestLatencyPreservesServerAuthorizationFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "expired speed test authorization") {
 		t.Fatalf("lost server rejection: %v", err)
 	}
+}
+
+func TestNetworkUploadUsesFiniteAcknowledgedRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager, p, n, _, _ := coordinationFixture(t)
+		now := time.Now()
+		n.status = model.ClientPrivilegedStatus{Active: true, Interface: "utun9", LastHandshake: &now}
+		manager.setStatus(model.ClientDirect, "ipv6", "utun9", nil)
+		measurement := &speedMeasurement{Manager: manager, status: SpeedTestStatus{Results: []SpeedTestResult{{Link: "ipv6"}}}, report: func(SpeedTestStatus) error { return nil }}
+		key := make([]byte, 32)
+		var requests atomic.Int32
+		h := &speedHTTP{base: "https://nas", device: "test", key: key, client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			requests.Add(1)
+			size, _ := strconv.ParseInt(r.URL.Query().Get("chunkBytes"), 10, 64)
+			if r.URL.Query().Get("uploadSession") != "" || (size < 256<<10 || size > 4<<20) || r.ContentLength != size {
+				t.Errorf("unexpected request: %s (%d bytes)", r.URL.Path, r.ContentLength)
+			}
+			if n, err := io.Copy(io.Discard, r.Body); err != nil || n != size {
+				t.Errorf("incomplete body: %d, %v", n, err)
+			}
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(1100 * time.Millisecond):
+			}
+			data, _ := json.Marshal(model.SpeedTestStats{Bytes: size, TotalBytes: size})
+			stamp, _ := strconv.ParseInt(r.Header.Get("X-FnCPN-Time"), 10, 64)
+			header := http.Header{"X-Fncpn-Version": {version.Current}, "X-Fncpn-Upload-Mode": {"chunks-v1"}, "Content-Type": {"application/json"}}
+			header.Set("X-FnCPN-Test-Proof", model.SpeedTestResponseProof(key, "test", "POST", model.SpeedTestPath+"/upload", stamp, r.Header.Get("X-FnCPN-Test-Nonce")))
+			return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(bytes.NewReader(data))}, nil
+		})}}
+		snapshot, _ := p.Snapshot()
+		if err := measurement.measureUpload(t.Context(), h, model.SpeedTestPath, 0, snapshot.Fingerprint()); err != nil {
+			t.Fatal(err)
+		}
+		if measurement.status.Stage != "upload-complete" || measurement.status.Results[0].UploadMbps == nil || measurement.status.TargetSampleMS != 10000 || requests.Load() < 9 {
+			t.Fatal(measurement.status, requests.Load())
+		}
+	})
 }

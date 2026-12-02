@@ -60,6 +60,27 @@ FnCPN 的控制、管理与 WSS 接口只监听应用私有 Unix Socket，通过
 4. 网页能打开但 DIRECT 失败时，检查双方 IPv6 和 UDP，而非仅测试网页端口。TCP 端口测试或 ping 成功不能证明 WireGuard 握手成功。
 5. RELAY 失败时，检查 HTTPS/WSS 出站和代理策略；WSS 建立后仍需完成 WireGuard 握手，才能判断隧道成功。
 
+## Cloudflare 隧道：避免系统代理干扰
+
+NAS 或客户端启用系统代理、透明代理时，可能出现 Cloudflare 隧道准备失败、TLS 握手超时，或普通网页可访问但隧道无法建立。将以下域名及其子域名加入代理的**直连／排除列表**：
+
+| 域名后缀 | 用途与示例 |
+| --- | --- |
+| `cftunnel.com` | 隧道握手与连通性检查，包括 `h2.cftunnel.com`、`quic.cftunnel.com`、`probe.cftunnel.com` |
+| `argotunnel.com` | 隧道入口发现及功能探测，包括 `region1.v2.argotunnel.com`、`region2.v2.argotunnel.com` |
+| `trycloudflare.com` | 创建 Quick Tunnel 的 `api.trycloudflare.com`，以及客户端访问的动态隧道地址 |
+
+同时检查以下出站端口：
+
+- NAS → Cloudflare：HTTP/2 使用 **TCP 7844**，QUIC 使用 **UDP 7844**；按端口配置代理排除时，将相应端口设为直连。
+- NAS 创建 Quick Tunnel、客户端访问动态隧道地址：使用 **TCP 443**，按上表域名设为直连。
+
+如果代理具有域名嗅探或目标地址改写功能，也应排除上述域名，避免把已选择的入口 IP 改写为握手域名。**嗅探排除不等于直连分流**，两项都需要核对；不必将所有 HTTPS 流量或整个 `cloudflare.com` 域名设为直连。
+
+保存并应用代理设置后，在 FnCPN 重新连接或重新测试。先确认 NAS 隧道状态为“已就绪”，再确认客户端 WireGuard 握手及 NAS 私网访问成功。上述均为出站连接，无需在路由器做公网端口映射，也不要关闭 TLS 证书校验。
+
+域名与端口依据：[Cloudflare Tunnel 网络要求](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/)、[Quick Tunnel 配置](https://github.com/cloudflare/cloudflared/blob/2026.10.4/cmd/cloudflared/tunnel/cmd.go)。
+
 ## 已连接但无法访问 NAS 或 LAN
 
 - **只有中继，没有直连**：DIRECT 要求 NAS 有可用公网 IPv6，且客户端网络支持 IPv6；不满足或握手失败时会回退中继。RELAY 是正常连接路径，速度受上游和网络条件影响。

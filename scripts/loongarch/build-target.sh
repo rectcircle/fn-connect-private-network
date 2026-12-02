@@ -3,7 +3,7 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
-export PATH=/opt/go/bin:/opt/tools:$PATH GOTOOLCHAIN=local
+export PATH=/opt/go/bin:/opt/tools:$PATH
 export TARGET="${TARGET:?Set the Linux target profile}" ARCH=loong64
 export NFPM="${NFPM:-/opt/tools/nfpm}" FRONTEND_PREBUILT=1 DEFER_LINUX_MANIFEST=1
 out="${DIST_DIR:-$ROOT_DIR/dist/linux}/$TARGET/loong64"

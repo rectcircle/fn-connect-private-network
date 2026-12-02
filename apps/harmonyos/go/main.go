@@ -51,12 +51,16 @@ type hostState struct {
 	network  *platform.Network
 	listener net.Listener
 	log      io.Closer
+	commands bool
 }
 
 var state hostState
 var lifecycle sync.Mutex
 
 func start(directory string, applicationOnly bool) error {
+	return startMode(directory, applicationOnly, false)
+}
+func startMode(directory string, applicationOnly, commands bool) error {
 	lifecycle.Lock()
 	defer lifecycle.Unlock()
 	state.Lock()
@@ -134,13 +138,25 @@ func start(directory string, applicationOnly bool) error {
 		return err
 	}
 	activeHost = host
-	if err = host.Start(context.Background()); err != nil {
+	if commands {
+		err = host.StartCommands(context.Background())
+	} else {
+		err = host.Start(context.Background())
+	}
+	if err != nil {
 		return err
 	}
 	socket := filepath.Join(directory, "control.sock")
 	if info, e := os.Lstat(socket); e == nil {
 		if info.Mode()&os.ModeSocket == 0 {
 			return errors.New("invalid control socket path")
+		}
+		if commands {
+			if connection, dialErr := net.DialTimeout("unix", socket, time.Second); dialErr == nil {
+				connection.Close()
+				host.Close(context.Background())
+				return errors.New("VPN control service is already running; retry entry operation")
+			}
 		}
 		os.Remove(socket)
 	}
@@ -155,6 +171,7 @@ func start(directory string, applicationOnly bool) error {
 		return err
 	}
 	state.host, state.engine, state.network, state.listener, state.log = host, engine, network, listener, writer
+	state.commands = commands
 	keep = true
 	go serve(listener, host)
 	return nil
@@ -229,7 +246,16 @@ func serve(listener net.Listener, host *clienthost.Host) {
 				writeFrame(connection, reply(nil, errors.New("local protocol mismatch")))
 				return
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			state.Lock()
+			commands := state.commands
+			state.Unlock()
+			if commands && !client.IsEntryOperation(r.Method) && r.Method != "measurement-preview" && r.Method != "native-transport" && r.Method != "status" && r.Method != "diagnose" && r.Method != "watch-client-status" && r.Method != "link-settings" && r.Method != "build-info" {
+				writeFrame(connection, reply(nil, errors.New("entry core does not manage VPN connections")))
+				return
+			}
+			budget := client.LocalOperationTimeout(r.Method)
+			connection.SetDeadline(time.Now().Add(budget + 5*time.Second))
+			ctx, cancel := context.WithTimeout(context.Background(), budget)
 			defer cancel()
 			var result any
 			if r.Method == "export-support" {
@@ -289,10 +315,10 @@ func call(raw []byte) ([]byte, error) {
 			archive, e := exportSupport(r.Directory, []byte("{}"))
 			return reply(archive, e), nil
 		}
-		return nil, model.NewError(model.ErrorUnavailable, "VPN service unavailable; authorize VPN and retry", true)
+		return nil, model.WithOperation(model.NewError(model.ErrorUnavailable, "VPN service unavailable; authorize VPN and retry", true), "harmony.control.connect")
 	}
 	defer connection.Close()
-	connection.SetDeadline(time.Now().Add(40 * time.Second))
+	connection.SetDeadline(time.Now().Add(client.LocalOperationTimeout(r.Method) + 5*time.Second))
 	if err = writeFrame(connection, raw); err != nil {
 		return nil, err
 	}
@@ -322,6 +348,15 @@ func HarmonyHost(action C.int, input *C.char) *C.char {
 			result = map[string]bool{"configured": true, "autoConnect": config.AutoConnect}
 		} else {
 			result = map[string]bool{"configured": false, "autoConnect": false}
+		}
+	case 6:
+		err = startMode(string(raw), false, true)
+	case 7:
+		state.Lock()
+		commands := state.commands
+		state.Unlock()
+		if commands {
+			err = stop()
 		}
 	case 4:
 		err = start(string(raw), true)

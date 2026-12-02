@@ -112,6 +112,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     fileprivate func systemCall(_ method: String, _ params: [String: Any]) throws -> Any {
         switch method {
+        case "network.cost":
+            guard let path = monitor?.currentPath, path.status == .satisfied else { return true }
+            return path.isExpensive || path.isConstrained
         case "settings.directory":
             let identifier = (Bundle.main.bundleIdentifier ?? "cn.rectcircle.fncpn.PacketTunnel").replacingOccurrences(of: ".PacketTunnel", with: "")
             guard let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group." + identifier) else { throw PlatformError.unavailable }

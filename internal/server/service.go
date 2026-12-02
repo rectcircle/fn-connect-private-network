@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	cf "github.com/rectcircle/fn-connect-private-network/internal/cloudflare"
 	dnsresolver "github.com/rectcircle/fn-connect-private-network/internal/dns"
 	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
@@ -25,14 +26,27 @@ type Network interface {
 
 // Service owns every business write and publishes one immutable state/network view.
 type Service struct {
-	dns           *dnsresolver.Resolver
-	operation     sync.Mutex
-	store         *Store
-	network       Network
-	logger        *slog.Logger
-	view          atomic.Pointer[serverSnapshot]
-	configChanges *notify.Change
-	adminChanges  *notify.Change
+	cfUpdate            sync.Mutex
+	cfPolicyMu          sync.Mutex
+	cfPolicyCache       cfPolicyCache
+	cfIPv6Recheck       atomic.Bool
+	cfResolver          cf.Resolver
+	cfSessions          cfSessions
+	dns                 *dnsresolver.Resolver
+	operation           sync.Mutex
+	store               *Store
+	network             Network
+	logger              *slog.Logger
+	view                atomic.Pointer[serverSnapshot]
+	cloudflareRequested atomic.Bool
+	cfOverride          atomic.Pointer[model.CloudflareSettings]
+	cfRunning           atomic.Pointer[model.CloudflareSettings]
+	cfOptimizing        atomic.Bool
+	cfLaunch            atomic.Pointer[cloudflareLaunch]
+	cfCooldown          atomic.Int64
+	cfLastTest          atomic.Pointer[CloudflareOptimization]
+	configChanges       *notify.Change
+	adminChanges        *notify.Change
 }
 
 func OpenService(dir string, network Network, logger *slog.Logger) (*Service, error) {
@@ -47,7 +61,12 @@ func OpenService(dir string, network Network, logger *slog.Logger) (*Service, er
 		store: store, network: network, logger: logger, dns: dnsresolver.NewResolver(),
 		configChanges: notify.New(), adminChanges: notify.New(),
 	}
-	service.view.Store(&serverSnapshot{state: state})
+	cf := model.CloudflareStatus{Enabled: state.Settings.Cloudflare.Enabled, State: "idle"}
+	if !cf.Enabled {
+		cf.State = "disabled"
+	}
+	service.view.Store(&serverSnapshot{state: state, cloudflare: cf})
+	service.loadCloudflareReport()
 	return service, nil
 }
 
@@ -59,7 +78,7 @@ func (s *Service) snapshot() serverSnapshot {
 	current := s.view.Load()
 	view := serverSnapshot{
 		state: cloneState(current.state), network: cloneServerNetworkSnapshot(current.network),
-		activity: maps.Clone(current.activity),
+		activity: maps.Clone(current.activity), cloudflare: cloneCloudflare(current.cloudflare),
 	}
 	if view.network.Fresh && !view.network.RefreshedAt.IsZero() &&
 		time.Since(view.network.RefreshedAt) > networkSnapshotMaxAge {
@@ -76,6 +95,15 @@ func (s *Service) NetworkSnapshot() model.ServerNetworkSnapshot {
 }
 
 func (s *Service) publish(view serverSnapshot) {
+	if view.cloudflare.State == "" {
+		view.cloudflare = cloneCloudflare(s.view.Load().cloudflare)
+	}
+	if !view.state.Settings.Cloudflare.Enabled {
+		s.cloudflareRequested.Store(false)
+		view.cloudflare = model.CloudflareStatus{State: "disabled"}
+	} else if !view.cloudflare.Enabled {
+		view.cloudflare = model.CloudflareStatus{Enabled: true, State: "idle"}
+	}
 	previous := s.view.Load()
 	view.activity = observeDeviceActivity(*previous, view)
 	s.view.Store(&view)
@@ -256,16 +284,24 @@ func (s *Service) clientConfiguration(deviceID string) (model.ClientConfiguratio
 			model.ErrorDeviceRevoked, "device was not found", false,
 		)
 	}
-	return ClientConfiguration(view.state, device, view.network.Network)
+	configuration, err := ClientConfiguration(view.state, device, view.network.Network)
+	configuration.Cloudflare = cloneCloudflare(view.cloudflare)
+	return configuration, err
 }
 
-func (s *Service) UpdateNetworks(ctx context.Context, update NetworkUpdate) (model.ServerState, error) {
+func (s *Service) updateNetworksLocked(ctx context.Context, update NetworkUpdate) (model.ServerState, error) {
 	s.operation.Lock()
 	defer s.operation.Unlock()
 	current := s.Snapshot()
 	next := cloneState(current)
-	if update.OverlayCIDR == nil && update.ListenPort == nil && update.LANCIDRs == nil && update.DNSSuffix == nil {
+	if update.OverlayCIDR == nil && update.ListenPort == nil && update.LANCIDRs == nil && update.DNSSuffix == nil && update.Cloudflare == nil {
 		return model.ServerState{}, model.NewError(model.ErrorInvalidArgument, "network update is empty", false)
+	}
+	if update.Cloudflare != nil {
+		if s.cfOptimizing.Load() && ctx.Value(optimizationApplyKey{}) != true {
+			return model.ServerState{}, model.NewError(model.ErrorConflict, "Cloudflare optimization is in progress", true)
+		}
+		next.Settings.Cloudflare = update.Cloudflare.WithDefaults()
 	}
 	if update.OverlayCIDR != nil {
 		next.Settings.OverlayCIDR = *update.OverlayCIDR
@@ -285,7 +321,7 @@ func (s *Service) UpdateNetworks(ctx context.Context, update NetworkUpdate) (mod
 	}
 	overlayChanged := next.Settings.OverlayCIDR != current.Settings.OverlayCIDR
 	if !overlayChanged && next.Settings.ListenPort == current.Settings.ListenPort &&
-		slices.Equal(next.Settings.LANCIDRs, current.Settings.LANCIDRs) && next.Settings.DNSSuffix == current.Settings.DNSSuffix {
+		slices.Equal(next.Settings.LANCIDRs, current.Settings.LANCIDRs) && next.Settings.DNSSuffix == current.Settings.DNSSuffix && next.Settings.Cloudflare == current.Settings.Cloudflare {
 		return current, nil
 	}
 	if overlayChanged {

@@ -52,6 +52,7 @@ type clientView struct {
 	ctx                                       context.Context
 	cancel                                    context.CancelFunc
 	content                                   fyne.CanvasObject
+	homeMenuEdge                              *homeMenuEdge
 	window                                    fyne.Window
 	actions                                   []*touchButton
 	operations                                int
@@ -199,10 +200,12 @@ func newClientView(backend daemonClient) *clientView {
 	if platform, ok := v.backend.(interface{ NativeNavigation() bool }); ok && platform.NativeNavigation() {
 		v.content = container.NewBorder(messages, nil, nil, nil, pages)
 	}
-	edge := &drawerEdge{view: v}
-	edge.ExtendBaseWidget(edge)
-	if platform, ok := v.backend.(interface{ NativeNavigation() bool }); !ok || !platform.NativeNavigation() {
-		v.content = container.New(drawerEdgeLayout{}, v.content, edge)
+	if platform, ok := v.backend.(interface{ HomeMenuSwipe() bool }); ok && platform.HomeMenuSwipe() {
+		edge := &homeMenuEdge{view: v}
+		edge.ExtendBaseWidget(edge)
+		edge.Hide()
+		v.homeMenuEdge = edge
+		v.content = container.New(homeMenuLayout{}, v.content, edge)
 	}
 	return v
 }
@@ -650,7 +653,7 @@ func (v *clientView) applyReport(report model.ClientDiagnostics, encoded string)
 		v.diagnosticBody.Importance = importance
 		v.diagnosticBody.Refresh()
 	}
-	v.setLabel(v.diagnosticBody, strings.Join(messages, "\n\n"))
+	v.setLabel(v.diagnosticBody, strings.Join(append(report.ConnectionDetails, messages...), "\n\n"))
 }
 func (v *clientView) showStatus(status model.ClientStatus) {
 	fyne.Do(func() { v.applyStatus(status) })
@@ -663,6 +666,9 @@ func (v *clientView) applyStatus(status model.ClientStatus) {
 	v.current = status
 	names := map[model.ClientState]string{model.ClientUnconfigured: tr("尚未设置"), model.ClientAuthRequired: tr("需要登录"), model.ClientAuthorizing: tr("正在授权"), model.ClientProbing: tr("正在检测"), model.ClientPaused: tr("已断开连接"), model.ClientLocal: tr("已连接 · 局域网"), model.ClientDirect: tr("已连接 · IPv6 直连"), model.ClientRelay: tr("已连接 · FN Connect 中继"), model.ClientReconnecting: tr("正在恢复连接"), model.ClientServerUnavailable: tr("服务端不可用"), model.ClientError: tr("连接异常")}
 	name := names[status.State]
+	if status.State == model.ClientRelay && status.Path == "cloudflare" {
+		name = tr("Cloudflare 隧道")
+	}
 	if name == "" {
 		name = string(status.State)
 	}
@@ -685,7 +691,7 @@ func (v *clientView) applyStatus(status model.ClientStatus) {
 	if v.primary.Text != action {
 		v.primary.SetText(action)
 	}
-	path := map[string]string{"ipv6": tr("IPv6 直连"), "fn-connect": tr("FN Connect 中继"), "local": tr("局域网直达")}[status.Path]
+	path := map[string]string{"ipv6": tr("IPv6 直连"), "fn-connect": tr("FN Connect 中继"), "cloudflare": tr("Cloudflare 隧道"), "local": tr("局域网直达")}[status.Path]
 	if path == "" {
 		path = status.Path
 	}
@@ -862,7 +868,7 @@ func (v *clientView) pauseAndExit(ctx context.Context, shouldDisconnect bool) er
 	return nil
 }
 func directReason(reason string) string {
-	names := map[string]string{"no_local_ipv6": tr("当前网络无可用 IPv6 路由"), "no_server_ipv6": tr("NAS 无公网 IPv6"), "server_disabled": tr("NAS 关闭 IPv6 直连"), "handshake_failed": tr("直连握手失败，使用中继"), "cooldown": tr("稍后自动重试直连"), "connected": tr("IPv6 直连已建立"), "local_network": tr("局域网直达"), "probing": tr("正在检测 IPv6"), "discovery_failed": tr("地址发现失败")}
+	names := map[string]string{"disabled": tr("已禁用 IPv6 直连"), "no_local_ipv6": tr("当前网络无可用 IPv6 路由"), "no_server_ipv6": tr("NAS 无公网 IPv6"), "server_disabled": tr("NAS 关闭 IPv6 直连"), "handshake_failed": tr("直连握手失败，使用中继"), "cooldown": tr("稍后自动重试直连"), "connected": tr("IPv6 直连已建立"), "local_network": tr("局域网直达"), "probing": tr("正在检测 IPv6"), "discovery_failed": tr("地址发现失败")}
 	if text, ok := names[reason]; ok {
 		return text
 	}

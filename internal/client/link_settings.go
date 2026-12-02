@@ -20,15 +20,28 @@ type LinkSettings struct {
 	Links []LinkPreference `json:"links"`
 }
 
-func defaultLinks() []LinkPreference { return []LinkPreference{{"ipv6", true}, {"fn-connect", true}} }
-func validateLinks(links []LinkPreference) error {
-	if len(links) != 2 || links[0].Link == links[1].Link {
-		return model.NewError(model.ErrorInvalidArgument, "exactly ipv6 and fn-connect are required; local is always first and enabled", false)
+func defaultLinks() []LinkPreference {
+	return []LinkPreference{{"ipv6", true}, {"fn-connect", true}, {"cloudflare", true}}
+}
+
+// DefaultLinkPreferences returns an independent ordered policy for native UIs.
+func DefaultLinkPreferences() []LinkPreference { return defaultLinks() }
+func normalizeLinks(links []LinkPreference) []LinkPreference {
+	if len(links) == 2 && links[0].Link != links[1].Link && (links[0].Link == "ipv6" || links[0].Link == "fn-connect") && (links[1].Link == "ipv6" || links[1].Link == "fn-connect") {
+		return append(append([]LinkPreference(nil), links...), LinkPreference{"cloudflare", true})
 	}
+	return links
+}
+func validateLinks(links []LinkPreference) error {
+	if len(links) != 3 {
+		return model.NewError(model.ErrorInvalidArgument, "exactly ipv6, fn-connect and cloudflare are required; local is always first and enabled", false)
+	}
+	seen := map[string]bool{}
 	for _, l := range links {
-		if l.Link != "ipv6" && l.Link != "fn-connect" {
-			return model.NewError(model.ErrorInvalidArgument, "unknown link; local cannot be changed", false)
+		if (l.Link != "ipv6" && l.Link != "fn-connect" && l.Link != "cloudflare") || seen[l.Link] {
+			return model.NewError(model.ErrorInvalidArgument, "unknown or duplicate link; local cannot be changed", false)
 		}
+		seen[l.Link] = true
 	}
 	return nil
 }
@@ -41,7 +54,7 @@ type linkSettingsFile struct {
 var linkFileMu sync.Mutex
 
 func (s *ConfigStore) readLinks() (linkSettingsFile, error) {
-	f := linkSettingsFile{Version: 1, NAS: map[string][]LinkPreference{}}
+	f := linkSettingsFile{Version: 2, NAS: map[string][]LinkPreference{}}
 	data, err := os.ReadFile(s.linksPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return f, nil
@@ -55,14 +68,19 @@ func (s *ConfigStore) readLinks() (linkSettingsFile, error) {
 	if err := model.DecodeStrict(data, &f); err != nil {
 		return f, err
 	}
-	if f.Version != 1 || f.NAS == nil {
+	if (f.Version != 1 && f.Version != 2) || f.NAS == nil {
 		return f, errors.New("unsupported link settings schema")
 	}
-	for _, links := range f.NAS {
+	for fn, links := range f.NAS {
+		if f.Version == 1 {
+			links = normalizeLinks(links)
+			f.NAS[fn] = links
+		}
 		if err := validateLinks(links); err != nil {
 			return f, err
 		}
 	}
+	f.Version = 2
 	return f, nil
 }
 func (s *ConfigStore) loadLinks(fn string) ([]LinkPreference, error) {
@@ -78,6 +96,7 @@ func (s *ConfigStore) loadLinks(fn string) ([]LinkPreference, error) {
 	return defaultLinks(), nil
 }
 func (s *ConfigStore) saveLinks(fn string, links []LinkPreference) error {
+	links = normalizeLinks(links)
 	if err := validateLinks(links); err != nil {
 		return err
 	}
@@ -91,6 +110,17 @@ func (s *ConfigStore) saveLinks(fn string, links []LinkPreference) error {
 	f, err := s.readLinks()
 	if err != nil {
 		return err
+	}
+	if previous, err := os.ReadFile(s.linksPath()); err == nil {
+		var old linkSettingsFile
+		if json.Unmarshal(previous, &old) == nil && old.Version == 1 {
+			backup := s.linksPath() + ".schema-1.backup"
+			if _, err := os.Stat(backup); os.IsNotExist(err) {
+				if err = writeClientFileAtomic(backup, previous); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	f.NAS[fn] = links
 	data, err := json.Marshal(f)
@@ -203,11 +233,11 @@ func (s *ConfigStore) UseSharedLinkSettings(directory string) error {
 			if err := model.DecodeStrict(data, &old); err != nil {
 				return err
 			}
-			if old.Version != 1 || old.NAS == nil {
+			if (old.Version != 1 && old.Version != 2) || old.NAS == nil {
 				return errors.New("unsupported link settings schema")
 			}
 			for _, links := range old.NAS {
-				if err := validateLinks(links); err != nil {
+				if err := validateLinks(normalizeLinks(links)); err != nil {
 					return err
 				}
 			}

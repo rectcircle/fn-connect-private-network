@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"fyne.io/fyne/v2/canvas"
+	"math"
 	"strings"
 	"time"
 
@@ -21,34 +22,36 @@ type streamClient interface {
 }
 
 type nativeSettings struct {
-	view         *clientView
-	panel        *fyne.Container
-	menu, detail fyne.CanvasObject
-	pages        *fyne.Container
-	layout       *pageLayout
-	animation    *fyne.Animation
-	page         string
-	nativeTitle  *widget.Label
-	epoch        uint64
-	cancel       context.CancelFunc
-	preferences  client.LinkSettings
-	rows         *fyne.Container
-	scroll       *container.Scroll
-	contentTheme *container.ThemeOverride
-	popup        *widget.PopUp
-	selected     map[string]bool
-	start, stop  *touchButton
-	status       *widget.Label
-	statusView   *container.ThemeOverride
-	speed        *widget.Label
-	speedView    *container.ThemeOverride
-	results      *fyne.Container
-	visual       *testDiagram
-	graph        *testSparkline
+	entry               *entrySettings
+	view                *clientView
+	panel               *fyne.Container
+	menu, detail        fyne.CanvasObject
+	pages               *fyne.Container
+	layout              *pageLayout
+	animation           *fyne.Animation
+	page                string
+	nativeTitle         *widget.Label
+	epoch               uint64
+	cancel              context.CancelFunc
+	preferences         client.LinkSettings
+	rows                *fyne.Container
+	scroll              *container.Scroll
+	contentTheme        *container.ThemeOverride
+	popup               *widget.PopUp
+	testPositionPending bool
+	selected            map[string]bool
+	start, stop         *touchButton
+	status              *widget.Label
+	statusView          *container.ThemeOverride
+	speed               *widget.Label
+	speedView           *container.ThemeOverride
+	results             *fyne.Container
+	visual              *testDiagram
+	graph               *testSparkline
 }
 
 func newNativeSettings(v *clientView) *nativeSettings {
-	s := &nativeSettings{view: v, selected: map[string]bool{"ipv6": true, "fn-connect": true}}
+	s := &nativeSettings{view: v, selected: map[string]bool{"ipv6": true, "fn-connect": true, "cloudflare": true, "cloudflare-http": true}}
 	s.menu = container.NewPadded(container.NewVBox(
 		newSettingsMenuRow(tr("网络链路"), func() { s.open("links") }),
 		newSettingsMenuRow(tr("关于"), func() { s.open("about") })))
@@ -84,6 +87,7 @@ func (s *nativeSettings) back() {
 	}
 	s.dispose()
 	s.panel.Hide()
+	s.view.body.Show()
 	if s.view.editing {
 		s.view.navigation.SetIcon(theme.NavigateBackIcon())
 	} else {
@@ -92,6 +96,13 @@ func (s *nativeSettings) back() {
 	s.view.syncBackGesture()
 }
 func (s *nativeSettings) dispose() {
+	if s.entry != nil {
+		s.entry.close()
+		s.entry = nil
+	}
+	s.disposeTest()
+}
+func (s *nativeSettings) disposeTest() {
 	if s.popup != nil {
 		s.popup.Hide()
 		s.popup = nil
@@ -122,6 +133,7 @@ func (s *nativeSettings) open(page string) {
 		}
 		s.nativeTitle.SetText(title)
 	}
+	s.view.body.Hide()
 	s.panel.Show()
 	if page == "about" {
 		s.about()
@@ -212,24 +224,51 @@ func (s *nativeSettings) links() {
 	selector.IconPlacement = widget.ButtonIconTrailingText
 	selector.OnTapped = func() {
 		boxes := container.NewVBox()
-		for _, key := range []string{"ipv6", "fn-connect"} {
+		for _, key := range []string{"ipv6", "fn-connect", "cloudflare", "cloudflare-http"} {
 			key := key
 			check := widget.NewCheck(linkTitle(key), func(on bool) { s.selected[key] = on; selector.SetText(s.selectionTitle()) })
 			check.SetChecked(s.selected[key])
 			boxes.Add(check)
 		}
-		popup := widget.NewPopUp(container.NewPadded(boxes), s.view.window.Canvas())
+		var popup *widget.PopUp
+		boxes.Add(newTouchButton(tr("完成"), func() {
+			if popup != nil {
+				popup.Hide()
+			}
+		}))
+		popup, _ = showAnchoredSettingsPopup(s.view.window.Canvas(), selector, container.NewThemeOverride(boxes, textSizeTheme{theme.Current(), 14}))
 		s.popup = popup
-		boxes.Add(newTouchButton(tr("完成"), popup.Hide))
-		popup.ShowAtPosition(fyne.CurrentApp().Driver().AbsolutePositionForObject(selector).Add(fyne.NewPos(0, selector.Size().Height)))
 	}
 	s.start = newTouchButton(tr("开始测试"), func() {
-		if !s.selected["ipv6"] && !s.selected["fn-connect"] {
+		if !s.selected["ipv6"] && !s.selected["fn-connect"] && !s.selected["cloudflare"] && !s.selected["cloudflare-http"] {
 			return
 		}
-		confirm := widget.NewLabel(tr("测试期间会重新建立连接，当前网络访问可能短暂中断。") + "\n\n" + tr("测试结果仅供参考，受当前设备与 NAS 的网络状况、可用带宽及 FN Connect 中转服务器带宽限制。"))
-		confirm.Wrapping = fyne.TextWrapWord
-		s.popup = showTestConfirmation(s.view.window, confirm, s.run)
+		var keys []string
+		for _, key := range []string{"ipv6", "fn-connect", "cloudflare", "cloudflare-http"} {
+			if s.selected[key] {
+				keys = append(keys, key)
+			}
+		}
+		epoch := s.epoch
+		go func() {
+			var preview client.MeasurementPreview
+			err := s.view.backend.Call(s.view.ctx, "measurement-preview", client.MeasurementPreviewRequest{Kind: "link", Link: strings.Join(keys, ",")}, &preview)
+			fyne.Do(func() {
+				if epoch != s.epoch {
+					return
+				}
+				if err != nil {
+					s.status.SetText(err.Error())
+					return
+				}
+				var messages []string
+				for _, text := range preview.Messages {
+					messages = append(messages, tr(text))
+				}
+				confirm := entryText(strings.Join(messages, "\n\n"))
+				s.popup = showTestConfirmation(s.view.window, confirm, s.run)
+			})
+		}()
 	})
 	s.start.Importance = widget.HighImportance
 	s.stop = newTouchButton(tr("取消"), func() {
@@ -238,14 +277,14 @@ func (s *nativeSettings) links() {
 		}
 	})
 	s.stop.Hide()
-	help := widget.NewLabel(tr("打开或关闭开关可启用或禁用对应链路；拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。"))
+	help := widget.NewLabel(tr("打开或关闭开关可启用或禁用对应链路；长按并拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。"))
 	help.Wrapping = fyne.TextWrapWord
 	info := newTouchButtonWithIcon("", theme.QuestionIcon(), nil)
 	info.Importance = widget.LowImportance
 	info.OnTapped = func() { s.popup = showSettingsHint(s.view.window, info, help) }
 	heading := container.NewBorder(nil, nil, settingsSectionTitle(tr("开关与优先级")), info)
 	reset := newTouchButton(tr("恢复默认设置"), func() {
-		s.preferences.Links = []client.LinkPreference{{Link: "ipv6", Enabled: true}, {Link: "fn-connect", Enabled: true}}
+		s.preferences.Links = client.DefaultLinkPreferences()
 		s.save()
 	})
 	preferences := settingsCard(container.NewVBox(heading, s.rows, container.NewHBox(reset)))
@@ -253,7 +292,7 @@ func (s *nativeSettings) links() {
 	controls := container.New(settingsTestControlsLayout{}, widget.NewLabel(tr("测试链路")), selector, actions)
 	compact := container.NewThemeOverride(controls, textSizeTheme{settingsControlsTheme{theme.Current()}, 12})
 	test := settingsCard(container.NewVBox(settingsSectionTitle(tr("网络链路测试")), fixedGap(8), compact, s.statusView, s.visual, s.speedView, s.graph, s.results))
-	content := container.NewVBox(preferences, fixedGap(12), test)
+	content := container.NewVBox(preferences, fixedGap(12), s.newEntrySettings(), fixedGap(12), test)
 	contentTheme := container.NewThemeOverride(content, settingsControlsTheme{theme.Current()})
 	s.contentTheme = contentTheme
 	s.scroll = container.NewVScroll(container.NewPadded(contentTheme))
@@ -278,22 +317,31 @@ func (s *nativeSettings) links() {
 	}()
 }
 func (s *nativeSettings) selectionTitle() string {
-	if s.selected["ipv6"] && s.selected["fn-connect"] {
-		return tr("IPv6 与 FN Connect")
+	var selected []string
+	for _, key := range []string{"ipv6", "fn-connect", "cloudflare", "cloudflare-http"} {
+		if s.selected[key] {
+			selected = append(selected, key)
+		}
 	}
-	if s.selected["ipv6"] {
-		return linkTitle("ipv6")
+	if len(selected) == 1 {
+		return linkTitle(selected[0])
 	}
-	if s.selected["fn-connect"] {
-		return linkTitle("fn-connect")
+	if len(selected) > 1 {
+		return strings.ReplaceAll(tr("已选择 {0} 条链路"), "{0}", fmt.Sprint(len(selected)))
 	}
 	return tr("选择测试链路")
 }
 func linkTitle(key string) string {
-	if key == "ipv6" {
+	switch key {
+	case "ipv6":
 		return tr("IPv6 直连")
+	case "cloudflare":
+		return tr("Cloudflare 隧道")
+	case "cloudflare-http":
+		return tr("Cloudflare HTTP 裸测试")
+	default:
+		return tr("FN Connect 中继")
 	}
-	return tr("FN Connect 中继")
 }
 func (s *nativeSettings) renderRows() {
 	s.rows.RemoveAll()
@@ -302,37 +350,52 @@ func (s *nativeSettings) renderRows() {
 	local.Disable()
 	localLabel := widget.NewLabel(tr("局域网 · 始终优先"))
 	localLabel.Importance = widget.LowImportance
-	s.rows.Add(container.NewBorder(nil, nil, disabledGrip(), local, localLabel))
-	rows := make([]*fyne.Container, 2)
+	s.rows.Add(container.NewBorder(nil, nil, nil, local, priorityRowLabel(localLabel, theme.ColorNameDisabled)))
+	rows := make([]*fyne.Container, len(s.preferences.Links))
 	for i, pref := range s.preferences.Links {
 		i, pref := i, pref
 		toggle := newLinkSwitch(linkTitle(pref.Link))
 		toggle.SetChecked(pref.Enabled)
 		// Initial model rendering must never issue a write or recurse into rendering.
 		toggle.OnChanged = func(enabled bool) { s.preferences.Links[i].Enabled = enabled; s.save() }
-		var origin, neighbor fyne.Position
+		var origins []fyne.Position
+		target := i
 		dragging := false
-		grip := newPriorityGrip(func(delta float32) {
+		grip := newPriorityGrip(widget.NewLabel(linkTitle(pref.Link)), toggle, func(delta float32) {
 			if !dragging {
 				return
 			}
 			dragging = false
-			height := rows[i].Size().Height + theme.Padding()
-			swap := i == 0 && delta > height/2 || i == 1 && delta < -height/2
-			start, otherStart := rows[i].Position(), rows[1-i].Position()
-			target, otherTarget := origin, neighbor
-			if swap {
-				target, otherTarget = neighbor, origin
+			starts := make([]fyne.Position, len(rows))
+			destinations := append([]fyne.Position(nil), origins...)
+			for j, row := range rows {
+				starts[j] = row.Position()
+			}
+			for j := range rows {
+				if j == i {
+					destinations[j] = origins[target]
+				} else if target > i && j > i && j <= target {
+					destinations[j] = origins[j-1]
+				} else if target < i && j >= target && j < i {
+					destinations[j] = origins[j+1]
+				}
 			}
 			epoch := s.epoch
 			animation := fyne.NewAnimation(180*time.Millisecond, func(p float32) {
 				if epoch != s.epoch {
 					return
 				}
-				rows[i].Move(fyne.NewPos(start.X, start.Y+(target.Y-start.Y)*p))
-				rows[1-i].Move(fyne.NewPos(otherStart.X, otherStart.Y+(otherTarget.Y-otherStart.Y)*p))
-				if p >= 1 && swap {
-					s.preferences.Links[0], s.preferences.Links[1] = s.preferences.Links[1], s.preferences.Links[0]
+				for j, row := range rows {
+					row.Move(fyne.NewPos(starts[j].X, starts[j].Y+(destinations[j].Y-starts[j].Y)*p))
+				}
+				if p >= 1 && target != i {
+					links := append([]client.LinkPreference(nil), s.preferences.Links...)
+					entry := links[i]
+					links = append(links[:i], links[i+1:]...)
+					links = append(links, client.LinkPreference{})
+					copy(links[target+1:], links[target:])
+					links[target] = entry
+					s.preferences.Links = links
 					s.save()
 				}
 			})
@@ -340,28 +403,29 @@ func (s *nativeSettings) renderRows() {
 		})
 		grip.move = func(delta float32) {
 			if !dragging {
-				origin = rows[i].Position()
-				neighbor = rows[1-i].Position()
+				origins = make([]fyne.Position, len(rows))
+				for j, row := range rows {
+					origins[j] = row.Position()
+				}
 				dragging = true
 			}
 			height := rows[i].Size().Height + theme.Padding()
-			if delta > height {
-				delta = height
+			target = max(0, min(len(rows)-1, i+int(math.Round(float64(delta/height)))))
+			delta = max(origins[0].Y-origins[i].Y, min(origins[len(rows)-1].Y-origins[i].Y, delta))
+			for j, row := range rows {
+				position := origins[j]
+				if j == i {
+					position.Y += delta
+				} else if target > i && j > i && j <= target {
+					position = origins[j-1]
+				} else if target < i && j >= target && j < i {
+					position = origins[j+1]
+				}
+				row.Move(position)
 			}
-			if delta < -height {
-				delta = -height
-			}
-			rows[i].Move(origin.Add(fyne.NewPos(0, delta)))
-			other := neighbor.Y
-			if i == 0 && delta > height/2 {
-				other -= height
-			}
-			if i == 1 && delta < -height/2 {
-				other += height
-			}
-			rows[1-i].Move(fyne.NewPos(neighbor.X, other))
 		}
-		rows[i] = container.NewBorder(nil, nil, grip, toggle, widget.NewLabel(linkTitle(pref.Link)))
+
+		rows[i] = container.NewStack(grip)
 		s.rows.Add(rows[i])
 	}
 
@@ -395,7 +459,7 @@ func (s *nativeSettings) run() {
 		s.status.SetText(tr("连接服务尚未就绪"))
 		return
 	}
-	s.dispose()
+	s.disposeTest()
 	epoch := s.epoch
 	ctx, cancel := context.WithCancel(s.view.ctx)
 	s.cancel = cancel
@@ -412,13 +476,14 @@ func (s *nativeSettings) run() {
 	s.graph.Hide()
 	s.speed.SetText("")
 	s.reflow()
-	s.scroll.ScrollToBottom()
-	link := "all"
-	if !s.selected["ipv6"] {
-		link = "fn-connect"
-	} else if !s.selected["fn-connect"] {
-		link = "ipv6"
+	s.testPositionPending = true
+	var selection []string
+	for _, key := range []string{"ipv6", "fn-connect", "cloudflare", "cloudflare-http"} {
+		if s.selected[key] {
+			selection = append(selection, key)
+		}
 	}
+	link := strings.Join(selection, ",")
 	go func() {
 		err := backend.Stream(ctx, client.MethodSpeedTest, client.SpeedTestRequest{Link: link}, func(raw json.RawMessage) (bool, error) {
 			var status client.SpeedTestStatus
@@ -521,7 +586,10 @@ func (s *nativeSettings) renderTest(status client.SpeedTestStatus) {
 		s.results.Add(widget.NewLabel(status.RestoreError))
 	}
 	s.reflow()
-	s.scroll.ScrollToBottom()
+	if s.testPositionPending && len(status.Results) > 0 {
+		s.testPositionPending = false
+		s.scroll.ScrollToBottom()
+	}
 }
 
 func (s *nativeSettings) reflow() {

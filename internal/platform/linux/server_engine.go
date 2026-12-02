@@ -56,6 +56,7 @@ type serverStateStore interface {
 }
 
 type ServerEngine struct {
+	cfPolicy      *cloudflarePolicyState
 	mu            sync.Mutex
 	interfaceName string
 	keys          keyStore
@@ -191,6 +192,9 @@ func (e *ServerEngine) Apply(ctx context.Context, plan model.ServerPlan) error {
 func (e *ServerEngine) Remove(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.closeCloudflareLocked(); err != nil {
+		return err
+	}
 	return e.removeLocked(ctx)
 }
 

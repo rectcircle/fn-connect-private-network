@@ -42,7 +42,7 @@ using namespace winrt::Windows::Data::Json;
 namespace {
 constexpr wchar_t kWindowClass[] = L"FnCPN.NativeWindow";
 constexpr wchar_t kAdminWindowClass[] = L"FnCPN.AdminWindow";
-constexpr int kIpcVersion = 6;
+constexpr int kIpcVersion = 9;
 constexpr UINT_PTR kRefreshTimer = 1;
 constexpr UINT kStatusReady = WM_APP + 1;
 constexpr UINT kDaemonReady = WM_APP + 2;
@@ -145,6 +145,7 @@ NOTIFYICONDATAW g_tray{};
 bool g_trayAdded{};
 UINT g_taskbarCreated{};
 std::wstring g_remoteState;
+std::wstring g_remotePath;
 std::wstring g_username;
 std::wstring g_authorizationRequest;
 std::wstring g_adminOrigin;
@@ -204,6 +205,7 @@ struct RefreshResult {
     std::wstring diagnosticJson;
     bool administrator{};
     bool privilegedAvailable{};
+    std::wstring rawPath;
 };
 
 struct PostedPayload { UINT message; void* pointer; std::function<void()> destroy; };
@@ -341,9 +343,10 @@ void WriteU32(std::array<uint8_t, 4>& bytes, uint32_t value) {
 }
 
 DWORD TimeoutForMethod(const wchar_t* method) {
+    if(wcscmp(method,L"cloudflare-entry-candidates")==0 || wcscmp(method,L"set-cloudflare-entry")==0) return 600000;
     if (wcscmp(method, L"authorize-native") == 0 || wcscmp(method, L"watch-client-status") == 0 ||
         wcscmp(method, L"authorization-wait") == 0) return 310000;
-    if (wcscmp(method, L"connect") == 0 || wcscmp(method, L"retry") == 0) return 45000;
+    if (wcscmp(method, L"connect") == 0 || wcscmp(method, L"retry") == 0) return 600000;
     return 30000;
 }
 
@@ -476,7 +479,7 @@ JsonObject CallIpc(const wchar_t* method, const JsonObject* parameters = nullptr
     payload.resize(static_cast<size_t>(payloadSize - 1));
     std::array<uint8_t, 4> header{};
     WriteU32(header, static_cast<uint32_t>(payload.size()));
-    const auto timeout = receive ? 360000 : TimeoutForMethod(method);
+    const auto timeout = receive ? 600000 : TimeoutForMethod(method);
     if (!TransferExact(pipe, header.data(), static_cast<DWORD>(header.size()), true, timeout, cancellation) ||
         !TransferExact(pipe, payload.data(), static_cast<DWORD>(payload.size()), true, timeout, cancellation))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(GetLastError()));
@@ -551,12 +554,13 @@ void RefreshFromWorker() {
         const auto mtu = JsonInt(result, L"mtu");
         const auto direct = result.GetNamedObject(L"direct", JsonObject{});
         auto refreshed = std::make_unique<RefreshResult>();
-        refreshed->label = LabelForState(state);
+        refreshed->label = state==L"RELAY"&&path==L"cloudflare"?L("Cloudflare 隧道"):LabelForState(state);
+ refreshed->rawPath=path;
         refreshed->fnId = fnId;
         refreshed->state = state;
         refreshed->localWaiting = localWaiting;
         refreshed->username = username;
-        refreshed->path = path == L"local" ? L("局域网直达") : path == L"direct" ? L("IPv6 直连") : path == L"relay" ? L("WSS 中继") : L("未连接");
+        refreshed->path = path==L"cloudflare"?L("Cloudflare 隧道"):path == L"local" ? L("局域网直达") : (path == L"direct"||path==L"ipv6") ? L("IPv6 直连") : (path == L"relay"||path==L"fn-connect") ? L("WSS 中继") : L("未连接");
         refreshed->address = JsonString(result, L"clientAddress", L"-");
         refreshed->nas = JsonString(result, L"nasAddress", L"-");
         refreshed->network = networkInterface.empty() ? L"-" : networkInterface + (mtu > 0 ? L" · MTU " + std::to_wstring(mtu) : L"");
@@ -565,7 +569,7 @@ void RefreshFromWorker() {
         refreshed->administrator = JsonBool(result, L"administrator");
         refreshed->privilege = !refreshed->privilegedAvailable ? L("不可用") : JsonBool(result, L"privilegedDegraded") ? L("降级") : JsonBool(result, L"privilegedActive") ? L("活动") : L("就绪");
         const auto directReason = JsonString(direct, L"reason");
-        refreshed->direct = directReason == L"connected" ? L("直接连接已建立") : directReason == L"no_local_ipv6" ? L("本机网络不支持 IPv6") : directReason == L"no_server_ipv6" ? L("NAS 未提供可用的公网 IPv6") : directReason == L"server_disabled" ? L("NAS 已禁用公网 IPv6 访问") : directReason == L"handshake_failed" ? L("UDP 握手失败，已回退中继") : directReason == L"discovery_failed" ? L("地址发现失败，已使用中继") : directReason.empty() ? L("检测中") : directReason;
+        refreshed->direct = directReason == L"disabled" ? L("已禁用 IPv6 直连") : directReason == L"connected" ? L("直接连接已建立") : directReason == L"no_local_ipv6" ? L("本机网络不支持 IPv6") : directReason == L"no_server_ipv6" ? L("NAS 未提供可用的公网 IPv6") : directReason == L"server_disabled" ? L("NAS 已禁用公网 IPv6 访问") : directReason == L"handshake_failed" ? L("UDP 握手失败，已回退中继") : directReason == L"discovery_failed" ? L("地址发现失败，已使用中继") : directReason.empty() ? L("检测中") : directReason;
         const auto candidateCount = JsonInt(direct, L"candidateCount");
         const auto attemptCount = JsonInt(direct, L"attemptCount");
         refreshed->details = candidateCount ? std::wstring(L("IPv6 候选 ")) + std::to_wstring(candidateCount) + L("，已尝试 ") + std::to_wstring(attemptCount) : L"";
@@ -1795,6 +1799,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         const auto previousFocus = GetFocus();
         g_busy = false;
         g_remoteState = refreshed->state;
+ g_remotePath=refreshed->rawPath;
         g_lastRemoteCode = refreshed->remoteCode;
         g_localWaiting = refreshed->localWaiting;
         if (g_localWaiting) refreshed->label = L("正在等待局域网访问权限");

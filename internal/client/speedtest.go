@@ -1,24 +1,23 @@
 package client
 
 import (
-	"bufio"
 	"context"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
+	cf "github.com/rectcircle/fn-connect-private-network/internal/cloudflare"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
 	"github.com/rectcircle/fn-connect-private-network/internal/version"
 )
@@ -39,7 +38,18 @@ type directPathError struct {
 func (e *directPathError) Error() string { return e.cause.Error() }
 func (e *directPathError) Unwrap() error { return e.cause }
 
+type unavailableLinkError struct{ reason, message string }
+
+func (e *unavailableLinkError) Error() string { return e.message }
+func (e *unavailableLinkError) Unwrap() error {
+	return model.NewError(model.ErrorUnavailable, e.message, true)
+}
+
 func speedFailure(err error) (string, string) {
+	var unavailable *unavailableLinkError
+	if errors.As(err, &unavailable) {
+		return "unavailable", unavailable.reason
+	}
 	var path *speedPathError
 	if errors.As(err, &path) {
 		return "failed", path.reason
@@ -77,18 +87,19 @@ type SpeedTestResult struct {
 	Error           string    `json:"error,omitempty"`
 }
 type SpeedTestStatus struct {
-	FNID         string  `json:"fnId"`
-	Active       bool    `json:"active"`
-	Stage        string  `json:"stage"`
-	Outcome      string  `json:"outcome,omitempty"`
-	Link         string  `json:"link"`
-	Sequence     uint64  `json:"sequence"`
-	Mbps         float64 `json:"mbps"`
-	RTTMS        float64 `json:"rttMs"`
-	EchoSent     uint64  `json:"echoSent"`
-	EchoReceived uint64  `json:"echoReceived"`
-	Samples      int     `json:"samples"`
-	// Sampling timestamps exclude warmup; upload timestamps come from NAS receiver statistics.
+	Topology     MeasurementTopology `json:"topology"`
+	FNID         string              `json:"fnId"`
+	Active       bool                `json:"active"`
+	Stage        string              `json:"stage"`
+	Outcome      string              `json:"outcome,omitempty"`
+	Link         string              `json:"link"`
+	Sequence     uint64              `json:"sequence"`
+	Mbps         float64             `json:"mbps"`
+	RTTMS        float64             `json:"rttMs"`
+	EchoSent     uint64              `json:"echoSent"`
+	EchoReceived uint64              `json:"echoReceived"`
+	Samples      int                 `json:"samples"`
+	// Sampling timestamps exclude warmup; upload timestamps cover the NAS receiver measurement window.
 	SampleElapsedMS int64 `json:"sampleElapsedMs"`
 	TargetSampleMS  int64 `json:"targetSampleMs"`
 	// Progress is the legacy sampling-budget fraction, not transfer completion.
@@ -112,19 +123,72 @@ type speedMeasurement struct {
 func (m *speedMeasurement) updateSpeed(update func(*SpeedTestStatus)) {
 	update(&m.status)
 	m.status.Sequence++
+	m.status.Topology = SpeedTestTopology(m.status)
 	out := m.status
 	out.Results = slices.Clone(out.Results)
 	_ = m.report(out)
 }
 
 func (m *Manager) RunSpeedTest(parent context.Context, input SpeedTestRequest, report func(SpeedTestStatus) error) error {
+	parent = logging.WithLogger(parent, logging.FromContext(parent, m.logger))
+	if !m.measurementActive.CompareAndSwap(false, true) {
+		return model.NewError(model.ErrorConflict, "a network measurement is already running", true)
+	}
+	defer m.measurementActive.Store(false)
+	parent = context.WithValue(parent, entryMeasurementOwnerKey{}, m)
 	parent, stopBudget := context.WithTimeout(parent, 4*time.Minute)
 	defer stopBudget()
-	if input.Link != "ipv6" && input.Link != "fn-connect" && input.Link != "all" {
-		return model.NewError(model.ErrorInvalidArgument, "请选择 IPv6、FN Connect 或两条链路", false)
+	links, err := speedTestLinks(input.Link)
+	if err != nil {
+		return err
 	}
 	if err := parent.Err(); err != nil {
 		return err
+	}
+	// A raw-only measurement does not suspend or invalidate connection coordination.
+	if len(links) == 1 && links[0] == "cloudflare-http" {
+		m.operation.Lock()
+		defer m.operation.Unlock()
+		cfg, err := m.store.Load()
+		if err != nil {
+			return err
+		}
+		if cfg == nil || cfg.DeviceID == "" {
+			return model.NewError(model.ErrorAuthRequired, "请先登录 NAS", false)
+		}
+		ctx, cancel := context.WithCancel(parent)
+		defer cancel()
+		measurement := &speedMeasurement{Manager: m, status: SpeedTestStatus{Active: true, FNID: cfg.FNID, Link: "cloudflare-http", Stage: "checking", Results: []SpeedTestResult{{Link: "cloudflare-http", Outcome: "running"}}}, report: func(s SpeedTestStatus) error {
+			e := report(s)
+			if e != nil {
+				cancel()
+			}
+			return e
+		}}
+		measurement.updateSpeed(func(*SpeedTestStatus) {})
+		err = measurement.measureCloudflareHTTP(ctx, *cfg, 0)
+		measurement.updateSpeed(func(s *SpeedTestStatus) {
+			s.Active = false
+			s.Stage = "completed"
+			s.Outcome = "success"
+			if err != nil {
+				s.Outcome = "failed"
+				s.Error = model.ErrorDetail(err)
+				result := &s.Results[0]
+				result.Outcome, result.Reason = speedFailure(err)
+				result.Message = s.Error
+				result.CompletedAt = time.Now().UTC()
+				if result.Outcome == "failed" {
+					result.Error = s.Error
+				}
+				if errors.Is(err, context.Canceled) {
+					s.Stage = "canceled"
+					s.Outcome = "canceled"
+					s.Results[0].Outcome = "canceled"
+				}
+			}
+		})
+		return nil
 	}
 	coordinator := m.connectionCoordinator()
 	if coordinator == nil {
@@ -183,10 +247,7 @@ func (m *Manager) RunSpeedTest(parent context.Context, input SpeedTestRequest, r
 		}
 		return err
 	}}
-	links := []string{input.Link}
-	if input.Link == "all" {
-		links = []string{"ipv6", "fn-connect"}
-	}
+
 	for _, link := range links {
 		measurement.status.Results = append(measurement.status.Results, SpeedTestResult{Link: link, Outcome: "pending"})
 	}
@@ -211,7 +272,9 @@ func (m *Manager) RunSpeedTest(parent context.Context, input SpeedTestRequest, r
 		// Forced tests use the same discovery and destination route check as
 		// ordinary connections; interface address classification is advisory.
 		err = nil
-		if err == nil {
+		if link == "cloudflare-http" {
+			err = measurement.measureCloudflareHTTP(ctx, *cfg, index)
+		} else if err == nil {
 			measurement.updateSpeed(func(s *SpeedTestStatus) { s.Stage = "connecting" })
 			m.directRetryAfter = time.Time{}
 			networkTouched = true
@@ -302,6 +365,7 @@ func (m *Manager) RunSpeedTest(parent context.Context, input SpeedTestRequest, r
 }
 
 type speedHTTP struct {
+	requireProof bool
 	client       *http.Client
 	base, device string
 	key          []byte
@@ -310,6 +374,7 @@ type speedHTTP struct {
 func (h *speedHTTP) headers(method, path string) http.Header {
 	now := time.Now().Unix()
 	headers := http.Header{}
+	headers.Set("X-FnCPN-Test-Nonce", model.NewSpeedTestNonce())
 	headers.Set("X-FnCPN-Client-Version", version.Current)
 	headers.Set("X-FnCPN-Device", h.device)
 	headers.Set("X-FnCPN-Time", strconv.FormatInt(now, 10))
@@ -321,7 +386,8 @@ func (h *speedHTTP) request(ctx context.Context, method, path string, body io.Re
 	if err != nil {
 		return nil, err
 	}
-	request.Header = h.headers(method, path)
+	signaturePath, _, _ := strings.Cut(path, "?")
+	request.Header = h.headers(method, signaturePath)
 	request.Header.Set("Content-Type", "application/octet-stream")
 	response, err := h.client.Do(request)
 	if err != nil {
@@ -334,6 +400,12 @@ func (h *speedHTTP) request(ctx context.Context, method, path string, body io.Re
 	if err := version.Check(version.Current, response.Header.Get("X-FnCPN-Version")); err != nil {
 		response.Body.Close()
 		return nil, err
+	}
+	if h.requireProof || response.Header.Get("X-FnCPN-Test-Proof") != "" {
+		if err = model.VerifySpeedTestResponse(h.key, request.Header, response.Header, method, signaturePath); err != nil {
+			response.Body.Close()
+			return nil, err
+		}
 	}
 	return response, nil
 }
@@ -402,7 +474,8 @@ func (m *speedMeasurement) measureLink(ctx context.Context, cfg LocalConfig, ind
 		return err
 	}
 	transport.DisableCompression = true
-	transport.MaxConnsPerHost = 4
+	// Four upload streams plus independent status/cleanup requests.
+	transport.MaxConnsPerHost = 6
 	// Only platforms that explicitly need a userspace dialer override the
 	// source-bound system route; normal HarmonyOS VPNs use the latter too.
 	if m.speedTestDialContext != nil {
@@ -482,6 +555,9 @@ func (m *speedMeasurement) checkSpeedPath(ctx context.Context, fingerprint strin
 	if snap.Fingerprint() != fingerprint {
 		return &speedPathError{reason: "network_changed", message: "测试期间网络发生变化，请重试"}
 	}
+	if m.status.Link == "cloudflare-http" {
+		return nil
+	}
 	status, err := m.networkStatus(ctx)
 	if err != nil {
 		return err
@@ -489,96 +565,63 @@ func (m *speedMeasurement) checkSpeedPath(ctx context.Context, fingerprint strin
 	return clientNetworkHealthError(m.Status().State, status, nil, m.bridge.Connected())
 }
 func (m *speedMeasurement) measureDownload(ctx context.Context, h *speedHTTP, path string, index int, fingerprint string) error {
-	m.updateSpeed(func(s *SpeedTestStatus) {
-		s.Stage = "download"
-		s.Mbps = 0
-		s.Progress = 0
-		s.SampleElapsedMS = 0
-		s.TargetSampleMS = 8000
-	})
-	response, err := h.request(ctx, http.MethodGet, path+"/download", nil)
-	if err != nil {
-		return err
+	return m.measureThroughput(ctx, h, path, index, fingerprint, false)
+}
+
+func (m *speedMeasurement) measureThroughput(ctx context.Context, h *speedHTTP, path string, index int, fingerprint string, upload bool) error {
+	const budget = 10 * time.Second
+	stage := "download"
+	if upload {
+		stage = "upload"
 	}
-	defer response.Body.Close()
-	started := time.Now()
-	measure := started.Add(time.Second)
-	last := measure
-	var count, total, lastCount int64
-	buf := make([]byte, 64<<10)
-	for {
-		n, readErr := response.Body.Read(buf)
-		now := time.Now()
-		total += int64(n)
-		if now.After(measure) {
-			count += int64(n)
+	m.updateSpeed(func(s *SpeedTestStatus) {
+		s.Stage, s.Mbps, s.Progress, s.SampleElapsedMS, s.TargetSampleMS = stage, 0, 0, 0, budget.Milliseconds()
+	})
+	signed := *h
+	signed.requireProof = true
+	result := cf.WindowThroughput(ctx, signed.request, cf.NASRampTarget(path), "", upload, budget, func(partial cf.Sample) error {
+		if err := m.checkSpeedPath(ctx, fingerprint); err != nil {
+			return err
 		}
-		if now.Sub(last) >= 250*time.Millisecond {
-			rate := float64(count-lastCount) * 8 / now.Sub(last).Seconds() / 1e6
-			last = now
-			lastCount = count
-			m.updateSpeed(func(s *SpeedTestStatus) {
-				s.Mbps = rate
-				s.Progress = min(1, now.Sub(measure).Seconds()/8)
-				s.SampleElapsedMS = max(0, now.Sub(measure).Milliseconds())
-			})
-			if err := m.checkSpeedPath(ctx, fingerprint); err != nil {
-				return err
+		m.updateSpeed(func(s *SpeedTestStatus) {
+			s.Mbps, s.SampleElapsedMS = partial.Mbps, partial.ElapsedMS
+			if upload {
+				s.Stage = "upload"
+				if partial.ElapsedMS == 0 {
+					s.Stage = "upload-warmup"
+				} else if partial.ElapsedMS >= budget.Milliseconds() {
+					s.Stage = "upload-confirming"
+				} else if partial.Bytes == 0 {
+					s.Stage = "upload-waiting"
+				}
 			}
-		}
-		if total > model.SpeedTestMaxBytes {
-			return errors.New("下载流量超出允许范围")
-		}
-		if readErr != nil {
-			if readErr != io.EOF {
-				return readErr
-			}
-			break
-		}
+			s.Progress = min(1, float64(partial.ElapsedMS)/float64(budget.Milliseconds()))
+		})
+		return nil
+	})
+	if !result.Complete {
+		return errors.New(result.Error)
 	}
 	if err := m.checkSpeedPath(ctx, fingerprint); err != nil {
 		return err
 	}
-	elapsed := time.Since(measure).Seconds()
-	if elapsed < 0.5 {
-		return errors.New("下载样本不足，请重试")
-	}
-	rate := float64(count) * 8 / elapsed / 1e6
 	m.updateSpeed(func(s *SpeedTestStatus) {
-		s.SampleElapsedMS = max(0, time.Since(measure).Milliseconds())
-		s.Results[index].DownloadMbps = &rate
-		s.Results[index].DownloadLimited = total >= model.SpeedTestMaxBytes
+		s.Mbps, s.Progress, s.SampleElapsedMS = result.Mbps, 1, result.ElapsedMS
+		if upload {
+			s.Stage = "upload-complete"
+			s.Results[index].UploadMbps = &result.Mbps
+		} else {
+			s.Results[index].DownloadMbps = &result.Mbps
+		}
 	})
 	return nil
 }
 
-type speedUploadReader struct {
-	ctx       context.Context
-	buf       []byte
-	remaining int64
-	deadline  time.Time
-	sent      atomic.Int64
-	finished  atomic.Bool
-}
-
-func (r *speedUploadReader) Read(p []byte) (int, error) {
-	if r.ctx.Err() != nil {
-		return 0, r.ctx.Err()
-	}
-	if r.remaining <= 0 || time.Now().After(r.deadline) {
-		r.finished.Store(true)
-		return 0, io.EOF
-	}
-	n := min(len(p), len(r.buf), int(r.remaining))
-	copy(p, r.buf[:n])
-	r.remaining -= int64(n)
-	r.sent.Add(int64(n))
-	return n, nil
-}
 func (m *speedMeasurement) measureLatency(ctx context.Context, h *speedHTTP, path string, index int) error {
 	m.updateSpeed(func(s *SpeedTestStatus) { s.Stage = "latency" })
-	endpoint := strings.Replace(h.base, "http://", "ws://", 1) + path + "/latency"
-	connection, response, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPClient: h.client, HTTPHeader: h.headers(http.MethodGet, path+"/latency"), CompressionMode: websocket.CompressionDisabled})
+	endpoint := strings.Replace(strings.Replace(h.base, "https://", "wss://", 1), "http://", "ws://", 1) + path + "/latency"
+	requestHeaders := h.headers(http.MethodGet, path+"/latency")
+	connection, response, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPClient: h.client, HTTPHeader: requestHeaders, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		if response != nil && response.StatusCode != http.StatusSwitchingProtocols {
 			if response.Body != nil {
@@ -596,6 +639,11 @@ func (m *speedMeasurement) measureLatency(ctx context.Context, h *speedHTTP, pat
 	defer connection.CloseNow()
 	if err := version.Check(version.Current, response.Header.Get("X-FnCPN-Version")); err != nil {
 		return err
+	}
+	if h.requireProof || response.Header.Get("X-FnCPN-Test-Proof") != "" {
+		if err = model.VerifySpeedTestResponse(h.key, requestHeaders, response.Header, http.MethodGet, path+"/latency"); err != nil {
+			return err
+		}
 	}
 	readCtx := connection.CloseRead(ctx) // Process control Pong frames while Ping waits.
 	var samples []float64
@@ -641,128 +689,7 @@ func (m *speedMeasurement) measureLatency(ctx context.Context, h *speedHTTP, pat
 }
 
 func (m *speedMeasurement) measureUpload(ctx context.Context, h *speedHTTP, path string, index int, fingerprint string) error {
-	m.updateSpeed(func(s *SpeedTestStatus) {
-		s.Stage = "upload"
-		s.Mbps = 0
-		s.Progress = 0
-		s.SampleElapsedMS = 0
-		s.TargetSampleMS = 8000
-	})
-	payload := make([]byte, 64<<10)
-	if _, err := rand.Read(payload); err != nil {
-		return err
-	}
-	uploadStarted := time.Now()
-	reader := &speedUploadReader{ctx: ctx, buf: payload, remaining: model.SpeedTestMaxBytes, deadline: time.Now().Add(9 * time.Second)}
-	response, err := h.request(ctx, http.MethodPost, path+"/upload", reader)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-		return errors.New("上传接口未返回 SSE 进度")
-	}
-	scanner := bufio.NewScanner(response.Body)
-	scanner.Buffer(make([]byte, 4096), 16<<10)
-	var previous model.SpeedTestStats
-	meter := uploadProgressMeter{}
-	event := ""
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "event: ") {
-			event = strings.TrimPrefix(line, "event: ")
-			continue
-		}
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		if event == "error" {
-			return errors.New("NAS 上传接收中断，请重试")
-		}
-		if event != "progress" && event != "complete" {
-			continue
-		}
-		var stats model.SpeedTestStats
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &stats); err != nil {
-			return errors.New("上传统计响应无效")
-		}
-		if stats.Bytes < previous.Bytes || stats.ElapsedMS < previous.ElapsedMS || stats.TotalBytes < stats.Bytes || stats.TotalBytes < previous.TotalBytes || stats.TotalBytes > model.SpeedTestMaxBytes || stats.ElapsedMS > 45000 {
-			return errors.New("上传统计超出有效范围")
-		}
-		if err := m.checkSpeedPath(ctx, fingerprint); err != nil {
-			return err
-		}
-		if event == "complete" {
-			m.logger.InfoContext(ctx, "upload measurement confirmation received", "elapsed_ms", time.Since(uploadStarted).Milliseconds(), "sample_elapsed_ms", stats.ElapsedMS, "produced_bytes", reader.sent.Load(), "received_bytes", stats.TotalBytes)
-			if stats.TotalBytes > reader.sent.Load() || stats.ElapsedMS < 500 {
-				return errors.New("上传样本不足，请重试")
-			}
-			rate := float64(stats.Bytes) * 8 / float64(stats.ElapsedMS) / 1000
-			m.updateSpeed(func(s *SpeedTestStatus) {
-				s.Stage = "upload-complete"
-				s.SampleElapsedMS = stats.ElapsedMS
-				s.Mbps = rate
-				s.Progress = 1
-				s.Results[index].UploadMbps = &rate
-				s.Results[index].UploadLimited = stats.TotalBytes >= model.SpeedTestMaxBytes
-			})
-			return nil
-		}
-		rate, stage := meter.observe(stats, time.Now(), reader.finished.Load())
-		if stage != m.status.Stage {
-			m.logger.InfoContext(ctx, "upload measurement phase changed", "phase", stage, "elapsed_ms", time.Since(uploadStarted).Milliseconds(), "sample_elapsed_ms", stats.ElapsedMS, "produced_bytes", reader.sent.Load(), "received_bytes", stats.TotalBytes, "sender_finished", reader.finished.Load())
-		}
-		m.updateSpeed(func(s *SpeedTestStatus) {
-			s.Stage = stage
-			s.Mbps = rate
-			s.Progress = min(1, float64(stats.ElapsedMS)/8000)
-			s.SampleElapsedMS = stats.ElapsedMS
-		})
-		previous = stats
-
-	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("上传中断：%w", err)
-	}
-	return errors.New("上传中断：未收到 NAS 完成确认")
-}
-
-// Heartbeats and the EOF confirmation are not zero-throughput samples. Smooth
-// actual receiver increments across roughly one second, and distinguish a stall
-// or a completed sender waiting for acknowledgment from payload transmission.
-type uploadProgressMeter struct {
-	samples  []model.SpeedTestStats
-	previous model.SpeedTestStats
-	lastData time.Time
-	rate     float64
-}
-
-func (m *uploadProgressMeter) observe(stats model.SpeedTestStats, now time.Time, senderFinished bool) (float64, string) {
-	if stats.TotalBytes > m.previous.TotalBytes {
-		m.lastData = now
-	}
-	stage := "upload"
-	if stats.ElapsedMS == 0 {
-		stage = "upload-warmup"
-	} else if stats.Bytes > m.previous.Bytes {
-		if len(m.samples) == 0 {
-			m.samples = append(m.samples, model.SpeedTestStats{})
-		}
-		for len(m.samples) > 1 && stats.ElapsedMS-m.samples[1].ElapsedMS >= 1000 {
-			m.samples = m.samples[1:]
-		}
-		base := m.samples[0]
-		if stats.ElapsedMS > base.ElapsedMS {
-			m.rate = float64(stats.Bytes-base.Bytes) * 8 / float64(stats.ElapsedMS-base.ElapsedMS) / 1000
-		}
-		m.samples = append(m.samples, stats)
-	} else if senderFinished {
-		stage = "upload-confirming"
-	} else if !m.lastData.IsZero() && now.Sub(m.lastData) >= time.Second {
-		stage = "upload-waiting"
-	}
-	m.previous = stats
-	return m.rate, stage
+	return m.measureThroughput(ctx, h, path, index, fingerprint, true)
 }
 
 // Observe the selected session for the full measurement, including blocked body
@@ -785,7 +712,7 @@ func (m *speedMeasurement) watchSpeedPath(parent context.Context, fingerprint st
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if link == "fn-connect" && relay && bridge.SessionEpoch() != epoch {
+				if (link == "fn-connect" || link == "cloudflare") && relay && bridge.SessionEpoch() != epoch {
 					cancel(&speedPathError{reason: "relay_interrupted", message: "测试期间中转连接已中断，请重试"})
 					return
 				}
@@ -798,4 +725,87 @@ func (m *speedMeasurement) watchSpeedPath(parent context.Context, fingerprint st
 		}
 	}()
 	return ctx, func() { cancel(context.Canceled); <-done }
+}
+
+func speedTestLinks(value string) ([]string, error) {
+	if value == "all" {
+		return []string{"ipv6", "fn-connect", "cloudflare"}, nil
+	}
+	links := strings.Split(value, ",")
+	seen := map[string]bool{}
+	if len(links) > 4 {
+		return nil, model.NewError(model.ErrorInvalidArgument, "invalid speed test links", false)
+	}
+	for _, link := range links {
+		if (link != "ipv6" && link != "fn-connect" && link != "cloudflare" && link != "cloudflare-http") || seen[link] {
+			return nil, model.NewError(model.ErrorInvalidArgument, "invalid speed test links", false)
+		}
+		seen[link] = true
+	}
+	return links, nil
+}
+
+func (m *speedMeasurement) measureCloudflareHTTP(ctx context.Context, cfg LocalConfig, index int) error {
+	_, remote, err := m.entryConfig(ctx, true)
+	if err != nil {
+		return err
+	}
+	if err = checkRemoteVersion(ctx, remote); err != nil {
+		return err
+	}
+	status, err := prepareCloudflare(ctx, remote, cfg.DeviceID)
+	if err != nil {
+		return err
+	}
+	origin, err := cf.Origin(status.RelayURL)
+	if err != nil {
+		return err
+	}
+	u, _ := url.Parse(origin)
+	ip, err := m.measurementEntryIP(ctx, cfg.FNID, status)
+	if err != nil {
+		return err
+	}
+	pc, err := remote.PrivateAPIConfiguration(ctx, cfg.DeviceID)
+	if err != nil {
+		return err
+	}
+	key, err := base64.RawURLEncoding.DecodeString(pc.SpeedTestKey)
+	if err != nil || len(key) != 32 {
+		return errors.New("invalid speed test key")
+	}
+	t, err := cf.Transport(u.Hostname(), ip, physicalEntryDial)
+	if err != nil {
+		return err
+	}
+	defer t.CloseIdleConnections()
+	h := &speedHTTP{requireProof: true, client: &http.Client{Transport: t, Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: origin, device: cfg.DeviceID, key: key}
+	snap, err := m.probe.Snapshot()
+	if err != nil {
+		return err
+	}
+	fingerprint := snap.Fingerprint()
+	ctx, stop := m.watchSpeedPath(ctx, fingerprint)
+	defer stop()
+	if err = m.measureLatency(ctx, h, model.SpeedTestPath, index); err != nil {
+		return err
+	}
+	if err = m.measureDownload(ctx, h, model.SpeedTestPath, index, fingerprint); err != nil {
+		return err
+	}
+	if err = m.measureUpload(ctx, h, model.SpeedTestPath, index, fingerprint); err != nil {
+		return err
+	}
+	latest, err := remote.Configuration(ctx, cfg.DeviceID)
+	if err != nil {
+		return err
+	}
+	if latest.Cloudflare.InstanceID != status.InstanceID || latest.Cloudflare.RelayURL != status.RelayURL {
+		return errors.New("tunnel changed during measurement")
+	}
+	m.updateSpeed(func(s *SpeedTestStatus) {
+		s.Results[index].Outcome = "success"
+		s.Results[index].CompletedAt = time.Now().UTC()
+	})
+	return nil
 }

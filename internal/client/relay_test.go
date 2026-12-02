@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net"
@@ -243,5 +244,103 @@ func TestRelayBridgeRestartsDeadSessionWithFreshCookies(t *testing.T) {
 			requests.Load(),
 			bridge.Connected(),
 		)
+	}
+}
+
+func TestRelayRetainsInitialHandshakeUntilLocalPeerIsKnown(t *testing.T) {
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	packets := make(chan relayPacket, 2)
+	var expected atomic.Uint32
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); readWireGuardDatagrams(ctx, udp, packets, &expected) }()
+	defer func() { cancel(); udp.Close(); <-done }()
+	// Arbitrary data must not enter the pending-handshake queue.
+	peer.WriteToUDP([]byte("unbound data"), udp.LocalAddr().(*net.UDPAddr))
+	initiation := make([]byte, 148)
+	initiation[0] = 1
+	if _, err = peer.WriteToUDP(initiation, udp.LocalAddr().(*net.UDPAddr)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case p := <-packets:
+		if !bytes.Equal(p.payload, initiation) || p.sourcePort != uint32(peer.LocalAddr().(*net.UDPAddr).Port) {
+			t.Fatal("did not retain the initiating datagram")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first WireGuard handshake was dropped before BindPeer")
+	}
+}
+
+func TestRelayDoesNotForwardQueuedHandshakeBeforeBindingMatchingPeer(t *testing.T) {
+	received := make(chan []byte, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		for {
+			_, p, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			received <- p
+		}
+	}))
+	defer server.Close()
+	bridge := &RelayBridge{}
+	defer bridge.Stop()
+	endpoint, err := bridge.Start(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), func() ([]Cookie, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination, err := net.ResolveUDPAddr("udp4", endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	stranger, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stranger.Close()
+	wrong := make([]byte, 148)
+	wrong[0] = 1
+	wrong[4] = 99
+	stranger.WriteToUDP(wrong, destination)
+	initiation := make([]byte, 148)
+	initiation[0] = 1
+	initiation[4] = 42
+	peer.WriteToUDP(initiation, destination)
+	select {
+	case <-received:
+		t.Fatal("unbound peer was forwarded")
+	case <-time.After(60 * time.Millisecond):
+	}
+	if err = bridge.BindPeer(uint16(peer.LocalAddr().(*net.UDPAddr).Port)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case p := <-received:
+		if !bytes.Equal(p, initiation) {
+			t.Fatal("wrong local peer forwarded")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("retained handshake did not resume after binding")
 	}
 }

@@ -294,16 +294,14 @@ base64url。证明绑定设备、方法及路径，并且只接受来自该启�
 没有服务端 token、nonce 注册表或跨请求会话。短时间内同一设备可重新发起同一接口，不产生占用。
 不接受 Cookie，不允许客户端代理或 HTTP 重定向绕过指定 NAS。
 
-上传服务端在 HTTP/1 调用 `ResponseController.EnableFullDuplex`，同时读取请求体、写入 SSE，
-响应类型 `text/event-stream`，每约 250 ms Flush 一次统计。只有当前请求内的计数与读写同步。
-事件 `progress`、`complete` 的 data 均为 `{receivedBytes, elapsedMs, totalBytes}`；前两项排除首秒预热，
-`totalBytes` 用于最终确认及流量上限。读取请求体 EOF 后发送 `complete`，读取失败发送 `error` 或断流。
-客户端必须收到有效 `complete` 才能记录成功，不能将最后一次 progress 当作完成；SSE 不自动重连。
+当前 1.2 客户端复用 `WindowThroughput`：下载连续 HTTP 字节流，上传两个并发普通
+有限长度 POST，按接收确认计量；优先 HTTP/2，普通 HTTP/1 保活回退，不依赖同请求双工
+SSE。`chunkBytes` 表示有限请求长度，服务端读完并返回接收字节数。客户端先预热，再采样
+十秒，停止派发后等待在途请求完成；尾部计入统计，不能为了凑十秒取消有效请求。
+完整窗口、块大小和超时见 [Cloudflare 契约](cloudflare-requirements.md)。
 
-每方向最大 512 MiB；下载发送最多约 9 秒，上传由客户端约 9 秒后正常结束请求体，服务端不以相近的
-时间强制截断上传，而以 45 秒请求期限兜底，保留尾部排空及完成确认时间。正式计量排除首秒预热，
-有效样本不足 0.5 秒报错。实时上行由 NAS 接收统计约一秒窗口的增量计算；无新增字节的心跳不产生零速率样本，持续停顿显示等待接收，发送结束后显示等待确认。接收计量截止最后一个实际载荷，不包含尾部确认等待；最终取有效接收总字节 / 有效时间；
-下行由 Mac 实际接收计量。结果为单 TCP 流应用吞吐，其他设备/业务流量可能影响结果。
+已发布旧客户端使用的无 `chunkBytes` 上传 SSE、定时下载和上传会话接口继续保留原语义；
+不以当前客户端不再调用为理由删除远程兼容接口。历史回归使用原始正式 tag 的实现。
 
 测速先走现有真实建联、WireGuard 握手及 NAS 身份验证，强制所选链路且禁止回退。
 本机没有公网 IPv6 时前置跳过 IPv6，其他所选链路继续。对同 LAN 测试，仅向配置已授权的 NAS
@@ -321,7 +319,7 @@ Android/iOS/iPadOS Fyne、HarmonyOS ArkUI。移动端首页为“网络链路 / 
 
 偏好、链路发现、建联、验证、测量、错误分类、取消与恢复由 Go daemon 负责。
 UI 仅提交选择并呈现 `SpeedTestStatus`。CLI `link speedtest --link ipv6|fn-connect` 与 `--all --json`
-使用同一 `Service.HandleStream`；本地组件 IPC 6 成套安装，远程协议和持久化 schema 不变。
+使用同一 `Service.HandleStream`；本地组件 IPC 9 成套安装，远程协议和持久化 schema 不变。
 CLI 默认使用纯文本：每个链路完成后立即输出一行结果，整轮结束后输出文本汇总；显式 `--json` 才输出 NDJSON 进度。
 
 `SpeedTestResult.outcome` 为 pending/running/success/unavailable/failed/canceled；
@@ -336,7 +334,7 @@ HarmonyOS/iOS 的单响应系统消息桥通过 `native-transport` 获得随机 
 凭据仅经已有本地系统桥返回，随 Host 生命周期失效。关闭流取消请求，恢复使用 daemon 的独立预算。
 
 测速本体仍访问 NAS IP 上现有私网 API：WebSocket Ping/Pong 延迟不包含建联，
-下载普通 HTTP，上传普通 HTTP 加同请求 SSE 接收计数。四分钟总预算与 HTTP 超时由核心控制。
+下载和上传复用共享 HTTP 窗口引擎；总预算与 HTTP 超时由核心控制。
 测速期间观察网络健康和 relay 会话 epoch，短暂断开后重连也会终止旧请求，报告 relay_interrupted。
 移动端动画只插值视觉，不推算测速结果；上传/下载多个点沿整条路径通过中继。
 IPv6 直接复用正常发现、目标路由检测与握手，不以本机公网地址分类排除，也不回退其他链路。
@@ -351,3 +349,15 @@ iOS 的离线链路偏好使用主 App 和扩展共同授权的 `group.<主 App 
 complete 响应才产生最终上传结果。既有 `progress` 保留采样预算比例语义，不能用于断言完成。
 各端设置折线按 daemon 采样时间绘制，超过窗口后滚动；下方仅显示中性时间轴基线。
 这些是向本地状态增加字段，不新增 server 接口或远程版本要求。
+
+### 入口推荐应用
+
+`prepare-entry-application` 输入 `{fnId, ip, testedAt}`，只标识最新报告的一条记录；返回
+`{changed, confirm, title, message, request}`。daemon 校验当前 NAS、物理网络快照、结果
+时效、完整上下行和原设置，并生成地址族、校准来源及时间。前端只展示结果/确认，再将
+`request` 原样交给 `set-cloudflare-entry`；应用端重新检查 `expectedReportAt` 和
+`expectedSettings`。不变的选择不探测、不重写数据、不重连。
+
+`cloudflare-entry-report` 只读取当前 NAS 的最近本地报告，不建隧道、不访问 NAS 登录接口、不
+应用结果；返回与流式优选相同的 `EntrySnapshot`（`view`/`controls`）。CLI 通过它在后续进程
+中查看结果、选择入口，再使用上述预览/应用流程；不能直接写配置或自行认定结果可应用。

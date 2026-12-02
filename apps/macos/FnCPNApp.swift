@@ -29,7 +29,7 @@ private func L(_ key: String, _ arguments: String...) -> String {
     return result
 }
 
-private let ipcProtocolVersion = 6
+private let ipcProtocolVersion = 9
 private let maximumFrameSize = 256 * 1024
 
 private func additionalCredentialMessage(_ failure: [String: Any]) -> String? {
@@ -133,8 +133,8 @@ private final class IPCClient {
         defer { cancellation?.detach(); Darwin.close(descriptor) }
         try cancellation?.attach(descriptor)
         try setTimeout(
-            seconds: ["authorize-native", "watch-client-status", "speedtest"].contains(method) ? 310 :
-                ["connect", "retry"].contains(method) ? 45 : 30,
+            seconds: ["optimize-cloudflare-entry", "optimize-smart-cloudflare"].contains(method) ? 490 : ["authorize-native", "watch-client-status", "speedtest"].contains(method) ? 310 :
+                method == "cloudflare-entry-candidates" ? 90 : ["connect", "retry", "set-cloudflare-entry"].contains(method) ? 610 : 30,
             on: descriptor
         )
 
@@ -401,11 +401,13 @@ private func connectionStatusIcon(_ state: String) -> NSImage {
 }
 
 private struct ConnectionPresentation {
+    let path: String
     let state: String
     let needsLogin: Bool
     var connected: Bool { ["LOCAL", "DIRECT", "RELAY"].contains(state) }
     var title: String {
         if needsLogin { return L("需要重新登录") }
+ if state == "RELAY" && path == "cloudflare" {return L("Cloudflare 隧道")}
         return [
             "UNCONFIGURED": L("尚未连接"), "AUTHORIZING": L("正在登录"),
             "PROBING": L("正在检测网络"), "LOCAL": L("已在同一局域网"),
@@ -419,6 +421,7 @@ private struct ConnectionPresentation {
 
     init(_ status: [String: Any]) {
         state = status["state"] as? String ?? "UNCONFIGURED"
+ path = status["path"] as? String ?? ""
         let failure = status["lastError"] as? [String: Any] ?? [:]
         let code = failure["code"] as? String ?? ""
         let operation = failure["operation"] as? String ?? ""
@@ -432,6 +435,7 @@ private struct ConnectionPresentation {
 
 private func directSummary(_ direct: [String: Any]) -> String {
     switch direct["reason"] as? String ?? "" {
+    case "disabled": return L("已禁用 IPv6 直连")
     case "connected": return L("已建立 UDP 直连")
     case "local_network": return L("同一局域网，无需隧道")
     case "no_local_ipv6": return L("本机网络不支持 IPv6")
@@ -440,6 +444,7 @@ private func directSummary(_ direct: [String: Any]) -> String {
     case "handshake_failed": return L("UDP 握手未通过，已回退中继")
     case "discovery_failed": return L("地址发现失败，已使用中继")
     case "cooldown": return L("等待下一次直连检测")
+    case "not_attempted": return L("尚未尝试 IPv6 直连")
     case "probing", "checking": return L("正在检测")
     default: return L("尚未检测")
     }
@@ -751,7 +756,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         let grid = NSGridView(views: [
             row(L("网络链路"), pathValue), row(L("隧道地址"), addressValue),
             row(L("网络接口"), interfaceValue), row(L("最近握手"), handshakeValue),
-            [nasLabel("DNS"), dnsContainer], row(L("特权服务"), rootValue), row(L("IPv6 检测"), directValue),
+            [nasLabel("DNS"), dnsContainer], row(L("特权服务"), rootValue), row(L("IPv6 直连"), directValue),
             [nasLabel("NAS IP"), nasContainer]
         ])
         grid.column(at: 0).width = 84
@@ -1596,7 +1601,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         statusValue.textColor = presentation.needsLogin ? .systemOrange :
             presentation.connected ? .systemGreen : .labelColor
         pathValue.stringValue = [
-            "local": L("局域网"), "ipv6": "IPv6 / UDP", "fn-connect": "FN Connect / WSS"
+            "local": L("局域网"), "ipv6": "IPv6 / UDP", "fn-connect": "FN Connect / WSS", "cloudflare": "Cloudflare / WSS"
         ][status["path"] as? String ?? ""] ?? "-"
         addressValue.stringValue = displayed["clientAddress"] as? String ?? "-"
         let interfaceName = displayed["networkInterface"] as? String ?? "-"
@@ -1634,10 +1639,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         let directError = describeFailure(direct["lastError"] as? [String: Any])
         if !directError.isEmpty { messages.append("IPv6: \(directError)") }
         if let endpoint = direct["endpoint"] as? String { messages.append("UDP \(endpoint)") }
-        if let count = direct["candidateCount"] as? Int, count > 0 {
+        if direct["reason"] as? String != "disabled", let count = direct["candidateCount"] as? Int, count > 0 {
             messages.append(L("IPv6 候选 {0}，已尝试 {1}", String(count), String(direct["attemptCount"] as? Int ?? 0)))
         }
         if displayed["lanOverlap"] as? Bool == true { messages.append(L("本地与 NAS 网段重叠，仅保留隧道内 NAS 路由")) }
+        messages.insert(contentsOf: displayed["connectionDetails"] as? [String] ?? [], at: 0)
         errorValue.string = messages.filter { !$0.isEmpty }.joined(separator: "\n")
         if errorValue.string.isEmpty { errorValue.string = L("无异常") }
         setupError.stringValue = setup ? (waitingForLocalNetwork ? L("正在等待局域网访问权限") : loginMessage ?? loginFailureMessage(status["lastError"] as? [String: Any])) : ""
@@ -1795,7 +1801,181 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
 
 // Fixed sidebar and independently constrained document pages. Only the selected
 // page participates in layout; test events never resize the window horizontally.
-private final class LinkSettingsController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
+private final class MeasurementSnapshotView: NSStackView {
+    private struct Cells { let address: NSTextField; let latency: NSTextField; let download: NSTextField; let upload: NSTextField; let status: NSTextField }
+    private let flow = NSStackView()
+    private let flowScroll = NSScrollView()
+    private var stepIcons: [NSImageView] = []
+    private let scope = NSTextField(wrappingLabelWithString: "")
+    private let summary = NSTextField(wrappingLabelWithString: "")
+    private var grid = NSGridView()
+    private var steps: [NSTextField] = []
+    private var cells: [String: Cells] = [:]
+    private var order: [String] = []
+    init() {
+        super.init(frame: .zero); orientation = .vertical; alignment = .leading; spacing = 12
+        edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        wantsLayer = true; layer?.cornerRadius = 8; layer?.borderWidth = 0.5
+        flow.orientation = .horizontal; flow.alignment = .centerY; flow.spacing = 12
+        flowScroll.hasHorizontalScroller = true; flowScroll.hasVerticalScroller = false; flowScroll.autohidesScrollers = true; flowScroll.scrollerStyle = .overlay; flowScroll.drawsBackground = false; flowScroll.documentView = flow
+        addArrangedSubview(flowScroll); flowScroll.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        flowScroll.widthAnchor.constraint(equalTo: widthAnchor, constant: -28).isActive = true
+        for text in [scope, summary] { text.font = .systemFont(ofSize: 12); text.isSelectable = true; addArrangedSubview(text); text.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor).isActive = true }
+        scope.textColor = .secondaryLabelColor
+        installGrid(); isHidden = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.035).cgColor
+        layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.5).cgColor
+    }
+    private func label(_ title: String, width: CGFloat) -> NSTextField { let v = NSTextField(wrappingLabelWithString: title); v.font = .systemFont(ofSize: 12); v.isSelectable = true; v.widthAnchor.constraint(equalToConstant: width).isActive = true; return v }
+    private func resetGrid() {
+        // Removing grid rows does not remove their content views from AppKit.
+        // Replace the container so obsolete headers and cells cannot overlap.
+        removeArrangedSubview(grid); grid.removeFromSuperview()
+        grid = NSGridView(); installGrid()
+    }
+    private func installGrid() {
+        grid.rowSpacing = 16; grid.columnSpacing = 8
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        addArrangedSubview(grid)
+        NSLayoutConstraint.activate([
+            grid.leadingAnchor.constraint(equalTo: leadingAnchor, constant: edgeInsets.left),
+            grid.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -edgeInsets.right)
+        ])
+    }
+    func clear() { resetGrid(); cells.removeAll(); order.removeAll(); isHidden = true }
+    func render(_ snapshot: [String: Any]) {
+        isHidden = false
+        let values = snapshot["steps"] as? [[String: Any]] ?? []
+        if steps.count != values.count {
+            for view in flow.arrangedSubviews { flow.removeArrangedSubview(view); view.removeFromSuperview() }; steps.removeAll(); stepIcons.removeAll()
+            for _ in values {
+                let icon = NSImageView(); icon.widthAnchor.constraint(equalToConstant: 12).isActive = true; icon.heightAnchor.constraint(equalToConstant: 12).isActive = true
+                let text = NSTextField(labelWithString: ""); text.font = .systemFont(ofSize: 12)
+                let item = NSStackView(views: [icon, text]); item.alignment = .centerY; item.spacing = 4; item.heightAnchor.constraint(equalToConstant: 28).isActive = true
+                flow.addArrangedSubview(item); steps.append(text); stepIcons.append(icon)
+            }
+        }
+        for (index, step) in values.enumerated() {
+            let state = step["state"] as? String ?? "pending"
+            steps[index].stringValue = L(step["label"] as? String ?? "")
+            let symbol = ["complete":"checkmark", "running":"smallcircle.filled.circle", "failed":"exclamationmark.triangle", "pending":"circle", "skipped":"minus"][state] ?? "circle"
+            let color: NSColor = state == "running" ? .controlAccentColor : .secondaryLabelColor
+            steps[index].textColor = color
+            stepIcons[index].image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [color]))
+        }
+        flow.layoutSubtreeIfNeeded(); flow.setFrameSize(NSSize(width: flow.fittingSize.width, height: 28))
+        scope.stringValue = L(snapshot["scope"] as? String ?? ""); summary.stringValue = L(snapshot["summary"] as? String ?? ""); summary.isHidden = summary.stringValue.isEmpty; summary.toolTip = snapshot["detail"] as? String
+        let rows = snapshot["rows"] as? [[String: Any]] ?? []
+        let ids = rows.map { $0["id"] as? String ?? "" }
+        if ids != order {
+            resetGrid()
+            var next: [String: Cells] = [:]
+            grid.addRow(with: [label(L("测试目标"), width: 220), label(L("延迟"), width: 75), label(L("下载"), width: 85), label(L("上传"), width: 85), label(L("状态"), width: 130)])
+            for id in ids {
+                let cell = cells[id] ?? Cells(address: label("", width: 220), latency: label("", width: 75), download: label("", width: 85), upload: label("", width: 85), status: label("", width: 105))
+                for view in [cell.address, cell.latency, cell.download, cell.upload, cell.status] { view.removeFromSuperview() }
+                let state = NSStackView(views: [cell.status]); state.spacing = 4
+                grid.addRow(with: [cell.address, cell.latency, cell.download, cell.upload, state]); next[id] = cell
+            }
+            cells = next; order = ids
+        }
+        func set(_ field: NSTextField, _ value: String) { if field.stringValue != value { field.stringValue = value } }
+        for row in rows {
+            guard let cell = cells[row["id"] as? String ?? ""] else { continue }
+            let family = row["family"] as? String ?? ""
+            var address = [row["label"] as? String ?? "", row["protocol"] as? String ?? "", family.isEmpty ? "" : "IPv" + family, row["ip"] as? String ?? "", row["location"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            var tags: [String] = []; if row["current"] as? Bool == true { tags.append(L("当前")) }; if row["recommended"] as? Bool == true { tags.append(L("推荐")) }; if !tags.isEmpty { address += "\n" + tags.joined(separator: " · ") }
+            set(cell.address, address)
+            set(cell.latency, (row["latencyMs"] as? Double).map { String(format: "%.1f ms", $0) } ?? "—")
+            set(cell.download, (row["downloadMbps"] as? Double).map { String(format: "%.2f Mbps", $0) } ?? "—")
+            set(cell.upload, (row["uploadMbps"] as? Double).map { String(format: "%.2f Mbps", $0) } ?? "—")
+            var status = (row["state"] as? String == "failed" ? "⚠ " : "") + L(row["status"] as? String ?? "")
+            if row["state"] as? String == "running", let ms = row["elapsedMs"] as? NSNumber { status += String(format: " · %.1f s", ms.doubleValue / 1000) }; set(cell.status, status)
+            let text = row["detail"] as? String ?? ""
+            cell.status.toolTip = text.isEmpty ? nil : text
+        }
+    }
+}
+
+private final class MeasurementInfoButton: NSButton {
+    var details = ""
+    override init(frame frameRect: NSRect) { super.init(frame: frameRect); configure() }
+    init(title: String, target: Any?, action: Selector?) { super.init(frame: .zero); self.title = title; configure() }
+    required init?(coder: NSCoder) { super.init(coder: coder); configure() }
+    private func configure() { target = self; action = #selector(showDetails); bezelStyle = .inline; setAccessibilityLabel(L("失败原因")) }
+    @objc private func showDetails() { let alert = NSAlert(); alert.messageText = L("失败原因"); alert.informativeText = details; alert.addButton(withTitle: L("知道了")); if let window { alert.beginSheetModal(for: window) } }
+}
+
+private struct CloudflareEntryResultRow {
+    let ip: String
+    let family: String
+    let location: String
+    let download: Double?
+    let upload: Double?
+    let failure: String
+    let eligible: Bool
+    let current: Bool
+    let recommended: Bool
+}
+
+private final class CloudflareEntryResultList: NSView {
+    let rows: [CloudflareEntryResultRow]
+    let applyBlocked: Bool
+    var canApply: Bool { selected != nil && !applyBlocked }
+    private(set) var selectedIndex: Int?
+    private var choices: [NSButton] = []
+    var onSelection: (() -> Void)?
+    var selected: CloudflareEntryResultRow? { selectedIndex.map { rows[$0] } }
+    init(result: [String: Any]) {
+        applyBlocked = result["applyBlocked"] as? Bool ?? false
+        let data = (result["view"] as? [String: Any])?["rows"] as? [[String: Any]] ?? []
+        rows = data.map { row in CloudflareEntryResultRow(ip: row["ip"] as? String ?? "", family: row["family"] as? String ?? "", location: row["location"] as? String ?? "", download: row["downloadMbps"] as? Double, upload: row["uploadMbps"] as? Double, failure: row["detail"] as? String ?? "", eligible: row["eligible"] as? Bool ?? false, current: row["current"] as? Bool ?? false, recommended: row["recommended"] as? Bool ?? false) }
+        selectedIndex = rows.firstIndex { $0.recommended }
+        super.init(frame: NSRect(x: 0, y: 0, width: 680, height: CGFloat(rows.count * 52 + 36)))
+        func label(_ text: String, width: CGFloat, bold: Bool = false) -> NSTextField {
+            let field = NSTextField(labelWithString: text)
+            field.font = bold ? .boldSystemFont(ofSize: 12) : .systemFont(ofSize: 12)
+            field.lineBreakMode = .byTruncatingMiddle
+            field.widthAnchor.constraint(equalToConstant: width).isActive = true
+            field.toolTip = text
+            return field
+        }
+        var cells: [[NSView]] = [[label("", width: 22), label(L("入口 IP"), width: 300, bold: true), label(L("下载"), width: 100, bold: true), label(L("上传"), width: 100, bold: true), label(L("状态"), width: 110, bold: true)]]
+        for (index, row) in rows.enumerated() {
+            let button = NSButton(radioButtonWithTitle: "", target: self, action: #selector(selectResult(_:)))
+            button.tag = index; button.isEnabled = row.eligible; button.state = selectedIndex == index ? .on : .off
+            button.setAccessibilityLabel(row.ip)
+            choices.append(button)
+            let address = "IPv" + row.family + " · " + row.ip + (row.location.isEmpty ? "" : " · " + row.location)
+            var marks: [String] = []
+            if row.recommended { marks.append(L("推荐")) }
+            if row.current { marks.append(L("当前配置")) }
+            if !row.eligible { marks.append(L("未完成")) }
+            if marks.isEmpty { marks.append(L("已完成")) }
+            let status = label(marks.joined(separator: " · "), width: 110)
+            if !row.eligible { status.toolTip = row.failure }
+            let addressCell = NSStackView(); addressCell.orientation = .vertical; addressCell.alignment = .leading; addressCell.spacing = 3
+            addressCell.addArrangedSubview(label(address, width: 300))
+            cells.append([button, addressCell, label(row.download.map { String(format: "%.2f Mbps", $0) } ?? "—", width: 100), label(row.upload.map { String(format: "%.2f Mbps", $0) } ?? "—", width: 100), status])
+        }
+        let grid = NSGridView(views: cells); grid.rowSpacing = 24; grid.columnSpacing = 8
+        grid.translatesAutoresizingMaskIntoConstraints = false; addSubview(grid)
+        NSLayoutConstraint.activate([grid.leadingAnchor.constraint(equalTo: leadingAnchor), grid.topAnchor.constraint(equalTo: topAnchor, constant: 8)])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func selectResult(_ sender: NSButton) {
+        guard rows.indices.contains(sender.tag), rows[sender.tag].eligible else { return }
+        selectedIndex = sender.tag
+        for choice in choices { choice.state = choice === sender ? .on : .off }
+        onSelection?()
+    }
+}
+
+private final class LinkSettingsController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private let rpc = IPCClient()
     private let work = DispatchQueue(label: "cn.rectcircle.fncpn.settings")
     private let testing = DispatchQueue(label: "cn.rectcircle.fncpn.measurement")
@@ -1821,13 +2001,42 @@ private final class LinkSettingsController: NSWindowController, NSWindowDelegate
     private let autoStart = SettingsSwitch()
     private var values: [[NSTextField]] = []
     private var links: [[String: Any]] = []
-    private var selected = Set(["ipv6", "fn-connect"])
+    private let testLinks = ["ipv6", "fn-connect", "cloudflare", "cloudflare-http"]
+    private var selected = Set(["ipv6", "fn-connect", "cloudflare", "cloudflare-http"])
+    private var cfSmart = true
+    private let cfSelection = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let cfSelectionDescription = NSTextField(wrappingLabelWithString: "")
+    private let cfManualRows = NSStackView()
+    private let cfHistory = NSStackView()
+    private var cfHistoryData: Data?
+    private var cfLastSmartLoad = Date.distantPast
+    private let cfFamily = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let cfEntry = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let cfFixed = NSTextField(labelWithString: "")
+    private let cfSuffix = NSTextField(string: "")
+    private let cfAddressError = NSTextField(wrappingLabelWithString: "")
+    private var cfControls: [String: Any] = [:]
+    private var cfEditor: [String: Any] = [:]
+    private var cfAddressGeneration = 0
+    private var cfAddressDirty = false
+    private let cfStatus = NSTextField(wrappingLabelWithString: "")
+    private let cfTestResults = MeasurementSnapshotView()
+    private let cfOptimize = SettingsButton(title: L("一键自动配置"), target: nil, action: nil)
+    private var cfSavedFamily = "4"
+    private var cfSavedIP = ""
+    private var cfCandidates: [String] = []
+    private let cfSpinner = NSProgressIndicator()
+    private var cfBusy = false
+    private var cfLoadedNAS = ""
+    private var cfCancellation: IPCCancellation?
+
     private var fnID = ""
     private var currentPath = ""
     private var polling: Timer?
     private var inFlight = false
     private var saving = false
     private var active = false
+    private var testPositionPending = false
     private var cancellation: IPCCancellation?
     private var pageBottom: NSLayoutConstraint?
     private var errorMessage = ""
@@ -1952,12 +2161,51 @@ private final class LinkSettingsController: NSWindowController, NSWindowDelegate
         table.setAccessibilityLabel(L("链路优先级"))
         let rows = NSScrollView(); rows.documentView = table; rows.drawsBackground = false; rows.hasVerticalScroller = false
         rows.automaticallyAdjustsContentInsets = false; rows.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
-        rows.heightAnchor.constraint(equalToConstant: 132).isActive = true; fill(rows, in: policy)
+        rows.heightAnchor.constraint(equalToConstant: 176).isActive = true; fill(rows, in: policy)
         let controls = NSStackView(); controls.orientation = .horizontal
         for (tag, title) in [L("上移"), L("下移"), L("恢复默认设置")].enumerated() {
             let button = SettingsButton(title: title, target: self, action: #selector(reorder(_:))); button.tag = tag; controls.addArrangedSubview(button)
         }
         fill(controls, in: policy)
+        let cfGroup = group(L("Cloudflare 入口配置"), help: L("选择本设备连接当前 NAS 时使用的 Cloudflare 入口 IP。可由客户端自动选择，也可手动指定。仅在使用 Cloudflare 隧道时生效。"), in: page)
+        let selectionLabel = NSTextField(labelWithString: L("入口选择")); selectionLabel.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        cfSelection.addItems(withTitles: [L("自动（普通网络）"), L("优先性能"), L("节省流量"), L("手动指定")])
+        cfSelection.autoenablesItems = false; cfSelection.item(at: 3)?.isEnabled = false; cfSelection.target = self; cfSelection.action = #selector(changeEntrySelection)
+        cfSelection.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        cfSelectionDescription.font = .systemFont(ofSize: 12); cfSelectionDescription.textColor = .secondaryLabelColor
+        cfSelectionDescription.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        cfSelectionDescription.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
+        let selectionRow = NSStackView(views: [selectionLabel, cfSelection, cfSelectionDescription, NSView()]); selectionRow.spacing = 10; selectionRow.alignment = .centerY
+        cfManualRows.orientation = .vertical; cfManualRows.alignment = .leading; cfManualRows.spacing = 10; fill(cfManualRows, in: cfGroup)
+        cfFamily.addItems(withTitles: ["IPv4", "IPv6"]); cfFamily.target = self; cfFamily.action = #selector(changeCloudflareFamily)
+        cfEntry.target = self; cfEntry.action = #selector(changeCloudflarePrefix)
+        cfSpinner.style = .spinning; cfSpinner.controlSize = .small; cfSpinner.isDisplayedWhenStopped = false; cfSpinner.isHidden = true
+        cfSpinner.widthAnchor.constraint(equalToConstant: 16).isActive = true; cfSpinner.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        cfSuffix.delegate = self; cfSuffix.target = self; cfSuffix.action = #selector(saveCloudflareEntry)
+        cfSuffix.placeholderString = L("填写地址后缀或粘贴完整 IP")
+        cfSuffix.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        cfFixed.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        cfSuffix.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        let familyLabel = NSTextField(labelWithString: L("IP 版本")), prefixLabel = NSTextField(labelWithString: L("网段")), entryLabel = NSTextField(labelWithString: L("入口 IP"))
+        for field in [familyLabel, prefixLabel, entryLabel] {
+            field.widthAnchor.constraint(equalToConstant: 84).isActive = true
+            field.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        cfFamily.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        cfEntry.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        cfEntry.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        cfEntry.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        let familyChoices = NSStackView(views: [familyLabel, cfFamily, NSView()])
+        let entryChoices = NSStackView(views: [entryLabel, cfFixed, cfSuffix, NSView()])
+        let prefixChoices = NSStackView(views: [prefixLabel, cfEntry, NSView()])
+        for row in [familyChoices, prefixChoices, entryChoices] { row.orientation = .horizontal; row.alignment = .centerY; row.spacing = 10; fill(row, in: cfManualRows) }
+        fill(selectionRow, in: cfGroup)
+        cfAddressError.textColor = .systemRed; fill(cfAddressError, in: cfGroup)
+        let cfActions = NSStackView(views: [cfOptimize, cfSpinner]); cfActions.orientation = .horizontal; cfActions.spacing = 10; fill(cfActions, in: cfGroup)
+        cfOptimize.target = self; cfOptimize.action = #selector(optimizeCloudflareEntry)
+        cfStatus.font = .systemFont(ofSize: 12); cfStatus.textColor = .secondaryLabelColor; cfStatus.isSelectable = true; fill(cfStatus, in: cfGroup)
+        cfTestResults.isHidden = true; fill(cfTestResults, in: cfGroup)
+        cfHistory.orientation = .vertical; cfHistory.alignment = .leading; cfHistory.spacing = 10; cfHistory.isHidden = true; fill(cfHistory, in: cfGroup)
         let network = group(L("网络链路测试"), in: page)
         let controlsRow = NSStackView(); controlsRow.orientation = .horizontal; controlsRow.spacing = 10
         selector.bezelStyle = .rounded; selector.target = self; selector.action = #selector(showLinkSelector)
@@ -1977,7 +2225,7 @@ private final class LinkSettingsController: NSWindowController, NSWindowDelegate
         let resultTitle = label(L("测试结果")); resultTitle.font = .systemFont(ofSize: 13, weight: .semibold); resultArea.addArrangedSubview(resultTitle)
         results.columnSpacing = 12; results.rowSpacing = 10
         results.addRow(with: [L("链路"), L("延迟"), L("下载"), L("上传")].map { label($0, size: 12, secondary: true) })
-        for title in [L("IPv6 直连"), L("FN Connect 中继")] {
+        for title in [L("IPv6 直连"), L("FN Connect 中继"), L("Cloudflare WSS/WG"), L("Cloudflare HTTP 裸测试")] {
             let cells = (0..<3).map { _ in label("—", size: 12) }; values.append(cells)
             cells.forEach { $0.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular) }
             results.addRow(with: [label(title, size: 12)] + cells)
@@ -2017,7 +2265,7 @@ private final class LinkSettingsController: NSWindowController, NSWindowDelegate
         pageBottom = pageDocument.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: 24); pageBottom?.isActive = true
         pageDocument.layoutSubtreeIfNeeded(); pageDocument.scroll(.zero)
     }
-    func windowWillClose(_ notification: Notification) { selectorPopover?.close(); cancellation?.cancel(); polling?.invalidate(); polling = nil; canvas.stopAnimation() }
+    func windowWillClose(_ notification: Notification) { selectorPopover?.close(); cancellation?.cancel(); cfCancellation?.cancel(); polling?.invalidate(); polling = nil; canvas.stopAnimation() }
     func numberOfRows(in tableView: NSTableView) -> Int { tableView === sidebar ? 2 : 1 + links.count }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { tableView === sidebar ? SettingsSidebarRow() : nil }
     func tableViewSelectionDidChange(_ notification: Notification) { if notification.object as? NSTableView === sidebar { displayPage(max(0, sidebar.selectedRow)) } }
@@ -2043,24 +2291,318 @@ private final class LinkSettingsController: NSWindowController, NSWindowDelegate
         }
         return cell
     }
-    private func linkName(_ key: String) -> String { key == "local" ? L("局域网") : key == "ipv6" ? L("IPv6 直连") : key == "fn-connect" ? L("FN Connect 中继") : L("未连接") }
+    private func linkName(_ key: String) -> String { key == "local" ? L("局域网") : key == "ipv6" ? L("IPv6 直连") : key == "fn-connect" ? L("FN Connect 中继") : key == "cloudflare-http" ? L("Cloudflare HTTP 裸测试") : key == "cloudflare" ? L("Cloudflare WSS/WG") : L("未连接") }
     private func poll() {
         guard !inFlight, !saving else { return }; inFlight = true
         work.async { [weak self] in
             guard let self else { return }
             do {
                 let settings = try self.rpc.call(method: "link-settings"), connection = try self.rpc.call(method: "status")
+                let selection = try? self.rpc.call(method: "entry-selection")
                 DispatchQueue.main.async {
                     self.inFlight = false
+                    if !self.cfBusy, let selection, selection["fnId"] as? String == (settings["fnId"] as? String ?? "") { self.renderEntrySelection(selection) }
                     let next = settings["links"] as? [[String: Any]] ?? [], fn = settings["fnId"] as? String ?? "", path = connection["path"] as? String ?? ""
                     let changed = !NSArray(array: next).isEqual(to: self.links) || fn != self.fnID || path != self.currentPath
                     self.links = next; self.fnID = fn; self.currentPath = path
                     self.nas.stringValue = fn.isEmpty ? L("请先登录 NAS") : L("当前 NAS：{0}", fn)
                     self.current.stringValue = L("当前链路：{0}", self.linkName(path))
-                    self.startButton.isEnabled = !fn.isEmpty && !self.selected.isEmpty && !self.confirming
+                    self.startButton.isEnabled = !fn.isEmpty && !self.selected.isEmpty && !self.confirming && !self.cfBusy
                     if changed { self.table.reloadData() }
+                    if fn != self.cfLoadedNAS && !self.cfBusy {
+                        self.cfLoadedNAS = fn
+                        self.loadCloudflareEntry()
+                    } else if self.cfSmart && !self.cfBusy && !fn.isEmpty && Date().timeIntervalSince(self.cfLastSmartLoad) >= 1 {
+                        self.cfLastSmartLoad = Date()
+                        self.work.async {
+                            guard let result = try? self.rpc.call(method: "cloudflare-entry") else { return }
+                            DispatchQueue.main.async {
+                                guard self.fnID == fn, self.cfSmart, !self.cfBusy else { return }
+                                self.renderCloudflareMode(result)
+                            }
+                        }
+                    }
                 }
             } catch { DispatchQueue.main.async { self.inFlight = false } }
+        }
+    }
+
+    private func setCloudflareBusy(_ busy: Bool) {
+        cfBusy = busy
+        cfSpinner.isHidden = !busy
+        if busy { cfSpinner.startAnimation(nil) } else { cfSpinner.stopAnimation(nil) }
+        cfOptimize.isHidden = (cfControls["action"] as? String) == ""
+        cfOptimize.isEnabled = (!busy || cfCancellation != nil) && !fnID.isEmpty
+        cfOptimize.title = cfCancellation != nil ? L("取消入口测试") : L(cfControls["action"] as? String ?? "一键配置")
+        cfSelection.isEnabled = !busy && (cfControls["selectionAvailable"] as? Bool ?? true); let editable = cfControls["editable"] as? Bool ?? false; cfFamily.isEnabled = !busy && editable; cfEntry.isEnabled = !busy && editable; cfSuffix.isEnabled = !busy && editable
+    }
+    private func loadCloudflareEntry() {
+        guard !fnID.isEmpty, !cfBusy else { return }
+        let nas = fnID; setCloudflareBusy(true)
+        work.async { [weak self] in
+            guard let self else { return }
+            do { let result = try self.rpc.call(method: "cloudflare-entry")
+                DispatchQueue.main.async { self.setCloudflareBusy(false); guard self.fnID == nas else { return }; self.renderCloudflareMode(result) }
+            } catch { DispatchQueue.main.async { self.setCloudflareBusy(false); self.cfStatus.isHidden = false; self.cfStatus.stringValue = L("读取入口配置失败"); self.cfStatus.toolTip = error.localizedDescription } }
+        }
+    }
+    private func renderAddressEditor(_ editor: [String: Any]) {
+        cfEditor = editor; cfAddressDirty = false
+        let pending = editor["pending"] as? Bool ?? false
+        if cfFamily.numberOfItems > 2 { cfFamily.removeItem(at: 2) }
+        if pending { cfFamily.addItem(withTitle: L(editor["placeholder"] as? String ?? "待选择")); cfFamily.item(at: 2)?.isEnabled = false }
+        cfFamily.selectItem(at: pending ? 2 : editor["family"] as? String == "6" ? 1 : 0)
+        cfSuffix.placeholderString = L(editor["placeholder"] as? String ?? "填写地址后缀或粘贴完整 IP")
+        cfEntry.removeAllItems(); if pending { cfEntry.addItem(withTitle: L(editor["placeholder"] as? String ?? "待选择")); cfEntry.item(at: 0)?.isEnabled = false }; cfEntry.addItems(withTitles: editor["prefixes"] as? [String] ?? [])
+        if pending { cfEntry.selectItem(at: 0) } else if let prefix = editor["prefix"] as? String { cfEntry.selectItem(withTitle: prefix) }
+        cfFixed.stringValue = (editor["fixed"] as? String ?? "") + (editor["separator"] as? String ?? "")
+        cfFixed.isHidden = cfFixed.stringValue.isEmpty
+        cfSuffix.stringValue = editor["suffix"] as? String ?? ""
+        cfAddressError.stringValue = L(editor["error"] as? String ?? "")
+        cfAddressError.isHidden = cfAddressError.stringValue.isEmpty
+    }
+    private func renderCloudflareMode(_ result: [String: Any]) {
+        guard let controls = result["controls"] as? [String: Any] else { return }
+        cfStatus.toolTip = nil
+        cfControls = controls; cfSmart = controls["smart"] as? Bool ?? true
+        if let selection = controls["selection"] as? [String: Any] { renderEntrySelection(selection) }
+        let titles = controls["familyTitles"] as? [String] ?? ["IPv4", "IPv6"]
+        for (index, title) in titles.enumerated() { cfFamily.item(at: index)?.title = L(title) }
+        cfManualRows.isHidden = false
+        cfOptimize.title = cfCancellation != nil ? L("取消入口测试") : L(controls["action"] as? String ?? "")
+        if let editor = controls["editor"] as? [String: Any] { renderAddressEditor(editor) }
+        if let metric = controls["current"] as? [String: Any] {
+            let d = (metric["downloadMbps"] as? Double).map { String(format: "%.2f Mbps", $0) } ?? "—"
+            let u = (metric["uploadMbps"] as? Double).map { String(format: "%.2f Mbps", $0) } ?? "—"
+            let address = [metric["ip"] as? String ?? "", metric["location"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            cfStatus.stringValue = L("当前入口最新测试结果") + "\n" + address + " · " + L("下载") + " " + d + " · " + L("上传") + " " + u + " · " + L(metric["status"] as? String ?? "") + "\n" + entryDisplayTime(metric["testedAt"] as? String ?? "")
+            cfStatus.toolTip = metric["detail"] as? String
+        } else { cfStatus.stringValue = (controls["status"] as? String ?? "").components(separatedBy: "\n").map { L($0) }.joined(separator: "\n") }
+        cfStatus.isHidden = cfStatus.stringValue.isEmpty
+        let history = controls["history"] as? [[String: Any]] ?? []
+        renderEntryHistory(history)
+        if let progress = (result["smart"] as? [String: Any])?["progress"] as? [String: Any], let view = controls["progress"] as? [String: Any] { var state = progress; state["view"] = view; renderEntryProgress(state) }
+        else if !cfBusy { cfTestResults.clear() }
+        setCloudflareBusy(cfBusy)
+    }
+    private func entryDisplayTime(_ raw: String) -> String {
+        let parser = ISO8601DateFormatter(); parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var date = parser.date(from: raw)
+        if date == nil { parser.formatOptions = [.withInternetDateTime]; date = parser.date(from: raw) }
+        guard let date else { return raw }
+        let format = DateFormatter(); format.locale = .current; format.timeZone = .current
+        format.dateStyle = .short; format.timeStyle = .medium
+        return format.string(from: date)
+    }
+    private func renderEntryHistory(_ history: [[String: Any]]) {
+        let data = try? JSONSerialization.data(withJSONObject: history, options: [.sortedKeys])
+        guard data != cfHistoryData else { return }; cfHistoryData = data
+        for view in cfHistory.arrangedSubviews { cfHistory.removeArrangedSubview(view); view.removeFromSuperview() }
+        cfHistory.isHidden = history.isEmpty
+        guard !history.isEmpty else { return }
+        let heading = NSTextField(labelWithString: L("最近入口记录")); heading.font = .systemFont(ofSize: 12, weight: .medium)
+        cfHistory.addArrangedSubview(heading)
+        for (index, row) in history.reversed().enumerated() {
+            if index > 0 { let line = NSBox(); line.boxType = .separator; cfHistory.addArrangedSubview(line); line.widthAnchor.constraint(equalTo: cfHistory.widthAnchor).isActive = true }
+            let time = NSTextField(labelWithString: entryDisplayTime(row["at"] as? String ?? ""))
+            time.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); time.textColor = .secondaryLabelColor
+            time.toolTip = row["at"] as? String
+            let outcome = NSTextField(labelWithString: L(row["outcome"] as? String ?? "")); outcome.font = .systemFont(ofSize: 12, weight: .medium)
+            outcome.toolTip = row["detail"] as? String
+            let reason = NSTextField(labelWithString: L(row["reason"] as? String ?? "")); reason.font = .systemFont(ofSize: 11); reason.textColor = .secondaryLabelColor
+            let top = NSStackView(views: [time, outcome, reason]); top.spacing = 12; top.alignment = .firstBaseline
+            var parts = [row["transition"] as? String ?? ""]
+            if let metrics = row["metrics"] as? [String: Any] {
+                if let location = metrics["location"] as? String, !location.isEmpty { parts.append(location) }
+                for key in ["downloadMbps", "uploadMbps"] { if let value = metrics[key] as? Double { parts.append(L(key == "downloadMbps" ? "下载" : "上传") + String(format: " %.2f Mbps", value)) } }
+            }
+            let detail = NSTextField(wrappingLabelWithString: parts.filter { !$0.isEmpty }.joined(separator: " · "))
+            detail.font = .systemFont(ofSize: 12); detail.textColor = .secondaryLabelColor; detail.isSelectable = true
+            let item = NSStackView(views: [top, detail]); item.orientation = .vertical; item.alignment = .leading; item.spacing = 4
+            cfHistory.addArrangedSubview(item); item.widthAnchor.constraint(equalTo: cfHistory.widthAnchor).isActive = true
+            detail.widthAnchor.constraint(equalTo: item.widthAnchor).isActive = true
+        }
+    }
+    private func renderEntrySelection(_ selection: [String: Any]) {
+        let titles = (selection["titles"] as? [String] ?? []).map { L($0) }
+        if cfSelection.itemTitles != titles { cfSelection.removeAllItems(); cfSelection.addItems(withTitles: titles) }
+        cfSelection.selectItem(at: selection["index"] as? Int ?? 0)
+        cfSelection.item(at: 3)?.isEnabled = selection["manualAvailable"] as? Bool ?? false
+        cfSelectionDescription.stringValue = L(selection["description"] as? String ?? "")
+        cfSelection.toolTip = L(selection["networkDetail"] as? String ?? "")
+        cfSmart = selection["smart"] as? Bool ?? true
+        cfControls["selectionAvailable"] = selection["available"] as? Bool ?? false
+        cfControls["editable"] = selection["editable"] as? Bool ?? false
+        cfControls["action"] = selection["action"] as? String ?? ""
+        setCloudflareBusy(cfBusy)
+    }
+    @objc private func changeEntrySelection() {
+        guard !cfBusy else { return }
+        let index = cfSelection.indexOfSelectedItem
+        guard (0..<5).contains(index) else { return }
+        let mode = ["auto", "performance", "saving", "manual", "dns"][index], nas = fnID
+        setCloudflareBusy(true)
+        work.async { [weak self] in
+            guard let self else { return }
+            do { let result = try self.rpc.call(method: "entry-selection", params: ["fnId": nas, "mode": mode])
+                DispatchQueue.main.async {
+                    self.setCloudflareBusy(false); guard self.fnID == nas else { return }
+                    self.renderEntrySelection(result)
+                    if !nas.isEmpty, result["changed"] as? Bool == true { self.loadCloudflareEntry() }
+                }
+            } catch { DispatchQueue.main.async { self.setCloudflareBusy(false); self.cfStatus.stringValue = L("入口选择设置失败"); self.cfStatus.toolTip = error.localizedDescription; self.loadCloudflareEntry() } }
+        }
+    }
+    @objc private func changeCloudflareFamily() { editAddress(reset: true) }
+    @objc private func changeCloudflarePrefix() { guard !cfBusy else { return }; editAddress(reset: false, clearSuffix: true) }
+    private func editAddress(reset: Bool, clearSuffix: Bool = false) {
+        cfAddressGeneration += 1; let generation = cfAddressGeneration, nas = fnID
+        let family = cfFamily.indexOfSelectedItem == 1 ? "6" : "4"
+        let draft: [String: Any] = ["family": family, "prefix": reset ? "" : cfEntry.titleOfSelectedItem ?? "", "suffix": clearSuffix || reset ? "" : cfSuffix.stringValue]
+        work.async { [weak self] in
+            guard let self else { return }
+            do { let editor = try self.rpc.call(method: "cloudflare-address", params: draft)
+                DispatchQueue.main.async { if self.fnID == nas && self.cfAddressGeneration == generation { self.renderAddressEditor(editor) } }
+            } catch { DispatchQueue.main.async { self.cfAddressError.isHidden = false; self.cfAddressError.stringValue = error.localizedDescription } }
+        }
+    }
+    func controlTextDidChange(_ notification: Notification) { if notification.object as? NSTextField === cfSuffix { cfAddressDirty = true } }
+    func controlTextDidEndEditing(_ notification: Notification) { if notification.object as? NSTextField === cfSuffix && cfAddressDirty { saveCloudflareEntry() } }
+    @objc private func saveCloudflareEntry() {
+        guard !cfBusy, !fnID.isEmpty else { return }
+        let nas = fnID
+        let address: [String: Any] = ["family": cfEditor["family"] ?? "4", "prefix": cfEditor["prefix"] ?? "", "suffix": cfSuffix.stringValue]
+        setCloudflareBusy(true)
+        work.async { [weak self] in
+            guard let self else { return }
+            do { let preview = try self.rpc.call(method: "prepare-cloudflare-entry", params: ["fnId": nas, "address": address])
+                DispatchQueue.main.async {
+                    self.setCloudflareBusy(false); guard self.fnID == nas else { return }
+                    if let editor = preview["editor"] as? [String: Any] { self.renderAddressEditor(editor) }
+                    guard preview["changed"] as? Bool == true else { return }
+                    let apply = { [weak self = self] in
+                        guard let self else { return }; self.setCloudflareBusy(true)
+                        self.work.async {
+                            do { let result = try self.rpc.call(method: "set-cloudflare-entry", params: ["fnId": nas, "manualAddress": true, "settings": preview["settings"] ?? [:], "expectedSettings": preview["previous"] ?? [:]])
+                                DispatchQueue.main.async { self.setCloudflareBusy(false); if self.fnID == nas { self.renderCloudflareMode(result); self.loadCloudflareEntry() } }
+                            } catch { DispatchQueue.main.async { self.setCloudflareBusy(false); self.cfAddressError.isHidden = false; self.cfAddressError.stringValue = L("入口应用失败"); self.cfAddressError.toolTip = error.localizedDescription } }
+                        }
+                    }
+                    if preview["confirm"] as? Bool == true, let window = self.window {
+                        let alert = NSAlert(); alert.messageText = L("应用入口设置？"); alert.informativeText = L("当前使用 Cloudflare 时会立即重新连接，正在进行的访问可能中断。")
+                        alert.addButton(withTitle: L("应用")); alert.addButton(withTitle: L("取消"))
+                        alert.beginSheetModal(for: window) { response in if response == .alertFirstButtonReturn { apply() } else { self.loadCloudflareEntry() } }
+                    } else { apply() }
+                }
+            } catch { DispatchQueue.main.async { self.setCloudflareBusy(false); self.cfAddressError.isHidden = false; self.cfAddressError.stringValue = L("地址校验失败"); self.cfAddressError.toolTip = error.localizedDescription } }
+        }
+    }
+    private func finishEntryInteraction() {
+        cfTestResults.clear(); cfTestResults.isHidden = true
+        cfCancellation = nil
+        setCloudflareBusy(false)
+        cfStatus.stringValue = ""
+        loadCloudflareEntry()
+    }
+    private func showEntryRecommendation(_ result: [String: Any], nas: String) {
+        guard fnID == nas, let window else { finishEntryInteraction(); return }
+        cfCancellation = nil; cfStatus.stringValue = ""
+        let list = CloudflareEntryResultList(result: result)
+        let alert = NSAlert()
+        alert.messageText = L("选择 Cloudflare 入口")
+        alert.informativeText = L("测速结果反映这台 Mac 到 Cloudflare 入口的速度，按下载 80%、上传 20% 评分。你也可以选择其他入口。")
+        let applyBlocked = list.applyBlocked
+        if list.selected == nil || applyBlocked { alert.informativeText = L(result["message"] as? String ?? "没有入口完成下载和上传，未修改配置。请查看各项失败原因。") }
+        alert.accessoryView = list
+        alert.addButton(withTitle: L("应用所选入口")); alert.addButton(withTitle: L("保留当前配置"))
+        alert.buttons.first?.isEnabled = list.canApply
+        list.onSelection = { [weak alert, weak list] in alert?.buttons.first?.isEnabled = list?.canApply ?? false }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            guard response == .alertFirstButtonReturn, list.canApply, self.fnID == nas, let selected = list.selected else { self.finishEntryInteraction(); return }
+            self.work.async {
+                do {
+                    let preview = try self.rpc.call(method: "prepare-entry-application", params: ["fnId": nas, "ip": selected.ip, "testedAt": result["testedAt"] as? String ?? ""])
+                    DispatchQueue.main.async {
+                        guard self.fnID == nas, let window = self.window else { self.finishEntryInteraction(); return }
+                        guard preview["changed"] as? Bool == true else {
+                            let notice = NSAlert(); notice.messageText = L(preview["title"] as? String ?? "")
+                            notice.addButton(withTitle: L("知道了")); notice.beginSheetModal(for: window) { _ in self.finishEntryInteraction() }; return
+                        }
+                        let apply = {
+                            self.work.async {
+                                do { _ = try self.rpc.call(method: "set-cloudflare-entry", params: preview["request"] as? [String: Any] ?? [:]); DispatchQueue.main.async { self.finishEntryInteraction() } }
+                                catch { DispatchQueue.main.async { self.showEntryFailure(error.localizedDescription) } }
+                            }
+                        }
+                        guard preview["confirm"] as? Bool == true else { apply(); return }
+                        let confirmation = NSAlert(); confirmation.messageText = L(preview["title"] as? String ?? "")
+                        confirmation.informativeText = L(preview["message"] as? String ?? "")
+                        confirmation.addButton(withTitle: L("应用所选入口")); confirmation.addButton(withTitle: L("取消"))
+                        confirmation.beginSheetModal(for: window) { answer in
+                            if answer == .alertFirstButtonReturn { apply() } else { self.finishEntryInteraction() }
+                        }
+                    }
+                } catch { DispatchQueue.main.async { self.showEntryFailure(error.localizedDescription) } }
+            }
+        }
+    }
+    private func showEntryFailure(_ message: String) {
+        cfCancellation = nil; cfStatus.stringValue = ""
+        guard let window else { finishEntryInteraction(); return }
+        let alert = NSAlert(); alert.messageText = L("入口测试或应用未完成"); alert.informativeText = L("本次测试或应用失败，已保留原配置")
+        let details = MeasurementInfoButton(title: "ⓘ", target: nil, action: nil); details.details = message; details.toolTip = message; details.frame = NSRect(x: 0, y: 0, width: 28, height: 24); alert.accessoryView = details
+        alert.addButton(withTitle: L("知道了"))
+        alert.beginSheetModal(for: window) { [weak self] _ in self?.finishEntryInteraction() }
+    }
+    private func renderEntryProgress(_ state: [String: Any]) {
+        guard let view = state["view"] as? [String: Any] else { return }
+        cfTestResults.render(view)
+    }
+    @objc private func optimizeCloudflareEntry() {
+        if let token = cfCancellation { token.cancel(); cfOptimize.isEnabled = false; return }
+        guard !cfBusy, !active, !fnID.isEmpty else { return }
+        let nas = fnID; setCloudflareBusy(true)
+        work.async { [weak self] in
+            guard let self else { return }
+            do { let preview = try self.rpc.call(method: "measurement-preview", params: ["kind": "entry"])
+                DispatchQueue.main.async {
+                    self.setCloudflareBusy(false); guard self.fnID == nas, let window = self.window else { return }
+                    self.showEntryTestConfirmation(preview, nas: nas, window: window)
+                }
+            } catch { DispatchQueue.main.async { self.setCloudflareBusy(false); self.showEntryFailure(error.localizedDescription) } }
+        }
+    }
+    private func showEntryTestConfirmation(_ preview: [String: Any], nas: String, window: NSWindow) {
+        let alert = NSAlert(); alert.messageText = L(preview["title"] as? String ?? "")
+        alert.informativeText = (preview["messages"] as? [String] ?? []).map { L($0) }.joined(separator: "\n\n")
+        alert.addButton(withTitle: L("开始测试")); alert.addButton(withTitle: L("取消"))
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn, self.fnID == nas else { return }
+            let token = IPCCancellation(); self.cfCancellation = token; self.setCloudflareBusy(true)
+            self.cfTestResults.clear(); self.cfTestResults.isHidden = true
+            self.testing.async {
+                do {
+                    let result = try self.rpc.call(method: preview["action"] as? String ?? "", cancellation: token, receive: { state in
+                        if state["stage"] as? String != "completed" {
+                            DispatchQueue.main.async {
+                                guard self.cfCancellation === token, !token.isCanceled, self.fnID == nas else { return }
+                                self.renderEntryProgress(state)
+                            }
+                        }
+                        return state["stage"] as? String == "completed"
+                    })
+                    DispatchQueue.main.async {
+                        guard self.cfCancellation === token else { return }
+                        guard !token.isCanceled, self.fnID == nas else { self.finishEntryInteraction(); return }
+                        if preview["review"] as? Bool != true { self.finishEntryInteraction() } else { self.renderEntryProgress(result); self.showEntryRecommendation(result, nas: nas) }
+                    }
+                } catch { DispatchQueue.main.async {
+                    guard self.cfCancellation === token else { return }
+                    guard !token.isCanceled, self.fnID == nas else { self.finishEntryInteraction(); return }
+                    self.showEntryFailure(L("本次测试或应用失败，已保留原配置") + "\n" + error.localizedDescription)
+                } }
+            }
         }
     }
     @objc private func toggleAutoStartSetting() { toggleLoginItem?(); autoStart.state = SMAppService.mainApp.status == .enabled ? .on : .off }
@@ -2077,19 +2619,19 @@ private final class LinkSettingsController: NSWindowController, NSWindowDelegate
     @objc private func toggleErrorDetails() { errorDetails.isHidden.toggle() }
     @objc private func dismissNotice() { errorMessage = ""; showNotice("") }
     private func updateSelector() {
-        selector.title = selected.count == 2 ? L("IPv6 与 FN Connect") : selected.contains("ipv6") ? L("IPv6 直连") : selected.contains("fn-connect") ? L("FN Connect 中继") : L("选择测试链路")
+        selector.title = selected.count > 1 ? L("已选择 {0} 条链路",String(selected.count)) : selected.first.map { linkName($0) } ?? L("选择测试链路")
         startButton.isEnabled = !selected.isEmpty && !fnID.isEmpty && !confirming
     }
     @objc private func showLinkSelector() {
         if selectorPopover?.isShown == true { selectorPopover?.close(); return }
         let controller = NSViewController()
         let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
-        for (index, key) in ["ipv6", "fn-connect"].enumerated() {
+        for (index, key) in testLinks.enumerated() {
             let check = SettingsButton(checkboxWithTitle: linkName(key), target: self, action: #selector(selectLink(_:)))
             check.tag = index; check.state = selected.contains(key) ? .on : .off; stack.addArrangedSubview(check)
         }
         let done = SettingsButton(title: L("完成"), target: self, action: #selector(closeLinkSelector)); done.bezelStyle = .rounded; stack.addArrangedSubview(done)
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 116)); stack.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(stack)
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 190)); stack.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18), stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18), stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 18), stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -16)])
         controller.view = view
         let popover = NSPopover(); popover.behavior = .transient; popover.animates = false; popover.contentViewController = controller; selectorPopover = popover
@@ -2097,34 +2639,34 @@ private final class LinkSettingsController: NSWindowController, NSWindowDelegate
     }
     @objc private func closeLinkSelector() { selectorPopover?.close() }
     @objc private func selectLink(_ sender: NSButton) {
-        let key = sender.tag == 0 ? "ipv6" : "fn-connect"
+        let key = testLinks[sender.tag]
         if sender.state == .on { selected.insert(key) } else { selected.remove(key) }
         updateSelector()
     }
     @objc private func startTest() {
-        guard !selected.isEmpty, !confirming, let window else { return }
-        selectorPopover?.close()
-        let selection = selected
-        let alert = NSAlert()
-        alert.messageText = L("开始网络链路测试？")
-        alert.informativeText = L("测试期间会重新建立连接，现有连接可能短暂中断。") + "\n\n" + L("测试结果仅供参考，会受到 Mac 与 NAS 当时的网络状况及可用带宽影响；使用 FN Connect 时，还受中转服务器带宽限制。")
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: L("开始测试")); alert.addButton(withTitle: L("取消"))
-        confirming = true; updateSelector()
-        alert.beginSheetModal(for: window) { [weak self] result in
+        guard !selected.isEmpty, !confirming, !cfBusy else { return }
+        selectorPopover?.close(); confirming = true; updateSelector()
+        let nas = fnID, selectedLinks = testLinks.filter { selected.contains($0) }.joined(separator: ",")
+        work.async { [weak self] in
             guard let self else { return }
-            self.confirming = false; self.updateSelector()
-            if result == .alertFirstButtonReturn { self.beginTest(selection) }
+            do { let preview = try self.rpc.call(method: "measurement-preview", params: ["kind": "link", "link": selectedLinks])
+                DispatchQueue.main.async {
+                    guard self.fnID == nas, let window = self.window else { self.confirming = false; self.updateSelector(); return }
+                    let alert = NSAlert(); alert.messageText = L(preview["title"] as? String ?? "")
+                    alert.informativeText = (preview["messages"] as? [String] ?? []).map { L($0) }.joined(separator: "\n\n")
+                    alert.addButton(withTitle: L("开始测试")); alert.addButton(withTitle: L("取消"))
+                    alert.beginSheetModal(for: window) { answer in self.confirming = false; self.updateSelector(); if answer == .alertFirstButtonReturn { self.beginTest(preview["link"] as? String ?? "") } }
+                }
+            } catch { DispatchQueue.main.async { self.confirming = false; self.updateSelector(); self.showNotice(L("操作失败，请重试或查看诊断详情。")); self.notice.toolTip = error.localizedDescription } }
         }
     }
-    private func beginTest(_ selection: Set<String>) {
+    private func beginTest(_ target: String) {
         cancellation?.cancel()
         let token = IPCCancellation(); cancellation = token
         errorMessage = ""; showNotice(""); resultArea.isHidden = true; canvas.reset()
-        active = true; startButton.title = L("重新测试"); cancelButton.isHidden = false
+        testPositionPending = true; active = true; startButton.title = L("重新测试"); cancelButton.isHidden = false
         render(["active": true, "stage": "preparing", "results": []])
         followTestBottom()
-        let target = selection.count == 2 ? "all" : selection.first!
         testing.async { [weak self] in
             guard let self else { return }
             do {
@@ -2145,41 +2687,37 @@ private final class LinkSettingsController: NSWindowController, NSWindowDelegate
     }
     @objc private func cancelTest() { cancellation?.cancel(); phase.stringValue = L("正在取消并恢复连接…"); cancelButton.isEnabled = false }
     private func render(_ state: [String: Any]) {
-        let wasActive = active
         lastState = state; active = state["active"] as? Bool == true
         let stage = state["stage"] as? String ?? "idle"
         canvas.isHidden = !active; canvas.nasName = fnID; canvas.update(state)
-        phase.isHidden = true; phase.stringValue = active ? L("正在测试：{0}", linkName(state["link"] as? String ?? "")) : ""
+        phase.isHidden = true
         cancelButton.isHidden = !active; cancelButton.isEnabled = active && stage != "restoring"
         startButton.title = active ? L("重新测试") : L("开始测试")
-        let rows = state["results"] as? [[String: Any]] ?? []
+        let view = state["view"] as? [String: Any] ?? [:]
+        let rows = view["rows"] as? [[String: Any]] ?? []
         resultArea.isHidden = active || rows.isEmpty
         var summaries: [String] = [], failures: [String] = []
-        for (i, key) in ["ipv6", "fn-connect"].enumerated() {
-            let result = rows.first { $0["link"] as? String == key }
-            results.row(at: i + 1).isHidden = result == nil
-            guard let result else { continue }
-            var completed: [String] = []
-            for (j, field) in ["latencyMs", "downloadMbps", "uploadMbps"].enumerated() {
-                if let number = result[field] as? Double { let text = String(format: j == 0 ? "%.1f ms" : "%.1f Mbps", number); values[i][j].stringValue = text; completed.append([L("延迟"), L("下载"), L("上传")][j] + " " + text) }
-                else { values[i][j].stringValue = result["error"] != nil ? L("未完成") : stage == "canceled" ? L("已取消") : "—" }
+        for (index, key) in ["ipv6", "fn-connect", "cloudflare", "cloudflare-http"].enumerated() {
+            let row = rows.first { $0["id"] as? String == key }
+            results.row(at: index + 1).isHidden = row == nil
+            guard let row else { continue }
+            var metrics: [String] = []
+            for (column, field) in ["latencyMs", "downloadMbps", "uploadMbps"].enumerated() {
+                let text = (row[field] as? Double).map { String(format: column == 0 ? "%.1f ms" : "%.2f Mbps", $0) } ?? "—"
+                values[index][column].stringValue = text
+                values[index][column].toolTip = row["detail"] as? String
+                if row[field] is NSNumber { metrics.append([L("延迟"), L("下载"), L("上传")][column] + " " + text) }
             }
-            if result["outcome"] as? String == "unavailable" {
-                let message = L(result["message"] as? String ?? "不可用")
-                values[i].enumerated().forEach { index, field in field.stringValue = index == 0 ? message : "—"; field.textColor = .secondaryLabelColor }
-                summaries.append(linkName(key) + " · " + message)
-            } else { values[i].forEach { $0.textColor = .labelColor } }
-            if !completed.isEmpty { summaries.append(linkName(key) + " · " + completed.joined(separator: "  ")) }
-            if let error = result["error"] as? String { let message = linkName(key) + "：" + L(error); failures.append(message); if active { summaries.append(message) } }
-            values[i].forEach { $0.toolTip = result["completedAt"] as? String }
+            if !metrics.isEmpty { summaries.append(linkName(key) + " · " + metrics.joined(separator: "  ")) }
+            if row["state"] as? String == "failed" { failures.append(linkName(key) + " · " + L(row["status"] as? String ?? "")) }
         }
-        liveResults.isHidden = !active || summaries.isEmpty; liveResults.stringValue = summaries.joined(separator: "\n")
-        if active { followTestBottom() }
+        liveResults.isHidden = !active || summaries.isEmpty
+        liveResults.stringValue = summaries.joined(separator: "\n")
         if !active {
-            if let error = state["restoreError"] as? String, !error.isEmpty { failures.append(error) }
             showNotice(failures.joined(separator: "\n"))
-            if wasActive { followTestBottom() }
+            notice.toolTip = rows.compactMap { $0["detail"] as? String }.joined(separator: "\n")
         }
+        if active && testPositionPending && !rows.isEmpty { testPositionPending = false; followTestBottom() }
     }
     private func followTestBottom() {
         // Hidden stack rows change document height on the next layout pass.
@@ -2205,7 +2743,7 @@ private final class LinkSettingsController: NSWindowController, NSWindowDelegate
     @objc private func toggleLink(_ sender: NSSwitch) { guard links.indices.contains(sender.tag) else { return }; var next = links; next[sender.tag]["enabled"] = sender.state == .on; save(next) }
     @objc private func reorder(_ sender: NSButton) {
         guard !saving, !fnID.isEmpty else { return }
-        if sender.tag == 2 { save([["link": "ipv6", "enabled": true], ["link": "fn-connect", "enabled": true]]); return }
+        if sender.tag == 2 { save([["link": "ipv6", "enabled": true], ["link": "fn-connect", "enabled": true], ["link": "cloudflare", "enabled": true]]); return }
         let source = table.selectedRow - 1, target = table.selectedRow - 1 + (sender.tag == 0 ? -1 : 1)
         guard links.indices.contains(source), links.indices.contains(target) else { return }; var next = links; next.swapAt(source, target); save(next); table.selectRowIndexes(IndexSet(integer: target + 1), byExtendingSelection: false)
     }
@@ -2269,7 +2807,7 @@ private final class SpeedTestCanvas: NSView {
                 while history.count > 1 && history[1].elapsed <= cutoff { history.removeFirst() }
             }
         }
-        if state["active"] as? Bool == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if state["active"] as? Bool == true && !((state["topology"] as? [String: Any])?["flow"] as? String ?? "").isEmpty && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             if timer == nil { timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.needsDisplay = true } }
         } else { stopAnimation() }
         needsDisplay = true
@@ -2281,14 +2819,16 @@ private final class SpeedTestCanvas: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.controlBackgroundColor.setFill(); NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12).fill()
         let stage = state["stage"] as? String ?? "idle"
-        let link = state["link"] as? String ?? ""
+        let topology = state["topology"] as? [String: Any] ?? [:]
+        let nodes = topology["nodes"] as? [[String: Any]] ?? []
+        let flow = topology["flow"] as? String ?? ""
         let names = ["idle": L("选择链路开始测速"), "preparing": L("准备测试"), "checking": L("检查链路条件"), "failed": L("测试失败"), "queued": L("等待连接任务"), "connecting": L("正在建立真实链路"), "verifying": L("正在验证 NAS"), "latency": L("正在测试延迟"), "download": L("正在测试下载"), "upload": L("正在测试上传"), "upload-warmup": L("正在预热上传"), "upload-waiting": L("等待 NAS 接收数据"), "upload-confirming": L("等待 NAS 完成确认"), "upload-complete": L("上传完成"), "restoring": L("正在恢复正常选路"), "completed": L("测速完成"), "canceled": L("测速已取消"), "canceling": L("正在取消")]
-        let pathTitle = link == "fn-connect" ? L("FN Connect 中转") : link == "ipv6" ? L("IPv6 直连") : ""
+        let pathTitle = L(topology["title"] as? String ?? "")
         text([pathTitle, names[stage] ?? stage].filter { !$0.isEmpty }.joined(separator: " · "), rect: NSRect(x: 12, y: bounds.height - 30, width: bounds.width - 24, height: 20), size: 13, weight: .medium)
         let y: CGFloat = 113
-        let xs: [CGFloat] = link == "fn-connect" ? [58, bounds.midX, bounds.width - 58] : [58, bounds.width - 58]
+        let xs: [CGFloat] = nodes.count == 3 ? [58, bounds.midX, bounds.width - 58] : [58, bounds.width - 58]
         let active = state["active"] as? Bool == true
-        let moving = active && ["latency", "download", "upload"].contains(stage)
+        let moving = active && !flow.isEmpty
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let now = ProcessInfo.processInfo.systemUptime
         let left = xs.first! + 31; let right = xs.last! - 31
@@ -2296,7 +2836,7 @@ private final class SpeedTestCanvas: NSView {
             let a = xs[index] + 31; let b = xs[index + 1] - 31
             for direction in 0..<2 {
                 let laneY = y + (direction == 0 ? 8 : -8)
-                let highlight = moving && (stage == "latency" || (stage == "upload" && direction == 0) || (stage == "download" && direction == 1))
+                let highlight = moving && (flow == "bidirectional" || (flow == "upload" && direction == 0) || (flow == "download" && direction == 1))
                 (highlight ? NSColor.controlAccentColor : NSColor.separatorColor).setStroke()
                 let path = NSBezierPath(); path.lineWidth = highlight ? 2.5 : 1.5; path.move(to: NSPoint(x: a, y: laneY)); path.line(to: NSPoint(x: b, y: laneY)); path.stroke()
                 let arrow = NSBezierPath(); let tip = direction == 0 ? b : a; let offset: CGFloat = direction == 0 ? -5 : 5
@@ -2315,13 +2855,13 @@ private final class SpeedTestCanvas: NSView {
             (moving ? NSColor.controlAccentColor : NSColor.separatorColor).setStroke(); NSBezierPath(roundedRect: frame, xRadius: 10, yRadius: 10).stroke()
             let symbol = index == 0 ? "laptopcomputer" : index == xs.count - 1 ? "externaldrive.connected.to.line.below" : "server.rack"
             if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.labelColor])) { image.draw(in: frame.insetBy(dx: 13, dy: 10)) }
-            text(index == 0 ? L("这台 Mac") : index == xs.count - 1 ? (nasName.isEmpty ? "NAS" : nasName) : L("FN Connect 中转"), rect: NSRect(x: x - 60, y: y - 47, width: 120, height: 18), size: 10, color: .secondaryLabelColor)
+            text(index == 0 ? L("这台 Mac") : index == xs.count - 1 ? (nasName.isEmpty ? "NAS" : nasName) : L(nodes.indices.contains(index) ? nodes[index]["label"] as? String ?? "" : ""), rect: NSRect(x: x - 60, y: y - 47, width: 120, height: 18), size: 10, color: .secondaryLabelColor)
         }
         let rate = state["mbps"] as? Double ?? 0
         let metric: String
         switch stage {
         case "latency": metric = String(format: "%.1f ms", state["rttMs"] as? Double ?? 0)
-        case "upload", "upload-complete", "download": metric = String(format: "%.1f Mbps", rate)
+        case "upload", "upload-complete", "download": metric = String(format: "%.2f Mbps", rate)
         case "upload-warmup", "upload-waiting", "upload-confirming": metric = ""
         default: metric = ""
         }

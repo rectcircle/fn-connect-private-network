@@ -10,7 +10,7 @@ export function presentation(status={}, L=identity) {
  const state=status.state||'UNCONFIGURED',error=status.lastError||{},op=error.operation||'';
  const needsLogin=state==='AUTH_REQUIRED'||!!factorMessages[error.remoteCode]||['AUTH_REQUIRED','DEVICE_REVOKED'].includes(error.code)||(error.code==='PERMISSION_DENIED'&&!op.startsWith('credentials.')&&!op.startsWith('privileged.')&&(error.httpStatus===403||op.startsWith('authorization.')));
  const connected=['LOCAL','DIRECT','RELAY'].includes(state);
- const titles={UNCONFIGURED:'尚未连接',AUTHORIZING:'正在登录',PROBING:'正在检测网络',LOCAL:'已在同一局域网',DIRECT:'IPv6 直连',RELAY:'FN Connect 中继',RECONNECTING:'正在重新连接',PAUSED:'已断开',SERVER_UNAVAILABLE:'未找到 FnCPN 服务',ERROR:'连接失败',DAEMON_UNAVAILABLE:'客户端服务不可用'};
+ const titles={UNCONFIGURED:'尚未连接',AUTHORIZING:'正在登录',PROBING:'正在检测网络',LOCAL:'已在同一局域网',DIRECT:'IPv6 直连',RELAY:status.path==='cloudflare'?'Cloudflare 隧道':'FN Connect 中继',RECONNECTING:'正在重新连接',PAUSED:'已断开',SERVER_UNAVAILABLE:'未找到 FnCPN 服务',ERROR:'连接失败',DAEMON_UNAVAILABLE:'客户端服务不可用'};
  return {state,needsLogin,connected,title:L(needsLogin?'需要重新登录':titles[state]||state),action:L(needsLogin?'重新登录':connected?'断开连接':'连接')};
 }
 export function describeFailure(error,L=identity) {
@@ -22,4 +22,4 @@ export function describeFailure(error,L=identity) {
  const details=[error.code,error.message,error.operation,error.httpStatus&&`HTTP ${error.httpStatus}`,error.remoteCode,error.detail,error.requestId].filter(Boolean).join(': ');
  return `${summary}\n${L('详细信息')}: ${details}`+(error.releaseURL?`\n${L('版本下载：{0}',error.releaseURL)}`:'');
 }
-export const directReasons={connected:'已建立 UDP 直连',local_network:'同一局域网，无需隧道',no_local_ipv6:'本机网络不支持 IPv6',no_server_ipv6:'NAS 未提供可用的公网 IPv6',server_disabled:'NAS 已禁用公网 IPv6 访问',handshake_failed:'UDP 握手未通过，已回退中继',discovery_failed:'地址发现失败，已使用中继',cooldown:'等待下一次直连检测',probing:'正在检测',checking:'正在检测'};
+export const directReasons={disabled:'已禁用 IPv6 直连',connected:'已建立 UDP 直连',local_network:'同一局域网，无需隧道',no_local_ipv6:'本机网络不支持 IPv6',no_server_ipv6:'NAS 未提供可用的公网 IPv6',server_disabled:'NAS 已禁用公网 IPv6 访问',handshake_failed:'UDP 握手未通过，已回退中继',discovery_failed:'地址发现失败，已使用中继',cooldown:'等待下一次直连检测',probing:'正在检测',checking:'正在检测'};

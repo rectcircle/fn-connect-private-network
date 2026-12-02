@@ -113,6 +113,7 @@ func (r *WireGuardRuntime) Status() model.ClientPrivilegedStatus {
 			model.NormalizeError(err, model.ErrorUnavailable, "cannot read WireGuard status", true), "wireguard.status"))
 		return status
 	}
+	status.ReceiveBytes, status.TransmitBytes = wgconfig.TransferCounters(uapi)
 	status.LastHandshake = parseLastHandshake(uapi)
 	status.ListenPort = parseListenPort(uapi)
 	return status

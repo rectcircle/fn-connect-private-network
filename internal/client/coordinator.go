@@ -546,8 +546,23 @@ func (m *Manager) runConnectionWork(ctx context.Context, work connectionWork, re
 		if err != nil {
 			return err
 		}
-		if !canAutoConnect(config, m.Status()) {
+		status := m.Status()
+		if !canAutoConnect(config, status) {
 			return nil
+		}
+		if status.Path != "" && status.Path != "local" {
+			links, err := m.store.loadLinks(config.FNID)
+			if err != nil {
+				return err
+			}
+			if !linkEnabled(links, status.Path) {
+				m.logger.Info("closing disabled connection path", "path", status.Path)
+				m.cancelConfigurationWatch()
+				if err := m.replaceNetwork(ctx); err != nil {
+					return m.fail(err)
+				}
+				m.resetReconnectCooldown()
+			}
 		}
 		m.directRetryAfter = time.Time{}
 		return m.reconnect(ctx, *config)

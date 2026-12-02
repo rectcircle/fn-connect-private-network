@@ -114,7 +114,6 @@ PY
     else log "跳过：已有 Go 1.27.1：$GO"; fi
     [[ $(GOTOOLCHAIN=local "$GO" env GOVERSION) == go1.27.1 ]] || die 'Go 版本验证失败'
     export PATH="$(dirname "$GO"):$PATH"
-    export GOTOOLCHAIN=local
     "$GO" version
 }
 setup_gradle() {
@@ -212,7 +211,7 @@ def path_entry(directory):
 
 blocks = {
     'Java': f'export JAVA_HOME={shlex.quote(java)}\n' + path_entry(java + '/bin'),
-    'Go': path_entry(go) + 'export GOTOOLCHAIN=local\n',
+    'Go': path_entry(go),
     'Gradle': path_entry(gradle),
     'Android': (f'export ANDROID_HOME={shlex.quote(sdk)}\n'
                 f'export ANDROID_NDK_HOME={shlex.quote(ndk)}\n'

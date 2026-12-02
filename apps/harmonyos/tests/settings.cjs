@@ -54,5 +54,8 @@ vm.runInNewContext(code, sandbox);
   const count = requests.length;
   await assert.rejects(new SettingsTest().run({ async ensure() {}, async call() { return { url: 'https://external.example/settings' }; } }, 'all', () => {}), /无效的设置页面地址/);
   assert.equal(requests.length, count);
+  mode = 'complete'; let prepared = 0;
+  await new SettingsTest().stream({async prepareEntry(){prepared++;}, async ensure(){throw Error('entry test requested VPN');}, async call(){return {version:7,url:'http://127.0.0.1:1234/ipc',token:'a'.repeat(64)};}}, 'optimize-cloudflare-entry', '', raw => JSON.parse(raw).active === false);
+  assert.equal(prepared,1,'entry stream must use command-only core');
   console.log('Native settings stream checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
