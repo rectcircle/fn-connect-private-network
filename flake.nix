@@ -17,7 +17,8 @@
         filter = path: type:
           let name = builtins.baseNameOf path;
           in !(builtins.elem name [ ".git" ".dev" "dist" "node_modules" "vendor" "__pycache__" ])
-            && lib.cleanSourceFilter path type;
+            && (lib.cleanSourceFilter path type
+              || (type == "regular" && toString path == toString ./. + "/internal/cftcp/bpf/algorithm_bpfel.o"));
       };
     in {
       packages = forSystems linuxSystems (pkgs:

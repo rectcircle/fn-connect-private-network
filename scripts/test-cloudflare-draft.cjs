@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const source=fs.readFileSync(require('node:path').join(__dirname,'../internal/server/web/index.html'),'utf8');
 const fields=new Map();const byId=id=>{if(!fields.has(id))fields.set(id,{value:'',checked:false,disabled:false,textContent:'',hidden:false});return fields.get(id)};
 let answer={dirty:true,canSave:true,connectionEditable:true,baselineEditable:true,settings:{protocol:'quic',tcp:{windowBytes:8388608}}};
-const ctx={byId,t:s=>s,cloudflareSaving:false,cloudflareSaveNote:'',cfOptimizationAbort:null,cfRefreshing:true,api:async()=>answer,JSON,Math,Number,Boolean};vm.createContext(ctx);
+const ctx={savedCloudflare:{tcp:{algorithm:"system"}},byId,t:s=>s,cloudflareSaving:false,cloudflareSaveNote:'',cfOptimizationAbort:null,cfRefreshing:true,api:async()=>answer,JSON,Math,Number,Boolean};vm.createContext(ctx);
 const start=source.indexOf('    function normalizeCloudflare('),end=source.indexOf('    let cfCandidatesLoaded',start);vm.runInContext(source.slice(start,end),ctx);
 (async()=>{
  await ctx.updateCloudflareForm();assert.equal(byId('cloudflareSave').disabled,false,'candidate loading must not lock an eligible save');

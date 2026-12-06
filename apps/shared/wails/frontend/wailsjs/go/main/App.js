@@ -50,6 +50,10 @@ export function SetAutoStart(arg1) {
   return window['go']['main']['App']['SetAutoStart'](arg1);
 }
 
+export function StreamEntry(arg1) {
+  return window['go']['main']['App']['StreamEntry'](arg1);
+}
+
 export function StreamSpeedTest(arg1) {
   return window['go']['main']['App']['StreamSpeedTest'](arg1);
 }
