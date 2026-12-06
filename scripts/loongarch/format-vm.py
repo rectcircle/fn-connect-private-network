@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from linux_acceptance import validate_evidence
 
-from validate import ROOT, OUT, ENVIRONMENT, Report, download, read_guest_results, start_container
+from validate import ROOT, OUT, ENVIRONMENT, Report, download, export_vm_rootfs, read_guest_results, start_container
 
 from qemu_toolchain import require_emulator
 
@@ -53,13 +53,7 @@ def main():
             run('mkfs.ext4', '-F', str(disk))
             run('sudo', 'mount', '-o', 'loop', str(disk), str(mount))
             mounted = True
-            export = subprocess.Popen(['docker', 'export', container], stdout=subprocess.PIPE)
-            try:
-                unpack = subprocess.run(['sudo', 'tar', '-xpf', '-', '-C', str(mount)], stdin=export.stdout)
-            finally:
-                export.stdout.close()
-            if export.wait() or unpack.returncode:
-                raise RuntimeError('Could not export clean candidate userspace')
+            export_vm_rootfs(container, mount)
             # Docker export excludes the checkout bind mount. Include tracked
             # sources explicitly, plus only the candidate target's packages.
             run('sudo', 'mkdir', '-p', str(mount / 'workspace'))

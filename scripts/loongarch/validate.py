@@ -83,6 +83,25 @@ def download(url, destination, sha256):
         temporary.unlink(missing_ok=True)
 
 
+def export_vm_rootfs(container, destination):
+    # systemd treats Docker/Podman markers as evidence that PID 1 is inside a
+    # container. A VM needs the normal machine shutdown path.
+    markers = ('.dockerenv', 'run/.containerenv', 'run/systemd/container')
+    exclusions = [f'--exclude={prefix}{marker}'
+                  for marker in markers for prefix in ('', './')]
+    export = subprocess.Popen(['docker', 'export', container], stdout=subprocess.PIPE)
+    try:
+        unpack = subprocess.run(
+            ['sudo', 'tar', *exclusions, '-xpf', '-', '-C', str(destination)],
+            stdin=export.stdout,
+        )
+    finally:
+        export.stdout.close()
+        status = export.wait()
+    if status or unpack.returncode:
+        raise RuntimeError('Failed to export VM root filesystem')
+
+
 def read_guest_results(archive, destination, code):
     # Read the independent virtio channel, never mount a filesystem last written
     # by a newer guest kernel. Missing/incomplete archives and exit codes fail.
@@ -191,13 +210,7 @@ def system_vm(container, temporary):
     try:
         subprocess.run(['sudo', 'mount', '-o', 'loop', str(disk), str(mount)], check=True)
         mounted = True
-        export = subprocess.Popen(['docker', 'export', container], stdout=subprocess.PIPE)
-        try:
-            unpack = subprocess.run(['sudo', 'tar', '-xpf', '-', '-C', str(mount)], stdin=export.stdout)
-        finally:
-            export.stdout.close()
-        if export.wait() or unpack.returncode:
-            raise RuntimeError('Failed to export disposable rootfs')
+        export_vm_rootfs(container, mount)
         subprocess.run(['sudo', 'umount', str(mount)], check=True)
         mounted = False
         subprocess.run(['docker', 'rm', '-f', container], check=True)
