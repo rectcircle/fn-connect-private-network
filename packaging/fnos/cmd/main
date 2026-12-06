@@ -187,6 +187,10 @@ initialize_app() {
     chmod 0750 "$TRIM_PKGETC" "$TRIM_PKGVAR" "${TRIM_PKGVAR}/logs" || return 1
     chown root:root "$TRIM_APPDEST" "${TRIM_APPDEST}/server" "$BINARY" || return 1
     chmod 0755 "$TRIM_APPDEST" "${TRIM_APPDEST}/server" "$BINARY" || return 1
+    if [ -e "${TRIM_APPDEST}/server/fncpn-ebpf" ]; then
+        chown root:root "${TRIM_APPDEST}/server/fncpn-ebpf" || return 1
+        chmod 0755 "${TRIM_APPDEST}/server/fncpn-ebpf" || return 1
+    fi
     chown "$APP_USER:$APP_USER" "$CONTROL_STATE" "$SERVER_LOG_DIR" || return 1
     chmod 0700 "$CONTROL_STATE" "$SERVER_LOG_DIR" || return 1
     chown root:root "$PRIVILEGED_STATE" "$PRIVILEGED_LOG_DIR" || return 1
@@ -252,13 +256,13 @@ RestartSec=2
 TimeoutStopSec=30
 KillMode=control-group
 UMask=0077
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF CAP_PERFMON
+CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 RestrictSUIDSGID=true
-ReadWritePaths=$(unit_quote "$PRIVILEGED_STATE") $privileged_logs $run
+ReadWritePaths=$(unit_quote "$PRIVILEGED_STATE") $privileged_logs $run -/run/fncpn-ebpf
 EOF
     cat > "$UNIT_DIR/$SERVER_UNIT" <<EOF || return 1
 [Unit]
@@ -410,6 +414,15 @@ case "${1:-}" in
                 rm -f "$UNIT_DIR/$unit"
             fi
         done
+        if [ -f "$UNIT_DIR/fncpn-ebpf-load.service" ]; then
+            systemctl disable --now fncpn-ebpf-load.service || exit 1
+            rm -f "$UNIT_DIR/fncpn-ebpf-load.service"
+        fi
+        if [ -f "$UNIT_DIR/fncpn-ebpf-pressure.path" ]; then
+            systemctl stop fncpn-ebpf-pressure.path fncpn-ebpf-pressure.service || exit 1
+            "$BINARY" server ebpf unload || exit 1
+            rm -f "$UNIT_DIR/fncpn-ebpf-pressure.path" "$UNIT_DIR/fncpn-ebpf-pressure.service"
+        fi
         systemctl daemon-reload
         ;;
     *)

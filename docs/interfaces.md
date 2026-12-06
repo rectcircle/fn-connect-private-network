@@ -35,9 +35,10 @@ Java/JNI 系统桥独立使用版本 1：请求 `{version:1,method,params}`，�
 完整约束见 [版本与兼容性](versioning-and-compatibility.md)。
 bootstrap 增加可选 `hostname`、`nasInfo` 响应字段。`nasInfo` 包含 `fnId`、`defaultDNSSuffix`、
 `fnConnectState`（`ready/not-configured/unavailable`）、`managementScheme`（`http/https`）、
-`managementPort`、`managementState`（`ready/unavailable`）。普通 server daemon 通过本机
-`/run/trim-connect.sock` 的 `GET /trimfn` 读取 FN ID，通过
-`/usr/trim/etc/network_gateway_setting.conf` 读取管理端口及 `force_https`，不读取或传输登录凭据。
+`managementPort`、`managementState`（`ready/unavailable`）。普通 server daemon 通过本机特权 IPC 的
+`fn-connect-id` 查询 FN ID。特权服务只读取 `/run/trim-connect.sock` 的 `GET /trimfn`。
+管理端口及 `force_https` 仍由普通 server daemon 读取
+`/usr/trim/etc/network_gateway_setting.conf`。两项查询均不读取或传输登录凭据。
 读取上限为 FN ID 响应 1024 字节、网关配置 4096 字节，HTTP 最长 1 秒，不跟随重定向；
 未知配置字段可忽略，必需端口和协议字段仍需校验。两项读取独立降级，失败不阻断 bootstrap，
 不清空持久化自定义后缀；页面不从 URL 参数或页面域名推断这些系统信息。

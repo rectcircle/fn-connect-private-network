@@ -25,7 +25,7 @@ func TestKernelRegistration(t *testing.T) {
 	}
 	c := &Controller{}
 	defer c.Close()
-	if err := c.Configure((model.CloudflareTCPSettings{}).WithDefaults()); err != nil {
+	if err := c.Configure((model.CloudflareTCPSettings{Algorithm: "fncpn"}).WithDefaults()); err != nil {
 		var v *ebpf.VerifierError
 		if errors.As(err, &v) {
 			t.Logf("%+v", v)
@@ -35,10 +35,10 @@ func TestKernelRegistration(t *testing.T) {
 }
 
 func TestKernelTransferPreservesDataAndBaseline(t *testing.T) {
-	kernelTransfer(t, (model.CloudflareTCPSettings{}).WithDefaults(), false)
+	kernelTransfer(t, (model.CloudflareTCPSettings{Algorithm: "fncpn"}).WithDefaults(), false)
 }
 func TestKernelTransferCanGrowAboveBaseline(t *testing.T) {
-	cfg := (model.CloudflareTCPSettings{}).WithDefaults()
+	cfg := (model.CloudflareTCPSettings{Algorithm: "fncpn"}).WithDefaults()
 	cfg.WindowBytes = 64 << 10
 	kernelTransfer(t, cfg, true)
 }

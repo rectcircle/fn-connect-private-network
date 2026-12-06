@@ -223,3 +223,13 @@ Android 物理网络访问独立于 VpnService；应用内 Host 可先 StartComm
 Android 快照新增可选 dataSubscriptionId，HarmonyOS 快照新增可选 cellular。字段仅用于本地入口缓存键，桥接协议版本与实时网络指纹不变。旧蜂窝缓存键保留，升级后可在新键下重新选择入口。订阅编号仅在本机参与哈希，不写入诊断日志。Windows 自动计费识别读取系统当前联网配置的连接费用属性，不新增持久化字段。
 
 未公开 1.2.0 草稿在智能入口 profile 中增加可选 preferredIP，分开保存已完成完整优选的入口与最近成功连接的入口。读取已有记录时，带 optimized 标记的入口仍可优先尝试，首次覆盖前保留原优选入口。降级使用配套备份恢复旧 schema 数据。远程协议和本地 IPC 不变。
+
+未公开 1.2.0 草稿默认使用系统 TCP 算法。现有专用算法配置保留，缺少管理员手动加载的当前版本对象时运行采用系统算法。BPF map 仅在本机使用，以对象摘要隔离版本。无需新增服务间 IPC。本地和远程接口、数据 schema 不变。
+
+同包服务端 IPC 9 新增只读 `fn-connect-id`。管理后台改由现有特权服务读取固定的 fnOS
+本机端点，保留 bootstrap 的 `nasInfo` 字段和状态语义。读取失败不阻止 bootstrap，
+不改变管理端口读取方式、Linux capabilities 或数据 schema。
+
+专用 TCP 算法开机加载由管理员通过 `enable --persist` 显式启用，使用独立的
+systemd 加载单元；旧安装保持原有手动加载行为。管理快照添加可选
+`cloudflareTCPBootLoad`，状态来自本机单元启用情况，不新增业务 IPC 或数据 schema。

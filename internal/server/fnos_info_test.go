@@ -12,7 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/rectcircle/fn-connect-private-network/internal/privileged"
 )
 
 func fnOSInfoFixture(t *testing.T, status int, body, settings string) *fnOSInfoReader {
@@ -41,8 +42,7 @@ func fnOSInfoFixture(t *testing.T, status int, body, settings string) *fnOSInfoR
 	if err = os.WriteFile(path, []byte(settings), 0600); err != nil {
 		t.Fatal(err)
 	}
-	reader := newFNOSInfoReader(socket, path)
-	t.Cleanup(reader.client.CloseIdleConnections)
+	reader := newFNOSInfoReader(privileged.NewFNConnectIDReader(socket), path)
 	return reader
 }
 
@@ -118,7 +118,7 @@ func TestFNOSBootstrapMetadataDoesNotOverwriteSettings(t *testing.T) {
 		t.Fatalf("%d %s", recorder.Code, recorder.Body.String())
 	}
 	// Local metadata absence never blocks bootstrap or clears persisted settings.
-	handler.nasInfo = newFNOSInfoReader("/nonexistent/fn.sock", "/nonexistent/gateway.json").read
+	handler.nasInfo = newFNOSInfoReader(nil, "/nonexistent/gateway.json").read
 	recorder = httptest.NewRecorder()
 	handler.ServeHTTP(recorder, req)
 	if recorder.Code != 200 || store.Snapshot().Settings.DNSSuffix != suffix {
@@ -133,10 +133,6 @@ func TestFNOSInfoHonorsCancellation(t *testing.T) {
 	if info.FNConnectState != "unavailable" || info.ManagementState != "ready" {
 		t.Fatalf("%+v", info)
 	}
-	// The HTTP client has a hard upper bound even without a caller deadline.
-	if reader.client.Timeout > time.Second || reader.client.Timeout <= 0 {
-		t.Fatal("missing metadata deadline")
-	}
 }
 
 // Explicit opt-in for a local NAS socket or an SSH-forwarded Unix socket.
@@ -145,8 +141,7 @@ func TestFNOSInfoNativeSmoke(t *testing.T) {
 	if socket == "" || settings == "" {
 		t.Skip("requires explicit NAS metadata paths")
 	}
-	reader := newFNOSInfoReader(socket, settings)
-	defer reader.client.CloseIdleConnections()
+	reader := newFNOSInfoReader(privileged.NewFNConnectIDReader(socket), settings)
 	info := reader.read(t.Context())
 	if info.FNConnectState != "ready" || info.ManagementState != "ready" || info.DefaultDNSSuffix == "" {
 		t.Fatalf("metadata read failed: %+v", info)

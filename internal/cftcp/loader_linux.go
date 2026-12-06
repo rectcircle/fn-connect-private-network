@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
-	"github.com/cilium/ebpf/rlimit"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
 )
 
@@ -18,9 +17,6 @@ type Controller struct {
 }
 
 func (c *Controller) Configure(settings model.CloudflareTCPSettings) error {
-	if err := VerifyObject(); err != nil {
-		return err
-	}
 	settings = settings.WithDefaults()
 	if err := settings.Validate(); err != nil {
 		return err
@@ -35,8 +31,8 @@ func (c *Controller) Configure(settings model.CloudflareTCPSettings) error {
 		c.settings = settings
 		return nil
 	}
-	if err := rlimit.RemoveMemlock(); err != nil {
-		return fmt.Errorf("prepare BPF memory: %w", err)
+	if err := VerifyObject(); err != nil {
+		return err
 	}
 	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(object))
 	if err != nil {
@@ -46,7 +42,7 @@ func (c *Controller) Configure(settings model.CloudflareTCPSettings) error {
 	if err != nil {
 		return fmt.Errorf("load FnCPN TCP algorithm (requires supported kernel BTF/struct_ops): %w", err)
 	}
-	cfg := struct{ Window, Rate, Pressure uint32 }{uint32(settings.WindowBytes), uint32(settings.PacingBPS), 0}
+	cfg := baseline{uint32(settings.WindowBytes), uint32(settings.PacingBPS)}
 	if err = collection.Maps["policy"].Update(uint32(0), cfg, ebpf.UpdateAny); err != nil {
 		collection.Close()
 		return err
@@ -88,15 +84,4 @@ func (c *Controller) Targets() ([]Target, error) {
 		result = append(result, value)
 	}
 	return result, it.Err()
-}
-
-func (c *Controller) SetPressure(high bool) error {
-	if c.collection == nil {
-		return nil
-	}
-	v := uint32(0)
-	if high {
-		v = 1
-	}
-	return c.collection.Maps["policy"].Update(uint32(0), struct{ Window, Rate, Pressure uint32 }{uint32(c.settings.WindowBytes), uint32(c.settings.PacingBPS), v}, ebpf.UpdateAny)
 }

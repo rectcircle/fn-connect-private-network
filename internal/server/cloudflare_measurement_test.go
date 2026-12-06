@@ -70,6 +70,7 @@ func TestCloudflareSettingsFailWithoutPersistingOrSilentlySwitchingAlgorithm(t *
 	api, _ := speedFixture(t)
 	before := api.store.Snapshot()
 	next := before.Settings.Cloudflare
+	next.TCP.Algorithm = "fncpn"
 	next.TCP.Source = "manual"
 	next.TCP.PacingBPS = 7500000
 	if _, err := api.store.UpdateNetworks(t.Context(), NetworkUpdate{Cloudflare: &next}); err == nil {
@@ -117,7 +118,7 @@ func TestServerSchema3UpgradePreservesDevicesSettingsAndOriginalBackup(t *testin
 	if !reflect.DeepEqual(before.Devices, after.Devices) || before.Settings.OverlayCIDR != after.Settings.OverlayCIDR || before.Settings.Cloudflare.Enabled != after.Settings.Cloudflare.Enabled {
 		t.Fatal("schema 3 upgrade changed existing devices or settings")
 	}
-	if after.Settings.Cloudflare.TCP.Algorithm != "fncpn" || after.Settings.Cloudflare.TCP.WindowBytes != 4<<20 {
+	if after.Settings.Cloudflare.TCP.Algorithm != "system" || after.Settings.Cloudflare.TCP.WindowBytes != 4<<20 {
 		t.Fatal("new baseline defaults not established")
 	}
 	backup, err := os.ReadFile(filepath.Join(api.store.store.dir, "state.schema-3.backup.json"))

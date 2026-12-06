@@ -1775,14 +1775,14 @@ func (m *Manager) maintainHealth(ctx context.Context) {
 const (
 	// Include cold driver setup, bounded DIRECT probing, and a complete relay fallback.
 	connectionAttemptTimeout  = 120 * time.Second
-	discoveryTimeout          = 3 * time.Second
+	discoveryTimeout          = 10 * time.Second
 	directHandshakeBudget     = 6 * time.Second
 	directPhaseTimeout        = networkApplyTimeout + directHandshakeBudget
 	networkApplyTimeout       = 30 * time.Second
 	networkRemoveTimeout      = 15 * time.Second
 	privilegedCallTimeout     = 2 * time.Second
 	maxReconnectBackoff       = 60 * time.Second
-	configurationFetchTimeout = 3 * time.Second
+	configurationFetchTimeout = 10 * time.Second
 )
 
 func (m *Manager) Status() model.ClientStatus {

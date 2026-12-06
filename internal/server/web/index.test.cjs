@@ -495,3 +495,37 @@ test('IPv4 errors retain friendly address diagnostics and real failures',async()
   assert.match(ui.get('dnsTestError').textContent,/request-123/);
  }
 });
+
+test('unloaded TCP algorithm shows system and opens SSH instructions without changing saved preference', async () => {
+  const loaded = {...sample, cloudflareTCPModule: 'loaded', cloudflareTCPBootLoad: true, cloudflare: {tcp: {state:'ready', algorithm:'system'}}};
+  const ui = page(async () => ({ok:true,json:async()=>({changed:true,cursor:'loaded',snapshot:loaded})}));
+  const select = ui.get('cloudflareAlgorithm');
+  assert.equal(select.value, 'system');
+  assert.equal(ui.get('cloudflareCustomAlgorithmOption').textContent, 'FnCPN 专用算法（未加载）');
+  select.value = 'fncpn';
+  select.listeners.change();
+  assert.equal(select.value, 'system');
+  assert.equal(ui.get('cloudflareAlgorithmDialog').open, true);
+  assert.match(ui.get('cloudflareAlgorithmCommand').textContent, /enable --persist$/);
+  assert.equal(ui.evaluate('readCloudflareForm().tcp.algorithm'), 'fncpn');
+  await ui.get('cloudflareAlgorithmCheck').listeners.click();
+  assert.equal(ui.get('cloudflareAlgorithmDialog').open, false);
+  assert.equal(select.value, 'system');
+  select.value = 'fncpn';
+  select.listeners.change();
+  assert.equal(select.value, 'fncpn');
+  assert.equal(ui.get('cloudflareAlgorithmDialog').open, false);
+  assert.equal(ui.evaluate('readCloudflareForm().tcp.algorithm'), 'fncpn');
+});
+
+test('autoload configuration can be removed even if the TCP module failed to load', async () => {
+  const unloaded = {...sample, cloudflareTCPModule:'not-loaded'};
+  const ui = page(async () => ({ok:true,json:async()=>({changed:true,cursor:'unloaded',snapshot:unloaded})}));
+  ui.render({...unloaded,cloudflareTCPBootLoad:true});
+  assert.equal(ui.get('cloudflareAlgorithmUnload').hidden,false);
+  ui.get('cloudflareAlgorithmUnload').listeners.click();
+  assert.match(ui.get('cloudflareAlgorithmCommand').textContent,/disable$/);
+  await ui.get('cloudflareAlgorithmCheck').listeners.click();
+  assert.equal(ui.get('cloudflareAlgorithmDialog').open,false);
+  assert.equal(ui.get('cloudflareAlgorithmUnload').hidden,true);
+});

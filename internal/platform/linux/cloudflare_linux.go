@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/rectcircle/fn-connect-private-network/internal/cftcp"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
@@ -23,13 +24,18 @@ const cfRouteProtocol = 196
 // It only changes owned WG host routes whose authenticated endpoint is one of
 // the server daemon's active loopback CF relay sockets.
 type cloudflarePolicyState struct {
-	mu       sync.Mutex
-	tcp      cftcp.Controller
-	settings model.CloudflareTCPSettings
-	routes   map[string]netlink.Route
+	mu           sync.Mutex
+	pressureHigh bool
+	pressureAt   time.Time
+	settings     model.CloudflareTCPSettings
+	routes       map[string]netlink.Route
 }
 
 func (e *ServerEngine) CloudflarePolicy(ctx context.Context, p model.CloudflarePolicy) (model.CloudflareTCPStatus, error) {
+	return e.applyCloudflarePolicy(ctx, p, cftcp.AppliedSettings, cftcp.PublishPressure)
+}
+
+func (e *ServerEngine) applyCloudflarePolicy(ctx context.Context, p model.CloudflarePolicy, applied func() (model.CloudflareTCPSettings, error), publish func(bool) error) (model.CloudflareTCPStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return model.CloudflareTCPStatus{}, err
 	}
@@ -43,6 +49,20 @@ func (e *ServerEngine) CloudflarePolicy(ctx context.Context, p model.CloudflareP
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	status := model.CloudflareTCPStatus{Algorithm: p.TCP.Algorithm, WindowBytes: p.TCP.WindowBytes, PacingBPS: p.TCP.PacingBPS, State: "ready"}
+	if p.TCP.Algorithm == "fncpn" {
+		settings, err := applied()
+		if err != nil {
+			status.Algorithm = "system"
+			status.Error = "专用算法未加载或需要重新加载。请在 NAS 上使用 sudo 运行 fncpn-ebpf enable。"
+			p.TCP.Algorithm = "system"
+		} else {
+			status.WindowBytes, status.PacingBPS = settings.WindowBytes, settings.PacingBPS
+			if settings.WindowBytes != p.TCP.WindowBytes || settings.PacingBPS != p.TCP.PacingBPS {
+				status.Error = "已保存的 TCP 基线尚未应用。请在 NAS 上使用 sudo 运行 fncpn-ebpf apply。"
+			}
+			p.TCP = settings
+		}
+	}
 	if !e.active {
 		return status, errors.New("owned WireGuard network is inactive")
 	}
@@ -65,14 +85,6 @@ func (e *ServerEngine) CloudflarePolicy(ctx context.Context, p model.CloudflareP
 				return status, err
 			}
 			delete(c.routes, key)
-		}
-		if err = c.tcp.Close(); err != nil {
-			return status, err
-		}
-		if err = c.tcp.Configure(p.TCP); err != nil {
-			status.State = "unavailable"
-			status.Error = err.Error()
-			return status, err
 		}
 		c.settings = p.TCP
 	}
@@ -139,18 +151,19 @@ func (e *ServerEngine) CloudflarePolicy(ctx context.Context, p model.CloudflareP
 		}
 		c.routes[key] = r
 	}
-	if err = c.tcp.SetPressure(p.Pressure); err != nil {
-		return status, err
+	high := p.TCP.Algorithm == "fncpn" && p.Pressure
+	if (high || c.pressureHigh) && time.Since(c.pressureAt) >= time.Second {
+		// Failure cannot interrupt the tunnel. The last kernel signal expires.
+		if err := publish(high); err != nil {
+			if e.logger != nil {
+				e.logger.Warn("publish Cloudflare queue pressure", "error", err)
+			}
+		} else {
+			c.pressureHigh = high
+		}
+		c.pressureAt = time.Now()
 	}
-	targets, err := c.tcp.Targets()
-	if err != nil {
-		return status, err
-	}
-	status.SampledConnections = len(targets)
-	for _, target := range targets {
-		status.MaxTargetWindow = max(status.MaxTargetWindow, target.Window)
-		status.MaxTargetPacing = max(status.MaxTargetPacing, target.Rate)
-	}
+
 	return status, nil
 }
 func removeCFRoute(r netlink.Route) error {
@@ -189,9 +202,11 @@ func (e *ServerEngine) closeCloudflareLocked() error {
 		}
 		delete(c.routes, key)
 	}
-	err := c.tcp.Close()
+	if c.pressureHigh {
+		_ = cftcp.PublishPressure(false)
+	}
 	e.cfPolicy = nil
-	return err
+	return nil
 }
 
 func cleanupOwnedCFRoutes(link netlink.Link) error {

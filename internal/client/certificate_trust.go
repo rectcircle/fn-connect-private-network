@@ -48,7 +48,13 @@ type fnosTrustTransport struct {
 
 func newFNOSTransport(base *http.Transport) *fnosTrustTransport {
 	root, err := isrgRootCertificate()
-	return newFNOSTransportWithRoot(base, root, err)
+	transport := newFNOSTransportWithRoot(base, root, err)
+	if transport.fnos.DialContext == nil {
+		transport.fnos.DialContext = http.DefaultTransport.(*http.Transport).DialContext
+		configurePlatformTransport(transport.fnos)
+	}
+	transport.fnos.DialContext = fnosPublicDNS.wrap(transport.fnos.DialContext)
+	return transport
 }
 
 func newFNOSTransportWithRoot(base *http.Transport, root *x509.Certificate, rootErr error) *fnosTrustTransport {

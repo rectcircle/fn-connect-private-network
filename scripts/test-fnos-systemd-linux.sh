@@ -88,9 +88,9 @@ verify_upgrade_state
 privileged_pid="$(systemctl show fncpn-server-privileged.service -p MainPID --value)"
 server_pid="$(systemctl show fncpn-server.service -p MainPID --value)"
 [[ "$(awk '/^Uid:/{print $3}' "/proc/$privileged_pid/status")" = 0 ]]
-# NET_ADMIN applies WireGuard and handle policy; BPF and PERFMON load pacing.
+# Default package installs only the capabilities needed for WireGuard.
 privileged_caps="$(awk '/^CapEff:/{print $2}' "/proc/$privileged_pid/status")"
-if [[ "$privileged_caps" != 000000c000001000 ]]; then
+if [[ "$privileged_caps" != 0000000000001000 ]]; then
     echo "Unexpected privileged daemon capability mask: $privileged_caps" >&2
     exit 1
 fi

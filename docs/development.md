@@ -51,7 +51,7 @@ FPK 构建要求通过 `FNPACK` 或 `PATH` 显式提供 `fnpack`，不依赖本�
 
 从 1.1.4 起，FPK 生命周期脚本生成 `fncpn-server.service` 和
 `fncpn-server-privileged.service`。前者以 `fncpn:fncpn` 运行且不授予 capabilities；
-后者以 `root:fncpn` 运行，仅保留 `CAP_NET_ADMIN CAP_BPF CAP_PERFMON`，负责内核 WireGuard、转发、nftables 和 CF 专用 TCP 算法；应用进程不获得这些权限。
+后者以 `root:fncpn` 运行，默认只保留 `CAP_NET_ADMIN`，负责内核 WireGuard、转发和 nftables。管理员可选装 CF 专用 TCP 算法支持。应用进程不获得这些权限。
 两者启用 `NoNewPrivileges`、`ProtectSystem=strict`、`ProtectHome`、`PrivateTmp`，
 仅开放各自状态、日志和运行目录的写入。安装目录与二进制仍归 root，业务用户不可写。
 这仍是含 root 网络组件的应用，不声明为完全非 root。
@@ -1225,8 +1225,21 @@ speed.cloudflare.com；真实链路和裸测试走 NAS 鉴权接口，macOS 不�
 单次整体实验只准备一次，支持强制重选。取消回收临时进程并保留原配置。
 
 BPF 使用嵌入的 CO-RE struct_ops；安装及运行不下载或编译。初始要求 Linux 6.10+、
-BTF/struct_ops 和特权权限，不满足明确报错，不自动切换系统算法。fnOS 特权服务限定
-CAP_NET_ADMIN、CAP_BPF、CAP_PERFMON，应用服务不持有 capabilities。
+BTF/struct_ops 和特权权限。默认使用系统算法。需要专用算法时，在 NAS SSH 终端运行：
+
+```sh
+sudo -k /var/apps/fncpn/target/server/fncpn-ebpf enable --persist
+```
+
+安装器按 sudo 策略进行身份验证。加载命令把随包提供的对象固定在 `bpffs`，并启动一个 `systemd.path` 单元。原有特权服务始终只持有 `CAP_NET_ADMIN`。队列压力由短命的 systemd 服务写入独立 map，高压力信号每秒最多续期一次，三秒失效。
+随后在管理后台选择「FnCPN 专用算法」。改动基线后，执行 `sudo -k /var/apps/fncpn/target/server/fncpn-ebpf apply`，把保存值应用到内核。FnCPN 会在观察到基线变化后重建专用路由，使后续 TCP 连接使用新参数。后台显示已应用基线。首次启用可能重启特权服务，禁用时会先停止 FnCPN 并撤掉专用路由。
+`enable --persist` 同时设置开机加载，由独立的 `fncpn-ebpf-load.service` 读取已保存的基线。
+单独运行 `enable` 可在本次开机加载且不改变已有的开机加载设置。后台分别显示模块加载状态、
+开机加载设置与实际算法。开机加载异常时可在 NAS 上通过
+`sudo journalctl -b -u fncpn-ebpf-load.service` 查看原因。
+`disable` 会取消开机加载、卸载算法、移除监听并恢复系统算法；卸载 FnCPN 同样会移除开机加载单元。
+覆盖升级过程中若当前加载的对象变了，可先 `disable` 清理旧对象，再用 `enable --persist` 恢复开机加载。
+未加载或无法确认版本时，隧道继续使用系统算法。
 源码更改后执行 `BPF_CLANG=<支持 BPF 的 clang> bash scripts/build-cloudflare-tcp.sh`，
 脚本同时更新对象/源码摘要；发布检查验证摘要并编译实际 C 吞吐函数做边界回归。
 内核加载和目标 NAS 回归见 [TCP controller](../internal/cftcp/README.md)。

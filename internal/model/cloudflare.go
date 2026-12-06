@@ -76,7 +76,7 @@ func (s CloudflareTCPSettings) WithDefaults() CloudflareTCPSettings {
 		s.Customized = true
 	}
 	if s.Algorithm == "" {
-		s.Algorithm = "fncpn"
+		s.Algorithm = "system"
 	}
 	if s.Source == "" {
 		s.Source = "default"

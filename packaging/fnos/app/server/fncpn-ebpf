@@ -1,0 +1,105 @@
+#!/bin/bash
+set -euo pipefail
+
+case "$#:${1:-}:${2:-}" in
+    1:enable:|2:enable:--persist|1:apply:|1:disable:) ;;
+    *) echo "Usage: sudo -k $0 {enable [--persist]|apply|disable}" >&2; exit 2 ;;
+esac
+if [[ $EUID != 0 ]]; then
+    exec sudo -k -- "$(realpath -- "$0")" "$@"
+fi
+
+umask 077
+binary=/var/apps/fncpn/target/server/fncpn
+state=/var/apps/fncpn/etc/control/state.json
+unit_dir=/etc/systemd/system
+name=fncpn-ebpf-pressure
+boot=fncpn-ebpf-load.service
+privileged=fncpn-server-privileged.service
+server=fncpn-server.service
+exec 9>/run/lock/fncpn-ebpf.lock
+flock -x 9
+
+case "$1" in
+    enable)
+        if [[ "$(systemctl show "$privileged" -p LoadState --value)" != loaded ]]; then
+            echo "Start FnCPN in the fnOS app center first." >&2
+            exit 1
+        fi
+        "$binary" server ebpf load "$state"
+        cat > "$unit_dir/$name.path" <<UNIT
+[Unit]
+Description=Observe FnCPN Cloudflare queue pressure
+
+[Path]
+PathChanged=/run/fncpn-ebpf/events
+UNIT
+        cat > "$unit_dir/$name.service" <<UNIT
+[Unit]
+Description=Update the pinned FnCPN pressure map
+StartLimitIntervalSec=10
+StartLimitBurst=20
+
+[Service]
+Type=oneshot
+ExecStart="$binary" server ebpf pressure
+User=root
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UNIT
+        systemctl daemon-reload
+        systemctl start "$name.path"
+        # The running unit's filesystem sandbox must see the newly created directory.
+        systemctl try-restart "$privileged"
+        if [[ "${2:-}" == --persist ]]; then
+            cat > "$unit_dir/$boot" <<UNIT
+[Unit]
+Description=Load the administrator-enabled FnCPN TCP algorithm
+RequiresMountsFor=/sys/fs/bpf /var/apps/fncpn/target /var/apps/fncpn/etc
+Before=$privileged
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+ExecStart=/usr/bin/flock /run/lock/fncpn-ebpf.lock "$binary" server ebpf load "$state"
+ExecStartPost=/usr/bin/systemctl --no-block start $name.path
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+            chmod 0644 "$unit_dir/$boot"
+            systemctl daemon-reload
+            systemctl enable "$boot"
+            echo "Automatic loading at NAS startup enabled."
+        fi
+        echo "Optional algorithm loaded. Select it in the FnCPN admin page."
+        ;;
+    apply)
+        "$binary" server ebpf apply "$state"
+        ;;
+    disable)
+        if [[ -f "$unit_dir/$boot" ]]; then
+            systemctl disable --now "$boot"
+            rm -f -- "$unit_dir/$boot"
+        fi
+        was_active=false
+        if systemctl is-active --quiet "$server"; then was_active=true; fi
+        if [[ -f "$unit_dir/$name.path" ]]; then
+            systemctl stop "$name.path" "$name.service"
+        fi
+        # Stop the route owner and verify that its routes are gone before unpinning.
+        systemctl stop "$server" "$privileged"
+        "$binary" server ebpf unload
+        rm -f -- "$unit_dir/$name.path" "$unit_dir/$name.service"
+        systemctl daemon-reload
+        if "$was_active"; then systemctl start "$server"; fi
+        echo "Optional algorithm unloaded."
+        ;;
+esac

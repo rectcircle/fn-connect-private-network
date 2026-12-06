@@ -21,6 +21,43 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return result.stdout
 
+    def test_ebpf_boot_requires_explicit_opt_in_and_disable_removes_it(self):
+        source = (ROOT / 'packaging/fnos/app/server/fncpn-ebpf').read_text()
+        begin = source.index('if [[ $EUID')
+        end = source.index('umask 077', begin)
+        source = source[:begin] + source[end:]
+        source = source.replace('unit_dir=/etc/systemd/system', 'unit_dir="$FIXTURE"')
+        source = source.replace('exec 9>/run/lock/fncpn-ebpf.lock\nflock -x 9', '')
+        source = source.replace('"$binary" server ebpf', 'test_binary server ebpf')
+        with tempfile.TemporaryDirectory(prefix='fncpn-ebpf-') as tmp:
+            env = dict(os.environ, FIXTURE=tmp)
+            units = Path(tmp)
+            wrapper = r"""
+systemctl() {
+    printf '%s\n' "$*" >> "$FIXTURE/calls"
+    if [[ "$1" == show ]]; then echo loaded; fi
+    if [[ "$*" == 'is-active --quiet fncpn-server.service' ]]; then return 1; fi
+}
+test_binary() { printf 'binary %s\n' "$*" >> "$FIXTURE/calls"; }
+"""
+            def run(*args):
+                result = subprocess.run(['bash', '-c', wrapper + source, 'fncpn-ebpf', *args],
+                                        env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            boot = units / 'fncpn-ebpf-load.service'
+            run('enable')
+            self.assertFalse(boot.exists())
+            run('enable', '--persist')
+            self.assertIn('WantedBy=multi-user.target', boot.read_text())
+            self.assertIn('Before=fncpn-server-privileged.service', boot.read_text())
+            self.assertIn('enable fncpn-ebpf-load.service', (units / 'calls').read_text())
+            run('disable')
+            self.assertFalse(boot.exists())
+            calls = (units / 'calls').read_text()
+            self.assertLess(calls.index('disable --now fncpn-ebpf-load.service'),
+                            calls.index('binary server ebpf unload'))
+
     def test_units_and_path_escaping(self):
         out = self.shell(r'''
 UNIT_DIR="$FIXTURE/units"
@@ -33,7 +70,7 @@ install_units
 cat "$UNIT_DIR/$PRIVILEGED_UNIT" "$UNIT_DIR/$SERVER_UNIT"
 ''')
         self.assertIn('User=root\nGroup=fncpn', out)
-        self.assertIn('CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF CAP_PERFMON\n', out)
+        self.assertIn('CapabilityBoundingSet=CAP_NET_ADMIN\n', out)
         self.assertIn('User=fncpn\nGroup=fncpn', out)
         self.assertIn('CapabilityBoundingSet=\n', out)
         self.assertNotIn('CAP_SYS_ADMIN', out)

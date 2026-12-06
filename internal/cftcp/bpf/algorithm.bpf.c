@@ -24,8 +24,9 @@ struct tcp_congestion_ops {
  u32 flags;
  char name[16];
 } CORE;
-struct config {u32 window, rate, pressure;};
+struct config {u32 window, rate;};
 struct {int (*type)[2];int (*max_entries)[1];u32 *key;struct config *value;} policy SEC(".maps");
+struct {int (*type)[2];int (*max_entries)[1];u32 *key;u64 *value;} pressure_deadline SEC(".maps");
 static void *(*lookup)(void *,const void *)=(void *)1;
 static u64 (*now_ns)(void)=(void *)5;
 static long (*update)(void*,const void*,const void*,u64)=(void*)2;
@@ -69,8 +70,9 @@ SEC("struct_ops/cf_control") void cf_control(u64 *ctx){
  if(c->state>=2){c->invalid=1;c->last=now;return;}
  u64 dt=now-c->last;
  if(c->high)c->pressure_ns+=dt;
- u32 zero=0;struct config *cfg=lookup(&policy,&zero);
- c->high=(cfg&&cfg->pressure)||(sk->sk_sndbuf>0 && (u64)(u32)sk->sk_wmem_alloc.refs.counter*100>=(u64)(u32)sk->sk_sndbuf*80);
+ u32 zero=0;
+ u64 *pressure_until=lookup(&pressure_deadline,&zero);
+ c->high=(pressure_until&&now<*pressure_until)||(sk->sk_sndbuf>0 && (u64)(u32)sk->sk_wmem_alloc.refs.counter*100>=(u64)(u32)sk->sk_sndbuf*80);
  if(now-c->progress>1000000000ULL)c->invalid=1;
  if((s32)(ack-c->last_ack)>0){c->progress=now;c->last_ack=ack;}
  c->last=now;

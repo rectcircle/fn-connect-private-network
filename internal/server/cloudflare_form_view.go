@@ -45,8 +45,10 @@ func (s *HTTPServer) cloudflareFormPreview(w http.ResponseWriter, r *http.Reques
 		draft.TCP.Source = "default"
 	}
 	if in.Recommendation != nil {
-		if report := s.cfLastTest.Load(); report != nil && report.Stage == "recommended" && report.Settings == *in.Recommendation && draft.TCP.Algorithm == report.Settings.TCP.Algorithm && draft.TCP.WindowBytes == report.Settings.TCP.WindowBytes && draft.TCP.PacingBPS == report.Settings.TCP.PacingBPS {
+		if report := s.cfLastTest.Load(); report != nil && report.Stage == "recommended" && report.Settings == *in.Recommendation && draft.TCP.WindowBytes == report.Settings.TCP.WindowBytes && draft.TCP.PacingBPS == report.Settings.TCP.PacingBPS {
+			algorithm := draft.TCP.Algorithm
 			draft.TCP = report.Settings.TCP
+			draft.TCP.Algorithm = algorithm
 		}
 	}
 	incompatible := false

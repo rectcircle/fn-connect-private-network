@@ -174,3 +174,32 @@ func (e *fakeServerEngine) Apply(_ context.Context, plan model.ServerPlan) error
 	e.status.Active = true
 	return nil
 }
+
+func TestFNConnectIDIsReadOnlyAndServerOnly(t *testing.T) {
+	server := NewServerService(NewUnavailableServerEngine("test"))
+	reads := 0
+	server.readFNID = func(context.Context) (string, error) {
+		reads++
+		return "home-nas", nil
+	}
+	request, err := ipc.NewRequest("fn-id", MethodFNConnectID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewClientService(NewUnavailableClientEngine("test"), nil)
+	if response := client.Handle(t.Context(), request); response.OK {
+		t.Fatal("client privileged service must not accept FN Connect requests")
+	}
+	badRequest, err := ipc.NewRequest("fn-id", MethodFNConnectID, map[string]string{"path": "/another-endpoint"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := server.Handle(t.Context(), badRequest); response.OK || reads != 0 {
+		t.Fatal("query parameters must be rejected before reading FN Connect metadata")
+	}
+	response := server.Handle(t.Context(), request)
+	var id string
+	if !response.OK || reads != 1 || model.DecodeStrict(response.Result, &id) != nil || id != "home-nas" {
+		t.Fatalf("unexpected response: %+v, id = %q, reads = %d", response, id, reads)
+	}
+}

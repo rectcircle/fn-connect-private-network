@@ -716,6 +716,8 @@ func runServerProcess(
 		return model.NewError(model.ErrorInvalidArgument, "server subcommand is required", false)
 	}
 	switch arguments[0] {
+	case "ebpf":
+		return runServerEBPF(arguments[1:])
 	case "daemon":
 		return runServerDaemon(ctx, arguments[1:], environment)
 	case "privileged-daemon":

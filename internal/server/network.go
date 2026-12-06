@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"time"
 
 	dnsresolver "github.com/rectcircle/fn-connect-private-network/internal/dns"
 	"github.com/rectcircle/fn-connect-private-network/internal/ipc"
@@ -15,6 +16,14 @@ import (
 
 type IPCNetwork struct {
 	Client ipc.Client
+}
+
+func (c IPCNetwork) FNConnectID(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var id string
+	err := c.Client.Call(ctx, privileged.MethodFNConnectID, nil, &id)
+	return id, err
 }
 
 func (c IPCNetwork) Apply(

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rectcircle/fn-connect-private-network/internal/cftcp"
 	cf "github.com/rectcircle/fn-connect-private-network/internal/cloudflare"
 	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
@@ -32,13 +33,15 @@ type serverSnapshot struct {
 }
 
 type adminSnapshot struct {
-	CloudflareTest *CloudflareOptimization     `json:"cloudflareTest,omitempty"`
-	Cloudflare     model.CloudflareStatus      `json:"cloudflare"`
-	ServerVersion  string                      `json:"serverVersion"`
-	Settings       model.ServerSettings        `json:"settings"`
-	ServerAddress  string                      `json:"serverAddress"`
-	Devices        []adminDevice               `json:"devices"`
-	Network        model.ServerNetworkSnapshot `json:"network"`
+	CloudflareTCPBootLoad bool                        `json:"cloudflareTCPBootLoad,omitempty"`
+	CloudflareTCPModule   string                      `json:"cloudflareTCPModule,omitempty"`
+	CloudflareTest        *CloudflareOptimization     `json:"cloudflareTest,omitempty"`
+	Cloudflare            model.CloudflareStatus      `json:"cloudflare"`
+	ServerVersion         string                      `json:"serverVersion"`
+	Settings              model.ServerSettings        `json:"settings"`
+	ServerAddress         string                      `json:"serverAddress"`
+	Devices               []adminDevice               `json:"devices"`
+	Network               model.ServerNetworkSnapshot `json:"network"`
 }
 
 type HTTPServer struct {
@@ -59,10 +62,16 @@ type HTTPServer struct {
 }
 
 func NewHTTPHandler(service *Service, privateAPI *PrivateAPIService) *HTTPServer {
+	var readFNID func(context.Context) (string, error)
+	if network, ok := service.network.(interface {
+		FNConnectID(context.Context) (string, error)
+	}); ok {
+		readFNID = network.FNConnectID
+	}
 	server := &HTTPServer{
 		Service:    service,
 		privateAPI: privateAPI,
-		nasInfo:    newFNOSInfoReader(fnConnectSocket, fnOSGatewaySettings).read,
+		nasInfo:    newFNOSInfoReader(readFNID, fnOSGatewaySettings).read,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/admin/cloudflare/candidates", server.authenticated(true, server.cloudflareCandidates))
@@ -223,13 +232,15 @@ func (s *HTTPServer) adminSnapshot(
 			return nil, err
 		}
 		return adminSnapshot{
-			ServerVersion:  version.Current,
-			CloudflareTest: s.cfLastTest.Load(),
-			Cloudflare:     view.cloudflare,
-			Settings:       view.state.Settings,
-			ServerAddress:  serverAddress,
-			Devices:        deviceViews(view, time.Now()),
-			Network:        view.network,
+			ServerVersion:         version.Current,
+			CloudflareTCPModule:   cftcp.ManualLoadState(),
+			CloudflareTCPBootLoad: cftcp.BootLoadEnabled(),
+			CloudflareTest:        s.cfLastTest.Load(),
+			Cloudflare:            view.cloudflare,
+			Settings:              view.state.Settings,
+			ServerAddress:         serverAddress,
+			Devices:               deviceViews(view, time.Now()),
+			Network:               view.network,
 		}, nil
 	}
 	if request.URL.Query().Get("watch") != "1" {

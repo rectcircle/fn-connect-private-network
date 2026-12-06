@@ -86,6 +86,9 @@
       margin: auto; padding: 20px; color: var(--text); background: var(--surface);
       border: 1px solid var(--border); border-radius: 8px; overflow: auto;
     }
+    .ssh-command-row { display: flex; align-items: center; gap: .65rem; }
+    .ssh-command-row code { flex: 1; min-width: 0; padding: .65rem; background: var(--surface-muted, #f1f3f6); border-radius: .4rem; overflow-wrap: anywhere; user-select: text; }
+    .ssh-command-row button { flex: none; }
     dialog::backdrop { background: rgb(0 0 0 / .4); }
     dialog h2 { font-size: 16px; }
     .confirmation-refresh:not([hidden]) { display:flex; align-items:flex-start; gap:8px; line-height:1.6; margin:0 0 24px; }
@@ -280,11 +283,16 @@
 
           <h3 class="cloudflare-section-title" data-i18n="TCP 加速">TCP 加速</h3>
           <div class="cloudflare-options">
-            <label><span data-i18n="TCP 算法">TCP 算法</span><span class="cloudflare-edge-control"><select id="cloudflareAlgorithm"><option value="fncpn" data-i18n="FnCPN 专用算法">FnCPN 专用算法</option><option value="system" data-i18n="系统默认算法">系统默认算法</option></select><button type="button" id="cloudflareOptimize" title="自动配置 TCP 加速" aria-label="自动配置 TCP 加速"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 20 12-12 4 4L8 24M13 3v4M11 5h4M20 2v4M18 4h4M21 17v4M19 19h4" transform="translate(0 -2)"/></svg></button></span></label>
+            <label><span data-i18n="TCP 算法偏好">TCP 算法偏好</span><span class="cloudflare-edge-control"><select id="cloudflareAlgorithm" aria-describedby="cloudflareTCPPreferenceHint"><option id="cloudflareCustomAlgorithmOption" value="fncpn" data-i18n="FnCPN 专用算法">FnCPN 专用算法</option><option value="system" data-i18n="系统默认算法">系统默认算法</option></select><button type="button" id="cloudflareOptimize" title="自动配置 TCP 加速" aria-label="自动配置 TCP 加速"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 20 12-12 4 4L8 24M13 3v4M11 5h4M20 2v4M18 4h4M21 17v4M19 19h4" transform="translate(0 -2)"/></svg></button></span></label>
             <label><span title="这两个值是加速算法的下限，算法会根据网络情况自动调整。不了解时，保持默认即可。" data-i18n="窗口基线（MiB）">窗口基线（MiB）</span><input id="cloudflareWindow" type="number" min="0.0625" max="32" step="any" required></label>
             <label><span title="这两个值是加速算法的下限，算法会根据网络情况自动调整。不了解时，保持默认即可。" data-i18n="pacing 基线（Mbps）">pacing 基线（Mbps）</span><input id="cloudflarePacing" type="number" min="1" max="1000" step="any" required></label>
           </div>
-          <div class="cloudflare-runtime"><strong data-i18n="运行状态">运行状态</strong><p class="hint" id="cloudflareDetails" hidden></p><p class="hint" id="cloudflareTCPStatus"></p></div>
+          <p class="hint" id="cloudflareTCPPreferenceHint" data-i18n="专用算法需要管理员手动加载。未加载时，Cloudflare 隧道使用系统默认算法。">专用算法需要管理员手动加载。未加载时，Cloudflare 隧道使用系统默认算法。</p>
+          <div class="cloudflare-runtime"><strong data-i18n="运行状态">运行状态</strong><p class="hint" id="cloudflareDetails" hidden></p><p class="hint" id="cloudflareTCPStatus"></p>
+            <p class="hint" id="cloudflareTCPBootStatus" hidden></p>
+            <button type="button" id="cloudflareAlgorithmPersist" data-i18n="启用开机自动加载" hidden>启用开机自动加载</button>
+            <button type="button" id="cloudflareAlgorithmUnload" data-i18n="卸载专用算法" hidden>卸载专用算法</button>
+          </div>
           <p class="hint">改善通过 Cloudflare 从 NAS 下载数据的速度，不加速上传或其他局域网设备的流量。</p>
 
 
@@ -336,6 +344,25 @@
     <p class="hint" data-i18n="默认随机选择四个，最多十六个；超过四个会增加隧道创建频控风险。">默认随机选择四个，最多十六个；超过四个会增加隧道创建频控风险。</p>
     <div id="cloudflareIPChecks" class="cf-ip-checks"></div><p id="cloudflareIPCount" role="status"></p>
     <div class="confirmation-actions"><button type="button" id="cloudflareIPRandom" data-i18n="重新随机">重新随机</button><button type="button" id="cloudflareIPDismiss" data-i18n="取消">取消</button><button type="button" id="cloudflareIPAccept" class="primary" data-i18n="开始测试">开始测试</button></div>
+  </dialog>
+  <dialog id="cloudflareAlgorithmDialog" aria-labelledby="cloudflareAlgorithmTitle">
+    <h2 id="cloudflareAlgorithmTitle" data-i18n="加载 FnCPN 专用算法">加载 FnCPN 专用算法</h2>
+    <div id="cloudflareAlgorithmEnableInfo">
+    <p class="hint" data-i18n="加速 NAS 经 Cloudflare 隧道发出的 TCP 数据，可改善客户端下载速度。系统默认 TCP 算法保持不变。">加速 NAS 经 Cloudflare 隧道发出的 TCP 数据，可改善客户端下载速度。系统默认 TCP 算法保持不变。</p>
+    <p class="hint" data-i18n="需要 Linux 6.10 或更新版本、支持 BTF 和 TCP 拥塞控制 struct_ops 的 eBPF 内核，以及已挂载的 bpffs。首次加载可能短暂重启 FnCPN 特权服务。">需要 Linux 6.10 或更新版本、支持 BTF 和 TCP 拥塞控制 struct_ops 的 eBPF 内核，以及已挂载的 bpffs。首次加载可能短暂重启 FnCPN 特权服务。</p>
+    <p class="hint" data-i18n="以下命令会立即加载专用算法，并设置 NAS 开机时自动加载。">以下命令会立即加载专用算法，并设置 NAS 开机时自动加载。</p>
+    </div>
+    <p class="hint" id="cloudflareAlgorithmDisableInfo" data-i18n="卸载会关闭开机自动加载，并短暂中断 FnCPN 连接。恢复连接后将使用系统默认算法。" hidden>卸载会关闭开机自动加载，并短暂中断 FnCPN 连接。恢复连接后将使用系统默认算法。</p>
+    <p class="hint" data-i18n="通过 SSH 登录 NAS，以管理员身份运行以下命令，然后重新检测。">通过 SSH 登录 NAS，以管理员身份运行以下命令，然后重新检测。</p>
+    <div class="ssh-command-row">
+      <code id="cloudflareAlgorithmCommand">sudo -k /var/apps/fncpn/target/server/fncpn-ebpf enable --persist</code>
+      <button type="button" id="cloudflareAlgorithmCopy" data-i18n="复制命令">复制命令</button>
+    </div>
+    <p class="hint" id="cloudflareAlgorithmDialogStatus" role="status"></p>
+    <div class="confirmation-actions">
+      <button type="button" id="cloudflareAlgorithmDismiss" data-i18n="关闭">关闭</button>
+      <button type="button" id="cloudflareAlgorithmCheck" class="primary" data-i18n="重新检测">重新检测</button>
+    </div>
   </dialog>
   <dialog id="confirmation" aria-labelledby="confirmationTitle" aria-describedby="confirmationMessage">
     <h2 id="confirmationTitle"></h2>
@@ -944,8 +971,39 @@
   "自动选择已验证的可用入口": "Automatically select a verified available entry",
   "隧道尚未就绪或没有对应 DNS 候选": "Tunnel is not ready, or no DNS candidate is available",
   "TCP 算法": "TCP algorithm",
+  "加速 NAS 经 Cloudflare 隧道发出的 TCP 数据，可改善客户端下载速度。系统默认 TCP 算法保持不变。": "Accelerates TCP traffic sent by the NAS through the Cloudflare tunnel and can improve client download speeds. The system-wide default TCP algorithm stays the same.",
+  "需要 Linux 6.10 或更新版本、支持 BTF 和 TCP 拥塞控制 struct_ops 的 eBPF 内核，以及已挂载的 bpffs。首次加载可能短暂重启 FnCPN 特权服务。": "Requires Linux 6.10 or later, kernel support for BTF and eBPF TCP congestion-control struct_ops, and a mounted bpffs. Loading for the first time may briefly restart the FnCPN privileged service.",
+  "启用开机自动加载": "Enable automatic loading at startup",
+  "卸载专用算法": "Unload custom algorithm",
+  "以下命令会立即加载专用算法，并设置 NAS 开机时自动加载。": "This command loads the custom algorithm now and enables automatic loading at NAS startup.",
+  "卸载会关闭开机自动加载，并短暂中断 FnCPN 连接。恢复连接后将使用系统默认算法。": "Unloading disables automatic loading and briefly interrupts FnCPN connections. The system default algorithm is used when they reconnect.",
+  "开机自动加载已开启": "Automatic loading at startup is enabled",
+  "开机自动加载已开启，模块未就绪": "Automatic loading is enabled, but the module is not ready",
+  "开机自动加载已关闭": "Automatic loading at startup is disabled",
+  "尚未确认卸载，请检查 SSH 命令的执行结果。": "Unloading has not been confirmed. Check the result of the SSH command.",
+  "尚未确认模块加载并启用开机自动加载，请检查 SSH 命令的执行结果。": "Loading and automatic startup have not been confirmed. Check the result of the SSH command.",
+  "加载 FnCPN 专用算法": "Load the FnCPN custom algorithm",
+  "通过 SSH 登录 NAS，以管理员身份运行以下命令，然后重新检测。": "Connect to your NAS over SSH, run this command as an administrator, then check again.",
+  "复制命令": "Copy command",
+  "命令已复制": "Command copied",
+  "请手动复制已选中的命令。": "Copy the selected command manually.",
+  "FnCPN 专用算法（未加载）": "FnCPN custom algorithm (not loaded)",
+  "TCP 算法偏好": "TCP algorithm preference",
+  "专用算法需要管理员手动加载。未加载时，Cloudflare 隧道使用系统默认算法。": "An administrator must load the custom algorithm manually. Until it is loaded, the Cloudflare tunnel uses the system default algorithm.",
   "FnCPN 专用算法": "FnCPN custom algorithm",
   "系统默认算法": "System default algorithm",
+  "初始基线（未校准）": "Initial baseline (uncalibrated)",
+  "手动基线": "Manual baseline",
+  "测试校准": "Test-calibrated baseline",
+  "未校准": "Uncalibrated",
+  "实际算法：{0}": "Active algorithm: {0}",
+  "尚未核验": "Not yet verified",
+  "当前已采样连接最大目标：{0} MiB / {1} Mbps": "Highest target among sampled connections: {0} MiB / {1} Mbps",
+  "专用算法未加载或需要重新加载。请在 NAS 上使用 sudo 运行 fncpn-ebpf enable。": "The custom algorithm is not loaded or needs to be reloaded. Run fncpn-ebpf enable with sudo on the NAS.",
+  "已保存的 TCP 基线尚未应用。请在 NAS 上使用 sudo 运行 fncpn-ebpf apply。": "The saved TCP baseline has not been applied. Run fncpn-ebpf apply with sudo on the NAS.",
+  "专用算法已加载": "Custom algorithm loaded",
+  "专用算法未加载": "Custom algorithm not loaded",
+  "专用算法需要重新加载": "Custom algorithm needs to be reloaded",
   "窗口基线（MiB）": "Window baseline (MiB)",
   "pacing 基线（Mbps）": "Pacing baseline (Mbps)",
   "测试并自动配置": "Test and configure automatically",
@@ -1348,7 +1406,14 @@
     }
     function normalizeCloudflare(settings) { return settings; }
     let cfResetDraft=false, cfRecommendationDraft=null, cfFormView=null, cfFormPending=false, cfFormGeneration=0;
-    function readCloudflareForm(){return {enabled:byId('cloudflareEnabled').checked,protocol:byId('cloudflareProtocol').value,ipVersion:byId('cloudflareIPVersion').value,edgeIP:byId('cloudflareEdgeIP').value||'',tcp:{algorithm:byId('cloudflareAlgorithm').value,windowBytes:Math.round(Number(byId('cloudflareWindow').value)*1048576),pacingBps:Math.round(Number(byId('cloudflarePacing').value)*125000)}};}
+    let cfAlgorithmDraft=null, cfModuleLoaded=false, cfRuntimeAlgorithm='', cfBootLoad=false, cfAlgorithmAction='enable';
+    function renderCFAlgorithm() {
+      byId('cloudflareCustomAlgorithmOption').textContent = t(cfModuleLoaded ? 'FnCPN 专用算法' : 'FnCPN 专用算法（未加载）');
+      byId('cloudflareAlgorithm').value = cfModuleLoaded
+        ? (cfAlgorithmDraft ?? (cfRuntimeAlgorithm || savedCloudflare?.tcp.algorithm || 'system'))
+        : 'system';
+    }
+    function readCloudflareForm(){return {enabled:byId('cloudflareEnabled').checked,protocol:byId('cloudflareProtocol').value,ipVersion:byId('cloudflareIPVersion').value,edgeIP:byId('cloudflareEdgeIP').value||'',tcp:{algorithm:cfAlgorithmDraft ?? savedCloudflare.tcp.algorithm,windowBytes:Math.round(Number(byId('cloudflareWindow').value)*1048576),pacingBps:Math.round(Number(byId('cloudflarePacing').value)*125000)}};}
     function cloudflareDirty(){return cfFormPending||Boolean(cfFormView?.dirty);}
     async function previewCFForm(){return api('/api/v1/admin/cloudflare/form-preview',{method:'POST',body:JSON.stringify({settings:readCloudflareForm(),reset:cfResetDraft,recommendation:cfRecommendationDraft})});}
     async function updateCloudflareForm(){
@@ -1360,7 +1425,7 @@
         byId('cloudflareOptimizeAll').disabled=cfOptimizationAbort?false:(cloudflareSaving||!view.connectionEditable);
         byId('cloudflareOptimizeAll').textContent=t(cfOptimizationAbort?'取消测试':'一键自动配置');
         byId('cloudflareEdgeIP').disabled=cfRefreshing||cloudflareSaving||!view.connectionEditable;
-        for(const id of ['cloudflareWindow','cloudflarePacing'])byId(id).disabled=cloudflareSaving||!view.baselineEditable;
+        for(const id of ['cloudflareWindow','cloudflarePacing'])byId(id).disabled=cloudflareSaving||!view.baselineEditable||byId('cloudflareAlgorithm').value!=='fncpn';
         byId('cloudflareRefreshIPs').disabled=cfRefreshing||cloudflareSaving||!view.connectionEditable;
         byId('cloudflareCheckIPv6').disabled=cloudflareSaving;
         byId('cloudflareReset').disabled=cloudflareSaving||cfRefreshing;
@@ -1379,7 +1444,7 @@
       byId('cloudflareProtocol').value = savedCloudflare.protocol;
       byId('cloudflareIPVersion').value = savedCloudflare.ipVersion;
       setCFIPChoices(cfCandidates, savedCloudflare.edgeMode==='manual'?savedCloudflare.edgeIP:'');
-      byId('cloudflareAlgorithm').value = savedCloudflare.tcp.algorithm;
+      cfAlgorithmDraft=null;renderCFAlgorithm();
       byId('cloudflareWindow').value = savedCloudflare.tcp.windowBytes / 1048576;
       byId('cloudflarePacing').value = savedCloudflare.tcp.pacingBps * 8 / 1000000;
       updateCloudflareForm();
@@ -1393,6 +1458,19 @@
       if(!cfCandidatesLoaded){cfCandidatesLoaded=true;refreshCFIPs();}
     }
     function renderSnapshot(snapshot) {
+        cfModuleLoaded=snapshot.cloudflareTCPModule==='loaded';
+        cfBootLoad=snapshot.cloudflareTCPBootLoad===true;
+        const bootStatus=byId('cloudflareTCPBootStatus');
+        bootStatus.hidden=!snapshot.cloudflareTCPModule;
+        bootStatus.textContent=t(cfBootLoad
+          ? (cfModuleLoaded ? '开机自动加载已开启' : '开机自动加载已开启，模块未就绪')
+          : '开机自动加载已关闭');
+        byId('cloudflareAlgorithmPersist').hidden=!cfModuleLoaded||cfBootLoad;
+        byId('cloudflareAlgorithmUnload').hidden=!cfBootLoad&&(!snapshot.cloudflareTCPModule||snapshot.cloudflareTCPModule==='not-loaded');
+        const runtimeTCP=snapshot.cloudflare?.tcp;
+        cfRuntimeAlgorithm=runtimeTCP?.state==='ready' ? runtimeTCP.algorithm : '';
+        if (!cfModuleLoaded && cfAlgorithmDraft==='fncpn') cfAlgorithmDraft=null;
+        renderCFAlgorithm();
         syncCloudflareForm(snapshot.settings);
         const active = Boolean(snapshot.network?.fresh && snapshot.network?.network?.active &&
           !snapshot.network?.network?.degraded);
@@ -1407,8 +1485,8 @@
         byId('port').textContent = snapshot.settings.listenPort;
         currentOverlay = snapshot.settings.overlayCIDR;
         const cf=snapshot.cloudflare||{};cfActualFamily=cf.ipVersion||'4';for(const sample of snapshot.cloudflareTest?.samples||[])if(sample.tunnelIP&&sample.location&&!cfLocations.has(sample.tunnelIP))cfLocations.set(sample.tunnelIP,{location:sample.location,current:false});for(const row of cfLocations.values())row.current=false;if(cf.edgeIP&&(cf.edgeLocations||[]).length){cfLocations.set(cf.edgeIP,{location:cf.edgeLocations.join(', '),current:true});setCFIPChoices(cfCandidates,byId('cloudflareEdgeIP').value);}
-        const tcp=cf.tcp||{};const source={default:'初始基线（未校准）',manual:'手动基线',calibrated:'测试校准'}[snapshot.settings.cloudflare?.tcp?.source]||'未校准';
-        byId('cloudflareTCPStatus').textContent = source + ' · 实际算法：' + (tcp.state==='ready' ? (tcp.algorithm==='fncpn'?'FnCPN 专用算法':'系统默认算法') : '尚未核验') + (tcp.error?' · '+tcp.error:'');if(tcp.sampledConnections>0){byId('cloudflareTCPStatus').textContent+=' · 当前已采样连接最大目标：'+(tcp.maxTargetWindow/1048576).toFixed(2)+' MiB / '+(tcp.maxTargetPacing*8/1000000).toFixed(2)+' Mbps';}const cfStates={disabled:'已关闭',idle:'待使用',starting:'正在启动',ready:'已就绪',reconnecting:'正在重新连接',failed:'启动失败'};byId('cloudflareState').textContent=t(cfStates[cf.state]||'待使用');byId('cloudflareState').dataset.state=cf.state||'idle';const cfDetails=[cf.relayUrl,cf.edgeIP?cfIPLabel(cf.edgeIP):'',cf.protocol,cf.ipVersion,cf.version,cf.lastError?.message,cf.lastError?.detail].filter(Boolean).join(' · ');byId('cloudflareDetails').textContent=cfDetails;byId('cloudflareDetails').hidden=!cfDetails;
+        const tcp=cf.tcp||{};const moduleState={loaded:'专用算法已加载','not-loaded':'专用算法未加载',unavailable:'专用算法需要重新加载'}[snapshot.cloudflareTCPModule];const source={default:'初始基线（未校准）',manual:'手动基线',calibrated:'测试校准'}[snapshot.settings.cloudflare?.tcp?.source]||'未校准';
+        byId('cloudflareTCPStatus').textContent = [moduleState && t(moduleState), t(source), t('实际算法：{0}', t(tcp.state === 'ready' ? (tcp.algorithm === 'fncpn' ? 'FnCPN 专用算法' : '系统默认算法') : '尚未核验')), tcp.error && t(tcp.error)].filter(Boolean).join(' · ');if(tcp.state==='ready'&&tcp.algorithm==='fncpn'){byId('cloudflareTCPStatus').textContent+=' · '+t('已应用')+' '+(tcp.windowBytes/1048576).toFixed(2)+' MiB / '+(tcp.pacingBps*8/1000000).toFixed(2)+' Mbps';}if(tcp.sampledConnections>0){byId('cloudflareTCPStatus').textContent+=' · '+t('当前已采样连接最大目标：{0} MiB / {1} Mbps', (tcp.maxTargetWindow/1048576).toFixed(2), (tcp.maxTargetPacing*8/1000000).toFixed(2));}const cfStates={disabled:'已关闭',idle:'待使用',starting:'正在启动',ready:'已就绪',reconnecting:'正在重新连接',failed:'启动失败'};byId('cloudflareState').textContent=t(cfStates[cf.state]||'待使用');byId('cloudflareState').dataset.state=cf.state||'idle';const cfDetails=[cf.relayUrl,cf.edgeIP?cfIPLabel(cf.edgeIP):'',cf.protocol,cf.ipVersion,cf.version,cf.lastError?.message,cf.lastError?.detail].filter(Boolean).join(' · ');byId('cloudflareDetails').textContent=cfDetails;byId('cloudflareDetails').hidden=!cfDetails;
  const devices = snapshot.devices || [];
         currentDevices = devices;
         devicesFresh = active;
@@ -1618,13 +1696,75 @@
         controls.forEach(control => { control.disabled = false; });
       }
     });
-    for (const id of ['cloudflareEnabled','cloudflareProtocol','cloudflareIPVersion','cloudflareEdgeIP','cloudflareAlgorithm','cloudflareWindow','cloudflarePacing']) {
+    for (const id of ['cloudflareEnabled','cloudflareProtocol','cloudflareIPVersion','cloudflareEdgeIP','cloudflareWindow','cloudflarePacing']) {
       for(const event of ['input','change'])byId(id).addEventListener(event, () => {
         cloudflareSaveNote = '';
         byId('cloudflareError').textContent = '';
         updateCloudflareForm();
       });
     }
+    byId('cloudflareAlgorithm').addEventListener('change', () => {
+      const algorithm=byId('cloudflareAlgorithm').value;
+      if (algorithm==='fncpn' && !cfModuleLoaded) {
+        renderCFAlgorithm();
+        openCFAlgorithmGuide('enable');
+        return;
+      }
+      cfAlgorithmDraft=algorithm;
+      cloudflareSaveNote='';
+      updateCloudflareForm();
+    });
+    function openCFAlgorithmGuide(action) {
+      cfAlgorithmAction=action;
+      const unload=action==='disable';
+      byId('cloudflareAlgorithmTitle').textContent=t(unload?'卸载专用算法':'加载 FnCPN 专用算法');
+      byId('cloudflareAlgorithmEnableInfo').hidden=unload;
+      byId('cloudflareAlgorithmDisableInfo').hidden=!unload;
+      byId('cloudflareAlgorithmCommand').textContent='sudo -k /var/apps/fncpn/target/server/fncpn-ebpf '+(unload?'disable':'enable --persist');
+      byId('cloudflareAlgorithmDialogStatus').textContent='';
+      byId('cloudflareAlgorithmDialog').showModal();
+    }
+    byId('cloudflareAlgorithmPersist').addEventListener('click',()=>openCFAlgorithmGuide('enable'));
+    byId('cloudflareAlgorithmUnload').addEventListener('click',()=>openCFAlgorithmGuide('disable'));
+    byId('cloudflareAlgorithmDismiss').addEventListener('click',()=>byId('cloudflareAlgorithmDialog').close());
+    byId('cloudflareAlgorithmCopy').addEventListener('click',async()=>{
+      const field=byId('cloudflareAlgorithmCommand');
+      const status=byId('cloudflareAlgorithmDialogStatus');
+      try {
+        await navigator.clipboard.writeText(field.textContent);
+        status.textContent=t('命令已复制');
+      } catch (_) {
+        const range=document.createRange();
+        range.selectNodeContents(field);
+        const selection=window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (document.execCommand?.('copy')) {
+          status.textContent=t('命令已复制');
+          return;
+        }
+        status.textContent=t('请手动复制已选中的命令。');
+      }
+    });
+    byId('cloudflareAlgorithmCheck').addEventListener('click',async()=>{
+      const button=byId('cloudflareAlgorithmCheck');
+      const status=byId('cloudflareAlgorithmDialogStatus');
+      button.disabled=true;
+      try {
+        const snapshot=await fetchSnapshot();
+        if(snapshot)renderSnapshot(snapshot);
+        const unloading=cfAlgorithmAction==='disable';
+        const done=unloading ? snapshot?.cloudflareTCPModule==='not-loaded'&&!cfBootLoad : cfModuleLoaded&&cfBootLoad;
+        if(done)byId('cloudflareAlgorithmDialog').close();
+        else status.textContent=t(unloading
+          ? '尚未确认卸载，请检查 SSH 命令的执行结果。'
+          : '尚未确认模块加载并启用开机自动加载，请检查 SSH 命令的执行结果。');
+      } catch(error) {
+        status.textContent=error.message;
+      } finally {
+        button.disabled=false;
+      }
+    });
     byId('cloudflareCancel').addEventListener('click', () => {
       cloudflareSaveNote = '';
       byId('cloudflareError').textContent = '';
@@ -1759,7 +1899,7 @@
     byId('cloudflareReset').addEventListener('click',()=>{
       const defaults=cfFormView?.defaults;if(!defaults)return;byId('cloudflareProtocol').value=defaults.protocol;byId('cloudflareIPVersion').value=defaults.ipVersion;
       ++cfRefreshGeneration;cfCandidates=[];setCFIPChoices([],'');
-      byId('cloudflareAlgorithm').value=defaults.tcp.algorithm;byId('cloudflareWindow').value=defaults.tcp.windowBytes/1048576;byId('cloudflarePacing').value=defaults.tcp.pacingBps/125000;
+      cfAlgorithmDraft=defaults.tcp.algorithm;renderCFAlgorithm();byId('cloudflareWindow').value=defaults.tcp.windowBytes/1048576;byId('cloudflarePacing').value=defaults.tcp.pacingBps/125000;
       cfResetDraft=true;cfRecommendationDraft=null;updateCloudflareForm();
     });
     let cfOptimizationAbort=null, cfIPDialogResolve=null;
@@ -1792,7 +1932,8 @@
       byId('cloudflareIPVersion').value=next.ipVersion;
 
       setCFIPChoices(cfCandidates,next.edgeMode==='manual'?next.edgeIP:'');
-      byId('cloudflareAlgorithm').value=next.tcp.algorithm;
+      cfAlgorithmDraft=next.tcp.algorithm==='fncpn'&&!cfModuleLoaded ? null : next.tcp.algorithm;
+      renderCFAlgorithm();
       byId('cloudflareWindow').value=next.tcp.windowBytes/1048576;
       byId('cloudflarePacing').value=next.tcp.pacingBps*8/1000000;
       updateCloudflareForm();

@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	MethodFNConnectID    = "fn-connect-id"
 	MethodStatus         = "status"
 	MethodWatchLifecycle = "watch-lifecycle"
 	MethodApply          = "apply"
@@ -127,6 +128,7 @@ type Service[NetworkStatus, StatusEnvelope any] struct {
 	engine        lifecycleEngine
 	apply         applyFunc
 	networkStatus func() NetworkStatus
+	readFNID      func(context.Context) (string, error)
 	status        func() StatusEnvelope
 	changes       *notify.Change
 }
@@ -209,8 +211,9 @@ func NewServerService(
 	engine ServerEngine,
 ) *Service[model.ServerPrivilegedStatus, ServerStatus] {
 	return &Service[model.ServerPrivilegedStatus, ServerStatus]{
-		engine:  engine,
-		changes: notify.New(),
+		readFNID: NewFNConnectIDReader(fnConnectSocket),
+		engine:   engine,
+		changes:  notify.New(),
 		apply: func(ctx context.Context, request ipc.Request) error {
 			plan, err := ipc.DecodeParams[model.ServerPlan](request)
 			if err != nil {
@@ -248,6 +251,18 @@ func (s *Service[NetworkStatus, StatusEnvelope]) Handle(
 	request ipc.Request,
 ) ipc.Response {
 	switch request.Method {
+	case MethodFNConnectID:
+		if s.readFNID == nil {
+			break
+		}
+		if _, err := ipc.DecodeParams[struct{}](request); err != nil {
+			return ipc.Failure(request.ID, err)
+		}
+		id, err := s.readFNID(ctx)
+		if err != nil {
+			return ipc.Failure(request.ID, model.NewError(model.ErrorUnavailable, "FN Connect ID unavailable", true))
+		}
+		return ipc.Success(request.ID, id)
 	case "cloudflare-policy":
 		engine, ok := s.engine.(interface {
 			CloudflarePolicy(context.Context, model.CloudflarePolicy) (model.CloudflareTCPStatus, error)
@@ -289,16 +304,8 @@ func (s *Service[NetworkStatus, StatusEnvelope]) Handle(
 		}
 		s.changes.Notify()
 		return ipc.Success(request.ID, s.networkStatus())
-	default:
-		return ipc.Failure(
-			request.ID,
-			model.NewError(
-				model.ErrorInvalidArgument,
-				"unsupported privileged method",
-				false,
-			),
-		)
 	}
+	return ipc.Failure(request.ID, model.NewError(model.ErrorInvalidArgument, "unsupported privileged method", false))
 }
 
 func (s *ClientService) WithDNSRules(rules *DNSRules) *ClientService { s.dns = rules; return s }

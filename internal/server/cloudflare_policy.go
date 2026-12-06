@@ -154,7 +154,11 @@ func (s *Service) UpdateNetworks(ctx context.Context, update NetworkUpdate) (mod
 		needsPolicy = true
 	}
 	if needsPolicy {
-		if _, err := s.applyCloudflarePolicy(ctx, next, true); err != nil {
+		status, err := s.applyCloudflarePolicy(ctx, next, true)
+		if err == nil && next.Enabled && next.TCP != previous.TCP && next.TCP.Algorithm == "fncpn" && status.Algorithm == "system" && status.Error != "" {
+			err = model.NewError(model.ErrorUnavailable, status.Error, false)
+		}
+		if err != nil {
 			s.cfOverride.Store(&previous)
 			restore, stop := context.WithTimeout(context.Background(), 10*time.Second)
 			defer stop()

@@ -1,7 +1,6 @@
 # Cloudflare TCP controller
 
-The privileged fnOS helper registers the embedded CO-RE `tcp_congestion_ops`
-implementation. It never changes the system default congestion algorithm.
+An administrator-run command pins the embedded CO-RE `tcp_congestion_ops` implementation in bpffs. A separate systemd oneshot updates the expiring pressure map. The ordinary privileged service retains only CAP_NET_ADMIN. It never changes the system default congestion algorithm.
 The server identifies active CF relay UDP sockets; the helper resolves those
 ports against authenticated WireGuard peer endpoints. Only corresponding owned
 WireGuard IPv4 host routes select `fncpn_cf`. Route changes terminate matching
@@ -10,7 +9,7 @@ removes the route policy. Recovery removes stale owned routes and sockets.
 
 The initial supported kernel contract is Linux 6.10+ with BTF, BPF struct_ops,
 TCP congestion-control struct_ops and privileged BPF loading. Unsupported
-kernels or denied loading fail explicitly; no automatic system-algorithm fallback.
+kernels or denied loading cause the manual command to fail. The tunnel uses the system algorithm when the expected pinned program is unavailable.
 Actual compatibility must be verified on each supported fnOS kernel. The embedded
 object is little-endian and shared by Linux AMD64/ARM64; target field offsets are
 resolved from the running kernel BTF.
