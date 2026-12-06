@@ -25,6 +25,11 @@ def install(profile, packages, reinstall=False):
         run('apt-get', 'install', '-y', '--no-install-recommends', *(['--reinstall'] if reinstall else []), *names)
     elif profile['format'] == 'rpm':
         if profile['osID'].startswith('opensuse'):
+            # Tumbleweed's base image may supply awk via busybox, which conflicts
+            # with the gawk provider required when installing xvfb-run.
+            if profile['osID'] == 'opensuse-tumbleweed' and subprocess.run(
+                    ['rpm', '-q', 'busybox-gawk'], stdout=subprocess.DEVNULL).returncode == 0:
+                run('zypper', '--non-interactive', 'install', '--no-recommends', '--force-resolution', 'gawk')
             run('zypper', '--non-interactive', 'install', '--no-recommends', *(['--force'] if reinstall else []), *names)
         else:
             run('dnf', 'reinstall' if reinstall else 'install', '-y', '--setopt=localpkg_gpgcheck=True', '--setopt=install_weak_deps=False', *names)

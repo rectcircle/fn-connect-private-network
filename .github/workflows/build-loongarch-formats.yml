@@ -113,8 +113,11 @@ jobs:
         run: |
           npm --prefix apps/shared/wails/frontend ci
           npm --prefix apps/shared/wails/frontend run build
+          nfpm_version=v2.40.0
+          # The old RPM writer emits Headeri18ntable as a scalar string.
+          if [[ "$TARGET" == rpm* ]]; then nfpm_version=v2.48.0; fi
           for attempt in 1 2 3; do
-            GOOS=linux GOARCH=loong64 CGO_ENABLED=0 GOBIN='' go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.40.0 && break
+            GOOS=linux GOARCH=loong64 CGO_ENABLED=0 GOBIN='' go install "github.com/goreleaser/nfpm/v2/cmd/nfpm@$nfpm_version" && break
             test "$attempt" != 3 || exit 1
           done
           mkdir -p "$RUNNER_TEMP/format-tools"
