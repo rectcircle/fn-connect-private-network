@@ -110,7 +110,7 @@ footer{border-top:1px solid var(--line)}
 .menu-toggle{display:none;padding:9px;min-width:38px}
 .menu-toggle span{display:block;width:18px;height:1.5px;margin:3px auto;background:currentColor}
 @media(max-width:700px){
-.header{height:68px;padding:0 18px}.header-actions{gap:9px}.menu-toggle{display:block}.header nav{display:none;position:absolute;top:calc(100% - 1px);left:0;right:0;padding:10px 20px 18px;background:var(--paper);border-bottom:1px solid var(--line);box-shadow:0 12px 18px #172f5810;flex-direction:column;gap:0}.header nav.is-open{display:flex}.header nav a{padding:12px 4px;border-top:1px solid var(--line)}.nav-download{font-size:10px;padding-bottom:5px}.nav-download span{margin-left:5px}.brand{font-size:20px}.brand img{width:28px;height:28px}}
+.header{height:68px;padding:0 18px}.header-actions{gap:9px}.menu-toggle{display:block}.header nav{display:none;position:absolute;top:calc(100% - 1px);left:0;right:0;padding:10px 20px 18px;background:var(--paper);border-bottom:1px solid var(--line);box-shadow:0 12px 18px #172f5810;flex-direction:column;gap:0}.header nav.is-open{display:flex}.header nav a{padding:12px 4px;border-top:1px solid var(--line)}.nav-download{font-size:10px;padding-bottom:5px}.nav-download span{margin-left:5px}.brand{font-size:20px}.brand img{width:24px;height:24px}}
 @media(max-width:370px){.header{padding:0 12px}.header-actions{gap:6px}.nav-download{font-size:9px}.brand{gap:6px}.brand span{display:none}}
 
 /* Keep compact header controls visually quiet while retaining comfortable hit areas. */
@@ -172,10 +172,10 @@ html[lang="en"] .download-mirror{display:none}
 .download-title>p{margin:0;font-size:14px}
 .download-card{border:1px solid #c8d8ee;border-radius:10px;background:#f8fbff;padding:26px 30px}
 .download-step{font:10px monospace;letter-spacing:1.5px;color:var(--muted);margin-bottom:16px}
-.server-download-content{display:flex;align-items:center;justify-content:space-between;gap:24px}
+
 .server-download h3{font-size:22px;margin:0}
 .server-download p{font-size:12px;margin:7px 0 0}
-.server-download .button{white-space:nowrap;padding:13px 24px}
+
 .client-download{margin-top:18px}
 .client-heading{font-size:22px;margin:0 0 20px}
 .download-tabs{display:flex;flex-wrap:nowrap;gap:2px;min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;border-bottom:1px solid #c8d8ee;margin-bottom:25px;--fade-left:0px;--fade-right:0px;-webkit-mask-image:linear-gradient(to right,transparent,#000 var(--fade-left),#000 calc(100% - var(--fade-right)),transparent);mask-image:linear-gradient(to right,transparent,#000 var(--fade-left),#000 calc(100% - var(--fade-right)),transparent)}
@@ -206,7 +206,7 @@ html[lang="en"] .download-mirror{display:none}
  .download{padding:30px 20px;scroll-margin-top:84px}
  .download-title h2{font-size:30px;letter-spacing:-1px}
  .download-card{padding:22px 18px}
- .server-download-content{align-items:flex-start;flex-direction:column;gap:18px}
+
  .download-tabs{margin-bottom:22px}
  .download-tabs button{padding:6px 8px;font-size:12px}
  .download-panel{min-height:0}
@@ -226,9 +226,9 @@ html[lang="en"] .download-mirror{display:none}
 .download-title .support-note{font-size:11px;line-height:1.7;max-width:300px;margin:12px 0 0}
 .download-installations{min-width:0}
 .download-card{padding:24px}
-.server-download-content{gap:16px}
+
 .server-download h3,.client-heading{font-size:20px}
-.server-download .button{padding:12px 18px}
+
 .download-tabs button{padding:6px 8px;font-size:13px}
 .download-options .brew code{font-size:11px;padding:14px}
 .download-options .brew button{min-width:48px}
@@ -252,3 +252,20 @@ html[lang="en"] .download-mirror{display:none}
 .download-tab-arrow:hover{background:#edf3fe}
 .download-tab-arrow:focus-visible{outline:2px solid #347deb;outline-offset:-2px}
 .download-tab-arrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+.server-download{padding-block:18px}
+.server-download .download-step{margin-bottom:10px}
+.app-center-install{margin-top:10px;padding:10px 13px;border-left:3px solid var(--accent);border-radius:0 6px 6px 0;background:#eaf2ff}
+.app-center-install h4{margin:0;color:var(--ink);font-size:14px;font-weight:650}
+.server-download .app-center-install p{margin-top:3px;font-size:13px}
+.app-center-install strong{color:var(--ink)}
+.server-download-footer{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:5px 16px;margin-top:9px}
+.server-download-footer p{margin:0}
+.server-download-footer .text-link{padding-bottom:2px}
+
+.app-center-search{display:inline-flex;align-items:center;gap:4px;vertical-align:baseline}
+.app-center-copy{position:relative;width:24px;height:24px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--ink);cursor:pointer}
+.app-center-copy:hover{background:#dae8fc}
+.app-center-copy::before,.app-center-copy::after{content:"";position:absolute;width:7px;height:8px;border:1px solid currentColor;border-radius:2px}
+.app-center-copy::before{left:7px;top:6px}
+.app-center-copy::after{left:10px;top:9px;background:#eaf2ff}
