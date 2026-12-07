@@ -38,6 +38,17 @@ macOS 两种 UI 共用应用标识、固定安装路径和安装维护流程，�
 只构建 App 可使用 `build-native-macos.sh` 或 `build-wails-macos.sh`，详见
 [Wails 构建](#macos-wails-ui)。
 
+使用 `fnpack 1.3.4` 时，本地调试可显式设置 `FNOS_UNSIGNED=1`。使用已导入的
+开发者证书打包时直接运行 `./scripts/build-fpk.sh`，也可传入私钥和证书文件路径：
+
+```bash
+FNOS_SIGNING_KEY="$HOME/.fnos/signing/developer.key" \
+FNOS_SIGNING_CERT="$HOME/.fnos/signing/developer.crt" \
+./scripts/build-fpk.sh
+```
+
+正式构建必须显式传入这两个路径，并核对生成的 FPK 包含签名、校验清单和指定的开发者证书。
+
 FPK 构建要求通过 `FNPACK` 或 `PATH` 显式提供 `fnpack`，不依赖本地 PoC 文件。
 首次初始化默认使用 `10.253.203.0/24` 和 `54789/UDP`；冲突时
 服务端保持管理页面可用，由管理员修改后重试。
@@ -987,14 +998,14 @@ APK/IPA 由手动或草稿发布构建，避免同一提交重复打包；iOS PR
 PR 新提交取消旧检查；发布调用不自动取消。平台源码间的更细路径过滤暂不启用，以保留共享 Go 的跨平台覆盖。
 
 草稿发布在候选 SHA 校验后并行运行各平台及 Nix 验收，不再将 Nix 依赖检查作为其他平台前置。
-macOS/fnOS 的完整检查和构建提前并行；产物及 `macos-fnos-build.json` 记录原生工具链、版本和 commit。
+macOS 和 fnOS 分别构建；既有 `macos-fnos-build.json` 记录 macOS 原生工具链、版本和 commit。
 最终 Linux 汇总任务只下载候选、验证同 commit 清单并上传/复核草稿，保留原 macOS 工具链元数据，不重新构建。
 Linux 矩阵中的通用脚本/前端回归只执行一次，各基线的原生 Go、UI、链接和发行版运行验收继续保留。
 公开入口继续下载、复核原草稿，不重建、不覆盖公开产物。
 调整发布编排时可手动设置 `artifacts_only=true`：运行完整候选构建与验收，仅上传 Actions artifact，
 不上传、覆盖或公开 GitHub Release；不得与 `publish=true` 同时使用。
 
-流水线固定 Go 1.27.1、Node 22.14.0 和 fnpack 1.2.3（下载验证 SHA256）。macOS/fnOS 与 iOS 分别使用工作流指定的 Xcode/SDK，macOS 发布使用 Apple Silicon runner；实际工具版本写入构建清单，临时目录按构建随机隔离。
+流水线固定 Go 1.27.1、Node 22.14.0 和 fnpack 1.3.4（下载验证 SHA256）。macOS/fnOS 与 iOS 分别使用工作流指定的 Xcode/SDK，macOS 发布使用 Apple Silicon runner；实际工具版本写入构建清单，临时目录按构建随机隔离。
 本地首发环境可能不同，发布清单记录实际工具版本；两端同一 commit 不等于构建字节可复现。
 
 1. 更新 `internal/version/VERSION`（纯数字 `MAJOR.MINOR.PATCH`）、同步模板、更新 CHANGELOG，提交代码。
@@ -1019,6 +1030,27 @@ macOS、Windows、fnOS 安装包命名使用小写 `fncpn-<version>-<os>-<arch>[
 已公开安装包不改名，Homebrew 生成器支持历史文件名。
 
 macOS 发布在 Apple Silicon runner 上构建 arm64 和 x64 两套 PKG，Swift 使用 `arm64`/`x86_64` target，Go 使用 `arm64`/`amd64` 并指定 cgo clang 架构。打包前校验 App 和 helper 的 Mach-O 架构。Intel 原生运行验证仍需 Intel Mac，不以交叉构建代替实机验收。
+
+### fnOS 签名与应用中心更新
+
+`release.yml` 的 fnOS 构建任务使用 GitHub Environment `fnos-release`。该环境只允许
+从 `main` 运行，签名任务还会检查候选 commit 已进入 `main`。私钥与证书以 PEM 原文
+分别存为环境 Secret `FNOS_SIGNING_KEY_PEM`、`FNOS_SIGNING_CERT_PEM`。仅打包步骤
+把它们写入 runner 临时目录，退出时清理。
+
+申请或轮换证书时，按 [飞牛应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)
+提交 CSR，下载新证书后从本地开发者签名目录更新 Secrets：
+
+```bash
+gh secret set FNOS_SIGNING_KEY_PEM --env fnos-release < "$HOME/.fnos/signing/developer.key"
+gh secret set FNOS_SIGNING_CERT_PEM --env fnos-release < "$HOME/.fnos/signing/developer.crt"
+```
+
+草稿构建产出的 x64 和 ARM64 签名 FPK 进入现有发布清单及 SHA-256 校验流程。
+公开 GitHub Release 时继续复用已验证的草稿产物。验收时使用最终签名包验证安装、
+从上一个商店正式版升级及卸载；在飞牛开发者中心创建新版本，上传通过验收的同一批包，
+提交审核，审核通过后在开发者中心发布上线。
+[飞牛上架流程](https://developer.fnnas.com/docs/quick-started/publish-application/)
 
 ### 夸克网盘国内镜像
 

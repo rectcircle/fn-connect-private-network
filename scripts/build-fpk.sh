@@ -27,6 +27,35 @@ resolve_fnpack() {
     return 1
 }
 
+configure_signing() {
+    local key="${FNOS_SIGNING_KEY:-}"
+    local cert="${FNOS_SIGNING_CERT:-}"
+    if [ "${RELEASE:-0}" = 1 ] || [ -n "$key$cert" ]; then
+        if [ "${FNOS_UNSIGNED:-0}" = 1 ] || [ ! -f "$key" ] || [ ! -f "$cert" ]; then
+            echo "Signing requires FNOS_SIGNING_KEY and FNOS_SIGNING_CERT, without FNOS_UNSIGNED." >&2
+            return 1
+        fi
+        fnpack_args+=(--key "$key" --cert "$cert")
+    elif [ "${FNOS_UNSIGNED:-0}" = 1 ]; then
+        fnpack_args+=(--nosign)
+    fi
+}
+
+verify_signed_package() {
+    local archive="$1"
+    tar -xOf "$archive" META-INF/signature.json > "$BUILD_DIR/signature.json"
+    test -s "$BUILD_DIR/signature.json"
+    tar -xOf "$archive" META-INF/checksums.json > "$BUILD_DIR/checksums.json"
+    test -s "$BUILD_DIR/checksums.json"
+    tar -xOf "$archive" META-INF/developer.crt > "$BUILD_DIR/packaged.crt"
+    openssl x509 -in "$BUILD_DIR/packaged.crt" -outform DER > "$BUILD_DIR/packaged.der"
+    openssl x509 -in "$FNOS_SIGNING_CERT" -outform DER > "$BUILD_DIR/expected.der"
+    cmp -s "$BUILD_DIR/packaged.der" "$BUILD_DIR/expected.der" || {
+        echo "FPK does not contain the expected developer certificate." >&2
+        return 1
+    }
+}
+
 build_target() {
     local platform="$1"
     local goarch="$2"
@@ -58,7 +87,7 @@ build_target() {
     chmod 0755 "$stage/app/server/fncpn" "$stage/cmd/"*
     (
         cd "$stage"
-        "$FNPACK_BIN" build
+        "$FNPACK_BIN" build ${fnpack_args[@]+"${fnpack_args[@]}"}
     )
     local artifact
     artifact="$(find "$stage" -maxdepth 1 -type f -name '*.fpk' -print -quit)"
@@ -66,9 +95,14 @@ build_target() {
         echo "fnpack produced no package for ${platform}" >&2
         return 1
     fi
+    if [ -n "${FNOS_SIGNING_CERT:-}" ]; then
+        verify_signed_package "$artifact"
+    fi
     mv "$artifact" "${DIST_DIR}/fncpn-${VERSION}-fnos-${release_arch}.fpk"
 }
 
+fnpack_args=()
+configure_signing
 python3 "$ROOT_DIR/scripts/check-cloudflare-tcp.py"
 FNPACK_BIN="$(resolve_fnpack)"
 mkdir -p "$BUILD_DIR" "$DIST_DIR"

@@ -191,7 +191,7 @@ jobs:
     with:
       version: ${{ inputs.version }}
       ref: ${{ inputs.commit }}
-  macos-fnos-build:
+  macos-build:
     if: ${{ !inputs.publish }}
     needs: candidate
     runs-on: macos-15
@@ -221,15 +221,10 @@ jobs:
           test "$(uname -m)" = arm64
           python3 scripts/check-release-candidate.py
           test "$(xcodebuild -version | head -1)" = "Xcode 16.4"
-          echo "FNPACK=$RUNNER_TEMP/fnpack" >> "$GITHUB_ENV"
-          ./scripts/install-fnpack.sh "$RUNNER_TEMP/fnpack"
       - name: Validate
         run: ./scripts/check-release.sh
-      - name: Verify root-owned fnOS state recovery
-        run: sudo bash scripts/test-fnos-state-permissions.sh
-      - name: Build macOS and fnOS candidates
+      - name: Build macOS candidates
         run: |
-          scripts/build-fpk.sh
           ARCH=arm64 scripts/build-macos-pkg.sh
           ARCH=x64 scripts/build-macos-pkg.sh
       - name: Record native build environment
@@ -248,15 +243,66 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           overwrite: true
-          name: macos-fnos-release-candidates-${{ inputs.commit }}
+          name: macos-release-candidates-${{ inputs.commit }}
           path: |
             dist/*-macos-*-unsigned.pkg
-            dist/*-fnos-*.fpk
             dist/macos-fnos-build.json
+          if-no-files-found: error
+  fnos-build:
+    if: ${{ !inputs.publish }}
+    needs: candidate
+    runs-on: macos-15
+    environment: fnos-release
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      RELEASE: "1"
+      RELEASE_COMMIT: ${{ inputs.commit }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      DIST_DIR: ${{ github.workspace }}/dist
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require candidate from main
+        run: git merge-base --is-ancestor "$RELEASE_COMMIT" refs/remotes/origin/main
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.1"
+      - name: Install pinned fnpack
+        run: ./scripts/install-fnpack.sh "$RUNNER_TEMP/fnpack"
+      - name: Verify root-owned fnOS state recovery
+        run: sudo bash scripts/test-fnos-state-permissions.sh
+      - name: Build signed fnOS candidates
+        shell: bash
+        env:
+          FNOS_SIGNING_KEY_PEM: ${{ secrets.FNOS_SIGNING_KEY_PEM }}
+          FNOS_SIGNING_CERT_PEM: ${{ secrets.FNOS_SIGNING_CERT_PEM }}
+        run: |
+          : "${FNOS_SIGNING_KEY_PEM:?Missing fnOS signing key}"
+          : "${FNOS_SIGNING_CERT_PEM:?Missing fnOS signing certificate}"
+          umask 077
+          cert_dir="$(mktemp -d "$RUNNER_TEMP/fnos-signing.XXXXXX")"
+          trap 'rm -f "$cert_dir/developer.key" "$cert_dir/developer.crt"; rmdir "$cert_dir"' EXIT
+          printf '%s\n' "$FNOS_SIGNING_KEY_PEM" > "$cert_dir/developer.key"
+          printf '%s\n' "$FNOS_SIGNING_CERT_PEM" > "$cert_dir/developer.crt"
+          unset FNOS_SIGNING_KEY_PEM FNOS_SIGNING_CERT_PEM
+          FNPACK="$RUNNER_TEMP/fnpack" \
+            FNOS_SIGNING_KEY="$cert_dir/developer.key" \
+            FNOS_SIGNING_CERT="$cert_dir/developer.crt" \
+            ./scripts/build-fpk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: fnos-release-candidates-${{ inputs.commit }}
+          path: dist/*-fnos-*.fpk
           if-no-files-found: error
   release:
     if: ${{ !inputs.publish }}
-    needs: [macos-fnos-build, windows-build, linux-build, nix-check, android-build, ios-build, harmonyos-build, fnos-check]
+    needs: [macos-build, fnos-build, windows-build, linux-build, nix-check, android-build, ios-build, harmonyos-build, fnos-check]
     runs-on: ubuntu-24.04
     env:
       RELEASE: '1'
@@ -274,7 +320,11 @@ jobs:
         run: python3 scripts/check-release-candidate.py
       - uses: actions/download-artifact@v4
         with:
-          name: macos-fnos-release-candidates-${{ inputs.commit }}
+          name: macos-release-candidates-${{ inputs.commit }}
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: fnos-release-candidates-${{ inputs.commit }}
           path: dist/
       - uses: actions/download-artifact@v4
         if: ${{ !inputs.publish }}
