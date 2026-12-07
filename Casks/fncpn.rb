@@ -1,7 +1,7 @@
 cask "fncpn" do
-  version "1.1.9"
+  version "1.2.0"
   arch arm: "arm64", intel: "x64"
-  sha256 arm: "d70401e02de0cdbc39f1df75053fa32e74c720e7577f4bf0c18e4aef0dff5e51", intel: "94a8bd1a9281639bb6dd70e3495e859dd2e96c680c8bb93707d1b53248c07a3a"
+  sha256 arm: "db6c87106722e4a70545a932df59a3ab2584e107da1e0b9b3e303634c160f079", intel: "27644040678b2b82f105f8816f866940ec539b6a05aa90007402f447fc29085b"
 
   url "https://github.com/rectcircle/fn-connect-private-network/releases/download/v#{version}/fncpn-#{version}-macos-#{arch}-unsigned.pkg"
   name "FnCPN"
