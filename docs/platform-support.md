@@ -1,6 +1,6 @@
 # 平台支持与技术决策
 
-本文汇总各客户端平台的支持范围、技术选择及其依据。范围依据仓库当前实现和既有验证记录整理；构建目标不等于实机验收通过。操作命令见 [开发、构建与发布](development.md)，实际验收结果见 [验证记录](validation.md)。
+本文汇总各客户端平台的支持范围、技术选择及其依据。范围依据仓库当前实现和既有验证记录整理；构建目标不等于实机验收通过。操作命令见 [开发、构建与发布](development.md)。
 
 ## 支持范围
 
@@ -33,7 +33,7 @@ Linux 目标以 [targets.json](../apps/linux/packaging/targets.json) 为唯一�
 
 ## 共用原则
 
-各端复用 Go 连接核心，统一认证、版本检查、配置同步、LOCAL → IPv6 UDP → WSS 选路和恢复语义；UI 与系统网络适配按平台实现。这样可复用协议和安全逻辑，同时遵守各系统权限与生命周期约束。
+各端复用 Go 连接核心，统一认证、版本检查、配置同步、局域网直达、IPv6 UDP 直连、FN Connect 中继和 Cloudflare 隧道的选路与恢复语义；UI 与系统网络适配按平台实现。这样可复用协议和安全逻辑，同时遵守各系统权限与生命周期约束。
 
 只接管 NAS overlay 和用户启用的 LAN 路由，不默认接管互联网全流量；重叠 LAN 不安装冲突路由。域名能力按平台接入系统解析器，失败时明确降级，避免影响公共 DNS。绕过系统解析器的应用不保证私有后缀解析。
 
@@ -78,7 +78,7 @@ RPM 使用项目专用 OpenPGP 密钥签名，无需购买签名服务。安装�
 LoongArch 只支持新世界 lp64d：Debian forky/deepin 25 复用 DEB，openEuler 24.03 LTS SP4 使用 RPM，Loong Arch Linux 使用 pkg.tar.zst。
 RPM 在 openEuler 编译，托盘使用其原版 AppIndicator。它们使用独立架构基线，避免复用 amd64/arm64 的 ABI 假设。
 草稿默认仅编译、打包和静态检查；公开前完整验收须覆盖上述四个正式目标的最终同 commit、同包哈希。
-已有实测与本次待执行的验收分开记录于 [验证记录](validation.md)，操作见 [构建与验收](development.md#loongarch-新世界构建与验收)。
+LoongArch 验收操作见 [构建与验收](development.md#loongarch-新世界构建与验收)。
 模拟器结果不等于真机、完整桌面或真实 fnOS 连接已验收；deepin 的完整 DDE/磐石安装事务尚未验证。
 Anolis 23.5 的签名、安装和动态链接检查通过，但最新完整 VM 的 JavaScriptCore 初始化失败，仍为候选，不进入安装器。
 麒麟/UOS/Loongnix、旧世界 ABI、MIPS、ALT、Fedora Remix 和 openSUSE LoongArch 不属于当前支持目标。
@@ -119,7 +119,7 @@ Duo 布局在模拟器验证；不据此承诺真实 Duo 或全部 iPad 多窗�
 
 发布资产为未签名 IPA，不能直接安装；使用带 Packet Tunnel 权限的配套材料重签。
 安装：[中文](ios-installation.zh-CN.md) / [English](ios-installation.en.md)。
-最终版本证据见 [验收记录](validation.md)，构建见 [开发文档](development.md#iosipados-开发构建与模拟器)。
+构建见 [开发文档](development.md#iosipados-开发构建与模拟器)。
 
 ## HarmonyOS
 
@@ -159,3 +159,11 @@ Nix 复用 Wails 源码，但本轮不更新 vendor 哈希或声称完成 Nix �
 原生包的本轮实际构建边界见验证记录；已有历史验收不代表新界面已通过实机验收。
 
 Android 的入口设置/公共入口测速可先初始化仅命令 Host，不运行自动连接维护，不申请 VPN 权限或创建 TUN。网络快照、物理 DNS、socket 绑定由应用级 PhysicalNetwork 适配器提供；VpnService 存在时额外 protect socket。服务建立后激活原 Host，保留身份、设置与正在使用的 Manager。物理网络回调与应用进程同生命周期，关闭 Activity 不释放服务连接；实际 VPN 移除、撤销和退出仍正常清理。
+
+## Cloudflare 网络费用识别
+
+macOS 使用系统费用、低数据状态及已有 DHCP 标记。Windows 使用物理接口的系统连接费用，
+Linux 读取 NetworkManager 的 Metered 状态。Android 和 HarmonyOS 使用系统网络能力，
+iOS 使用 Network.framework 的 expensive/constrained 状态。移动端网络状态尚未就绪时
+保守按计费网络处理。系统标记无法覆盖所有热点，用户可显式选择「节省流量」。
+公共入口探测使用物理网络拨号，避免绕回 FnCPN 自身的 VPN。

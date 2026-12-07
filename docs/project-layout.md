@@ -4,7 +4,6 @@
 
 本文定义源码归属、依赖边界和迁移门槛，不表示全部平台已完成运行与发布验收。
 运行模型见[技术架构](architecture.md)，操作入口见[开发与发布](development.md)，
-功能及发布验收结论见[验证记录](validation.md)；本文不维护第二套构建操作手册。
 
 ## 1. 背景与目标
 
@@ -180,7 +179,7 @@ scripts/ 根目录提供少量固定操作入口，分平台辅助实现归 scri
 
 | 范围 | 当前状态 | 目标或后续处理 |
 | --- | --- | --- |
-| HarmonyOS | apps/harmonyos 与 internal/platform/harmonyos 已落地 | 保持边界；产品验收按 validation.md |
+| HarmonyOS | apps/harmonyos 与 internal/platform/harmonyos 已落地 | 保持边界；发布验收按版本契约 |
 | Windows | 原生工程已迁入 apps/windows，MSI 语言资源在其 packaging/ | 本机静态验证与 Windows 原生验收分别记录 |
 | macOS | apps/macos 与 apps/macos/packaging | 原生 UI 与平台交付配置 |
 | iOS | apps/ios，internal/platform/ios | Go 扩展入口使用根 module，日志桥可由 App/扩展共用 |

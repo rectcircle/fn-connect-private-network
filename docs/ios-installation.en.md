@@ -3,8 +3,7 @@
 [简体中文](ios-installation.zh-CN.md)
 
 Starting with 1.1.5, FnCPN provides an unsigned ARM64 IPA for iOS/iPadOS. The build targets
- iOS 15.0 or later. Device verification is limited to the maintainer's hardware; see the
-[validation record](validation.md) for its scope.
+ iOS 15.0 or later. Device verification is limited to the maintainer's hardware.
 
 ## Why the IPA cannot be installed directly
 

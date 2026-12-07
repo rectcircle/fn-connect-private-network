@@ -68,7 +68,7 @@ fnOS
 | iOS 模拟器 | 同一 Fyne UI及网络调试入口 | App 内唯一 clienthost；编译标签隔离，不启动系统 Packet Tunnel | 用户态 netstack；仅显式应用内 HTTP/DNS 请求入隧道 |
 
 Linux 不修改物理接口、转发或主机防火墙。Android LOCAL 名称解析可以保留 DNS 用 TUN，
-不运行 WireGuard。平台支持和实测边界见 [支持范围](platform-support.md) 与 [发布验收](validation.md)。
+不运行 WireGuard。平台支持和实测边界见 [支持范围](platform-support.md)。
 
 ### iOS / iPadOS 承载关系
 
@@ -306,7 +306,7 @@ FnCPN 会按需
 
 权限等待独立于普通 LOCAL 探测预算且有上限，用户可选择“继续远程连接”。该操作只跳过当前等待，不修改配置、自动连接意图或远程准入规则。允许权限后重新评估路径，已暂停的连接保持暂停；换网、端点变化、退出和取消均按生命周期释放或重建观察器。
 
-恢复相关测试入口见 [开发文档](development.md#网络恢复检查)，实际结果与待验收范围见 [验证记录](validation.md#网络恢复验收边界)。
+恢复相关测试入口见 [开发文档](development.md#网络恢复检查)。
 
 ## fnOS 控制请求与管理后台
 
@@ -361,7 +361,7 @@ Web 登录及 OTP 固定请求 `stay: 1`。FnCPN 保存独立 Browser 身份、�
 
 Web 会话 schema 2 增加可选长期凭据，保留 schema 1 原样读取；旧会话到期后需重新登录
 一次。配置、CLI 凭据及 IPC 不变；回滚应恢复配套凭据备份或重新登录。此修复不增加
-服务端要求。恢复和选路的观测方法见[诊断](diagnostics.md)。
+服务端要求。恢复和选路的观测方法见本页的[会话恢复与控制选路日志](#会话恢复与控制选路日志)。
 
 ## 局域网域名解析（Split DNS）
 
@@ -425,7 +425,13 @@ Web 会话 schema 2 增加可选长期凭据，保留 schema 1 原样读取；�
 
 DNS 名称解析仅支持 IPv4 A（家庭 DNS、mDNS 及 NAS hostname 入口）。客户端收到 AAAA 查询时本地返回 NOERROR 空答案，不向 NAS 发起请求；DNS API 拒绝非 A 查询。此限制不影响 DIRECT 的 IPv6 UDP 传输。
 
-## Cloudflare 入口与测速边界
+## Cloudflare 隧道
+
+fnOS 服务端默认允许该链路，客户端首次选用时才启动随包提供的 cloudflared。每台 NAS 共享一个隧道，客户端各自建立 WebSocket，会话承载 WireGuard 密文。客户端访问入口与 NAS 上行入口独立配置，详见 [产品规则](product.md#cloudflare-入口选择)及 [管理员配置](development.md#cloudflare-隧道管理)。
+
+专用 TCP 算法是管理员显式启用的可选能力。已加载且选择专用算法时，仅匹配 Cloudflare 会话的 NAS 本机发送路由使用它。模块未加载或不可用时运行回退到系统算法，保留已保存的偏好。常驻特权服务仅持有 `CAP_NET_ADMIN`，模块加载由管理员命令或其启用的独立开机单元完成；压力反馈由独立短时服务处理。
+
+### 入口与测速边界
 
 入口模式、物理网络身份、流量策略、候选筛选、80/20 推荐、缓存和后台 WSS 检查属于
 `internal/client`；NAS 草稿实验、阶段状态及保存属于 `internal/server`。平台 UI 只展示后端
@@ -435,9 +441,119 @@ DNS 名称解析仅支持 IPv4 A（家庭 DNS、mDNS 及 NAS hostname 入口）�
 `internal/cloudflare.WindowThroughput` 是公共入口、NAS 自测、真实链路共同使用的 HTTP
 窗口引擎；各调用者只提供目标、鉴权/固定拨号及进度适配。旧服务端测速协议是兼容边界，
 不再为它们保留第二套生产客户端引擎。远程准入和数据升级遵守版本契约；其他客户端接入
-复用这些边界，不另写选址、评分或测速状态机。完整行为见 cloudflare-requirements.md。
+复用这些边界，不另写选址、评分或测速状态机。测速口径见 [测速口径](development.md#候选筛选与测量口径)。
+
+### 快速建联与后台优选
+
+连接、重新检测、启动恢复、切网及自动重连共用快速建联。普通网络优先复用已验证入口，
+计费网络优先尝试已完成完整优选的入口。需要重新筛选时，快速建联复用完整测速的初筛器，
+最多检查 200 个候选、25 并发、单候选最多一秒。随后的短时 WSS 验证优先 IPv4，
+保留 IPv6 候选，并在耗时接近时用出口区域和实际机房辅助排序。入口在 WSS 和 WireGuard
+均连通后记录。快速建联不等待吞吐测速。
+
+普通网络连通后可在低流量时补测，持续 WSS 劣化也可触发重新优选。计费或节省流量策略暂停
+这两类自动测速。手动触发优选独立运行。网络身份与持久化约束见 [版本与兼容性](versioning-and-compatibility.md#dns-入口选择与-cloudflare-诊断)。
+
+一个客户端的共享转发会话使用一个服务端 loopback UDP socket，不同客户端独立。
+旧 WSS 签发 256-bit、十五秒有效且一次使用的交接凭证；新 WSS 经验证加入同一会话。
+服务端短暂双发回程，新 WSS Ping 成功后客户端切换并关闭旧 WSS；最长五秒后服务端清理旧通道。
+失败保留旧连接。WG 接口、密钥、地址、路由和 UDP 绑定保持不变，允许少量 IP 包丢失，
+不增加补包或排序协议。最后通道离开才清理该会话及专用 TCP 路由。
 
 ### 移动端公共入口操作
 
 Android、iOS/iPadOS 与 HarmonyOS 的公共入口配置和优选不启动 VPN。应用侧使用共享 Go 命令核心；实际连接与私网链路测试才进入平台 VPN 生命周期。已有 VPN 运行时，入口操作交给运行中的核心，以保留热切换能力。
 iOS 应用侧仅读取共享 NAS 引用和入口设置，不访问扩展身份或凭据，不保存客户端身份；应用侧入口日志随支持包导出。HarmonyOS 在启动 VPN 扩展前停止应用侧命令核心并释放系统回调，避免两个宿主争用控制通道。持久化 schema 和远程版本准入不变。
+
+## INFO 里程碑
+
+成功路径也写入原有进程日志。daemon 日志携带 `role` 和 `version`；
+HTTP/IPC 请求上下文分别携带 `http_request_id`、`ipc_request_id`，客户端授权调用
+继续传递 `authorization_id`。按需记录 `fn_id`、`device_id`、接口、路径和
+`elapsed_ms`，不输出完整配置、Cookie、密钥或数据报文。
+
+| 阶段 | 关键 INFO |
+| --- | --- |
+| 启动/退出 | daemon starting/stopped、`IPC listener ready/stopped`、`server HTTP listener ready`、特权恢复完成 |
+| 授权 | `authorization requested`、`authorization credentials received`、`gateway session validated`、`authorization saved/completed`；主动取消单独记录 |
+| 管理页 | 独立 Web token 登录成功；AdminProxy 启动。正常页面、静态资源和 snapshot 请求不逐项打印 INFO |
+| 注册 | 客户端 `existing device reused` 或 `device registration completed`；服务端同名事件用 `created` 明确区分创建和复用 |
+| 选路 | `device configuration ready`、LOCAL 探测开始/结束、FN Connect 发现开始/结束、路由选择、DIRECT 尝试或 RELAY 选择 |
+| 建联 | `relay WebSocket connecting/established`、`relay bridge ready`、`client network applied`、`WireGuard handshake waiting/confirmed`、`client connected` |
+| 恢复 | `client reconnect requested` 带触发原因；`relay WebSocket reconnecting/reconnected`；维护错误恢复单独记录；完整重连失败后进入指数退避（`maxReconnectBackoff`，成功/网络就绪时重置），避免 NAS 离线时反复重新 discovery 触发网关注流（HTTP 429） |
+| 服务端 | bootstrap 权限检查、设备注册/删除、设备连接状态变化、网络设置变化、网络状态变化、中继会话建立/结束 |
+| 身份与退出 | WireGuard 凭据存储/删除、客户端断开、退出登录保留身份、忘记配置删除身份 |
+
+WSS 接通不等于 WireGuard 握手成功；两者必须是独立节点。服务器注册完成也不等于
+客户端配置已保存或隧道已建立，不能把中间成功当作最终成功。
+
+正常状态/诊断轮询、未变化的配置监听/网络 reconcile、凭据读取、Cookie 自动刷新和
+每个数据包不打印 INFO。异常仍按 ERROR/WARN 记录，并保留既有错误原因。
+
+原生会话恢复成功日志只表示取得了新短 token。后续重试必须使用重新加载 Cookie 后
+创建的新 RemoteClient；若恢复后仍立即出现 `invalid token`，应同时核对重试请求
+实际使用的凭据版本，不能仅根据 recovery 成功日志判断链路已更新。
+
+管理后台使用独立 Web 会话；网络故障保留凭据，明确认证失效时自动恢复，长期授权
+失效才要求重新登录。后台恢复不触发 CLI 恢复或隧道拆除，不写入连接 `status.lastError`。
+会话与选路设计见[架构设计](architecture.md#管理后台会话)。
+
+### 会话恢复与控制选路日志
+
+| 日志或字段 | 判断依据 |
+| --- | --- |
+| `fnOS session recovery attempt` | `session_kind=cli/web` 区分会话；`method=user.authToken/user.tokenLogin` 区分短 token 认证和长期 token 恢复 |
+| `outcome`、`elapsed_ms` | `started/succeeded/failed` 及尝试耗时；失败记录错误类别 `code` |
+| `token_changed`、`long_token_changed` | 仅记录值是否变化，不能据此推断恢复方法 |
+| `native auth: CLI session recovered` / `admin auth: Web session recovered` | RPC 成功后的凭据持久化完成；后续请求成功才证明完整链路恢复 |
+| `fnOS authentication recovery queued` | 恢复已排队，属于 INFO；等待完成后立即重取配置，不作为界面错误 |
+| `fnOS control route selected`、`route=nas`、`origin` | 已选择 NAS Web 直达入口 |
+| `fnOS control route fallback`、`route=fn-connect` | 已回退 FN Connect；RELAY 的 NAS 直达请求底层仍经过中继 |
+
+凭据文件更新时间只能说明发生写入。判断长期 token 恢复必须看
+`method=user.tokenLogin`，不能把普通 WebSocket 认证当作续期。日志不包含 token、
+密钥、密码、OTP 或原始认证响应；正常轮询和活动心跳不逐次输出 INFO。
+
+验收关注三条链路：短 token 失效后自动恢复；断网和休眠唤醒后恢复且保留凭据；撤销
+Browser 授权后明确要求登录。选路分别检查 LOCAL、DIRECT、RELAY，并验证断网后的
+回退与恢复。自动化模拟和单个平台日志不能替代最终候选及历史正式版本兼容验收。
+
+## 同名设备与身份
+
+设备名称只用于展示，注册身份是 WireGuard 公钥。同一公钥重复注册返回同一设备；
+保留密钥的重新授权和进程重启不会新增设备。只清理非敏感配置但保留密钥时，
+服务端仍按原公钥复用设备。
+
+忘记身份或主动清除设备密钥后重新设置，会产生新密钥。
+此后注册是一个新设备，旧记录不会自动删除。不同设备也可能使用同一个主机名，
+因此不能按名称合并；流量和握手显示来自 WireGuard 运行态，也不能单凭 `0 B` 或
+`-` 判定历史设备可删除。具体条目应按设备 ID、公钥及创建时间核实。
+
+root 日志中的 `client WireGuard identity stored` 用 `replaced=false` 表示创建凭据文件，
+`replaced=true` 表示覆盖已有文件，不记录文件内容。客户端如发现保存的设备公钥与
+当前凭据不匹配，会记录 `saved device identity changed` WARN 和原设备 ID；
+服务端注册日志再用 `created` 说明实际是否创建记录。
+
+## 离线设备删除
+
+管理页的在线/离线/未知状态来自服务端内存观测，不是设备名称或累计流量判断。
+客户端每 25 秒 keepalive，服务端每 5 秒采样各 peer 的 RX 增量；超过 90 秒未见
+新增接收才视为离线，握手时间和 TX 增长不作为替代。首次观测、计数归零、
+peer/接口变化和监测中断后先标记未知，避免把历史计数当成最近活动。
+
+`DELETE /api/v1/admin/devices/{id}` 仅管理员可调用。接口在写操作锁内重新查询
+实时状态：仍在线返回 `FAILED_PRECONDITION`，未知返回 `UNAVAILABLE`，
+不存在返回 `NOT_FOUND`；状态读取、网络下发或存储失败保留原始原因，且不绕过检查。
+成功时 INFO `device deleted` 携带请求 ID、设备 ID、名称和地址。
+`device connection state changed` 只在状态切换时记录前后状态及 `idle_timeout=1m30s`，
+不会为每次正常采样刷日志。
+
+管理页以 iframe 嵌入 fnOS 桌面。浏览器原生 `confirm()` 在未授予 `allow-modals`
+时会被忽略，旧实现会直接走取消分支，不发送 DELETE，因此服务端没有该次请求日志。
+此路径已在受限 iframe 中复现，但不据此推定每个现场无响应都由同一限制导致。
+删除和 Overlay 修改改用页面内 `<dialog>`；弹窗打开失败会显示错误，
+取消/Esc 不发请求，确认后再次检查当前页面的设备状态，再交由后端实时校验。
+
+删除只清理当前注册记录和 peer，不封禁密钥，已登录用户仍可以重新注册。
+LOCAL 没有 WireGuard 隧道，不属于此活性指标。该规则是超时策略，不能保证检查后
+对端绝不会重新发起握手；需要严格会话生命周期时应另行定义协议，而非伪装成确定离线。

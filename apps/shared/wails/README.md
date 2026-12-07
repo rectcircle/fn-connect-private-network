@@ -5,7 +5,7 @@
 - [macOS 构建与开发](../../../docs/development.md#macos-wails-ui)
 - [Linux 构建与部署](../../../docs/development.md#linux-构建与部署)
 - [测试检查](../../../docs/development.md#测试)
-- [平台决策](../../../docs/platform-support.md)与[验证记录](../../../docs/validation.md)
+- [平台决策](../../../docs/platform-support.md)
 
 ## 设置与网络链路测试（1.2.0）
 

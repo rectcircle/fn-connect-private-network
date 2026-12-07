@@ -95,7 +95,7 @@ Android 只允许一个当前 VPN，与其他 VPN 冲突；主页面返回进入
 构建与维护者本地签名见[开发文档](docs/development.md#harmonyos-开发构建与签名)。
 
 普通退出后再次进入会按原连接意图恢复；显式断开会暂停自动连接。
-日志与诊断入口见[诊断说明](docs/diagnostics.md#harmonyos-日志与导出)。
+日志与支持包导出见 [故障排查](docs/troubleshooting.md#导出诊断与日志)。
 
 ### Linux：自动安装
 
@@ -228,7 +228,7 @@ go test ./...
 本地与远端 LAN 网段重叠时，FnCPN 会提示冲突并保留 NAS 私有地址访问。中继速度取决于上游服务和网络条件。
 界面支持简体中文与英文，跟随系统或浏览器首选语言。
 
-连接失败时，先检查 FN Connect 是否可用、NAS 上 FnCPN 是否运行，再按 App 提示处理。常见限制、端口和防火墙要求见 [故障排查](docs/troubleshooting.md)；日志与脱敏诊断见 [诊断指南](docs/diagnostics.md)。
+连接失败时，先检查 FN Connect 是否可用、NAS 上 FnCPN 是否运行，再按 App 提示处理。常见限制、端口、防火墙和日志导出见 [故障排查](docs/troubleshooting.md)。
 
 也可以使用命令行：
 
@@ -296,7 +296,7 @@ NAS 服务端通过 fnOS 应用中心卸载。管理页的「删除离线设备�
 
 ## 项目资料与许可证
 
-维护者发版步骤见 [开发与发布](docs/development.md#github-发布与-homebrew)（含夸克 CLI 安装、授权、草稿公开及失败重试）。开发与协议资料见 [文档索引](docs/README.md)，实测范围见 [验证记录](docs/validation.md)。源码采用 [MIT 许可证](LICENSE)，依赖许可证见 [第三方声明](THIRD_PARTY_NOTICES.md)。fnOS 与 FN Connect 商标归各自权利人，本项目与其无隶属或背书关系。
+维护者发版步骤见 [开发与发布](docs/development.md#github-发布与-homebrew)（含夸克 CLI 安装、授权、草稿公开及失败重试）。开发与协议资料见 [文档索引](docs/README.md)。源码采用 [MIT 许可证](LICENSE)，依赖许可证见 [第三方声明](THIRD_PARTY_NOTICES.md)。fnOS 与 FN Connect 商标归各自权利人，本项目与其无隶属或背书关系。
 
 ## 作者与联系
 

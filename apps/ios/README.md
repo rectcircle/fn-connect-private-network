@@ -5,4 +5,3 @@ Xcode App/Packet Tunnel 工程；go/ 是根 module 中的扩展入口，bridge/l
 - [开发与构建](../../docs/development.md)
 - [布局与依赖约束](../../docs/project-layout.md)
 - [版本与升级契约](../../docs/versioning-and-compatibility.md)
-- [发布验收](../../docs/validation.md)

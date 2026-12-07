@@ -3,7 +3,7 @@
 [English](ios-installation.en.md)
 
 FnCPN 从 1.1.5 起提供 iOS/iPadOS ARM64 未签名 IPA。项目构建目标为 iOS 15.0 起，
-目前真机验证以维护者设备为限，具体范围见[验收记录](validation.md)。
+目前真机验证以维护者设备为限。
 
 ## 为什么不能直接安装
 

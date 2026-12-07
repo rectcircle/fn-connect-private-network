@@ -1,7 +1,7 @@
 # 开发、构建与发布
 
 本页统一维护环境准备、各端开发与构建、检查、打包、发布签名及官网部署。命令默认从仓库根目录运行，另有注明除外。
-平台支持与选择依据见 [平台决策](platform-support.md)，实现边界见 [架构](architecture.md)。正式发布须遵守 [版本契约](versioning-and-compatibility.md)，实际验证结果和未验证项只在 [验证记录](validation.md) 维护。
+平台支持与选择依据见 [平台决策](platform-support.md)，实现边界见 [架构](architecture.md)。正式发布须遵守 [版本契约](versioning-and-compatibility.md)。
 
 按任务查阅：[macOS / fnOS](#macos-与-fnos-构建安装包) · [Windows](#windows-开发与构建) · [Linux](#linux-构建与部署) · [NixOS](#nix-flake-与-nixos) · [Android](#android-开发与构建) · [测试](#测试) · [资源同步](#中英文资源) · [发布准备](#产品版本与正式发布准备) · [RPM 签名](#rpm-签名与密钥维护) · [发布与镜像](#github-发布与-homebrew) · [官网](#官网开发与部署)
 
@@ -236,7 +236,7 @@ DEB 工作流为 `Build LoongArch DEB`；RPM/Arch 工作流为 `Build LoongArch 
 openEuler 构建和验收优先使用华为云 HTTPS 镜像，中科大和官方源作为回退，保持原版本、架构和 GPG 签名策略；基础容器归档同样支持这三个源，所有来源均校验官方固定 SHA256，并按内容哈希独立缓存；构建环境变化不再强制重新下载原始归档。
 openEuler 验收仅缓存 DNF 仓库元数据及依赖 RPM，每次仍在干净用户空间解析依赖、校验签名并安装；不会复用已安装系统或产品包。下载使用有限传输重试和较宽松的低速阈值，保留单次及任务总超时；签名、依赖解析或事务错误不重试。
 包升级夹具使用候选代码和更低的数字包版本，只证明包维护行为，不能证明历史程序或 schema 迁移。首个 LoongArch 正式包发布后须保留原始包供后续真实历史升级验收。
-模拟器不证明物理 GPU、完整桌面/Wayland/托盘、polkit 弹窗或真实 fnOS 登录连接；最新实测与待验证项统一见 [验证记录](validation.md)。
+模拟器不证明物理 GPU、完整桌面/Wayland/托盘、polkit 弹窗或真实 fnOS 登录连接。
 
 需要只重试运行验收时，可手动运行 `accept-loongarch-packages.yml`：指定产物对应的 `ref`、构建运行号 `artifact_run_id`，
 选择 `target=supported/debian/openeuler/archlinux/deepin`。完整模式要求原运行已生成升级夹具；普通模式仅做安装启动检查，不产生可公开的完整验收证据。
@@ -604,7 +604,7 @@ Packet Tunnel 声明和许可证。Go 链接器生成的临时 ad-hoc 签名也�
 
 `build-ios.yml` 使用 Xcode 27 runner，与桌面 Xcode 16.4 job 隔离；无须 Apple 证书 Secret。
 Release workflow 下载同一 commit 的 iOS 资产，再纳入统一 manifest、SHA256 和草稿核验。
-公开草稿前仍需对最终 IPA 重签、安装及连接验证。发布前检查表见 [验收](validation.md)。
+公开草稿前仍需对最终 IPA 重签、安装及连接验证。发布前检查表见 [发布验收要求](versioning-and-compatibility.md#6-发布验收)。
 
 ### 移动端构建覆盖
 
@@ -630,7 +630,7 @@ Duo 展开姿态仅暴露整体避让框时，使用实测 `47⅚ pt` 中心距�
 
 ## Android 开发与构建
 
-Android 源码位于独立 `mobile` module；纯 Go 开发不需要 Android 工具链。完整构建与专项真机结果见 [验证记录](validation.md)，能力边界见 [平台决策](platform-support.md#android)。
+Android 源码位于独立 `mobile` module；纯 Go 开发不需要 Android 工具链。能力边界见 [平台决策](platform-support.md#android)。
 
 桌面开发可设置 `FNCPN_CLIENT_SOCKET`，复用已安装且运行的桌面 daemon；
 不会由本界面自动安装或启动服务。未设置时明确提示不可用，不显示模拟连接。
@@ -719,7 +719,7 @@ alias 为 `fncpn-release`，证书主体 `CN=rectcircle,C=CN`，RSA 3072 位，�
 gradle --offline :app:bundleRelease -PfncpnBuild=递增整数
 ```
 
-完整构建与实机专项按 [验证记录](validation.md) 记录；通过构建不等于所有后台、切网和兼容性验收完成。
+通过构建不等于所有后台、切网和兼容性验收完成。
 方案结论与待验收范围见 [Android 支持](platform-support.md#android)。
 `apps/shared/fyne/FyneApp.toml` 的生成版本 0.0.0 仅为开发占位，不作为正式发布版本，发布时统一注入产品版本。
 
@@ -823,7 +823,7 @@ node --test internal/server/web/index.test.cjs
 go test -race ./internal/client ./internal/ipc ./internal/platform/darwin
 ```
 
-重点检查重复通知与连续切网、手动请求合并、断开取消和迟到结果、无通知重试、保留健康连接、多网卡选路、阶段预算及跨进程取消。权限相关改动还需覆盖等待、允许、超时、跳过和暂停保护。具体参数由源码及确定性测试维护；系统实测范围见 [验证记录](validation.md#网络恢复验收边界)。
+重点检查重复通知与连续切网、手动请求合并、断开取消和迟到结果、无通知重试、保留健康连接、多网卡选路、阶段预算及跨进程取消。权限相关改动还需覆盖等待、允许、超时、跳过和暂停保护。具体参数由源码及确定性测试维护。
 
 ### Wails UI 检查
 
@@ -905,7 +905,7 @@ Go CLI 默认构建也会嵌入这个版本，不再报告 `dev`。
 要求干净 checkout、显式版本与完整候选 commit，且不存在对应版本 tag；拒绝覆盖本地同名产物。重建草稿应使用新的 `DIST_DIR`。
 构建生成仅包含当前发布产物的 `release-<version>.json` 和 `SHA256SUMS-<version>`。
 发布时应归档安装包、元数据、协议与数据样本，后续兼容验收使用这些历史基线。
-正式产物需完成安装与基础连接确认；已有验证及暂缓范围见 [验证记录](validation.md)。
+正式产物需完成安装与基础连接确认。
 
 ## RPM 签名与密钥维护
 
@@ -1118,8 +1118,7 @@ runner 只提取固定版本 CLI 的运行文件并校验压缩包 SHA256，不�
 官网中文下载入口使用永久分享，提取码为公开下载用途，不是登录凭据；英文页面仍使用 GitHub。
 
 已在 1.0.10 验证本地授权导出、Ubuntu runner 恢复授权、全部 8 个文件上传与 SHA256 回读、
-校验后移动至公开目录，以及 Homebrew 并行更新。运行链接和未覆盖范围见
-[历史发布结论](validation.md#历史发布结论)。
+校验后移动至公开目录，以及 Homebrew 并行更新。
 该次通过不代表凭据长期续期、不同账号或全部平台安装专项已验证。
 
 ## 官网开发与部署
@@ -1176,7 +1175,7 @@ python3 -m http.server 4174 --bind 127.0.0.1 --directory website
 Windows 安装包构建强制清理并重编译原生 UI，避免 CMake `--fresh` 仍复用 MSBuild 对象。UI 的 EXE 版本资源独立记录源码 revision；打包时与本次源指纹核对，清单同时记录 UI revision 和 SHA256，不能用 daemon 的 commit 代替 UI 产物追溯。
 
 
-### Cloudflare Quick Tunnel 链路（1.2.0 草稿）
+### Cloudflare 隧道管理
 
 fnOS 管理页的网络设置默认允许 Cloudflare 隧道；仅客户端首次实际选择该候选时启动。每台 NAS 的 server 只管理一个
 cloudflared CLI 子进程；所有客户端共享 Tunnel，各自建立一个 WebSocket，会话中仅承载
@@ -1207,10 +1206,9 @@ Cloudflare 故障不阻止其他链路。首次注册与地址发现仍依赖现
 降级使用相应备份恢复，旧程序不读取新 schema。远程产品准入仍只使用 MAJOR/MINOR。
 
 
-### Cloudflare 优化：fnOS 与 macOS
+### Cloudflare 入口与测速开发
 
-完整行为、预算、默认值和 UI/核心责任边界统一见
-[Cloudflare 需求与实现契约](cloudflare-requirements.md)，TCP 控制以
+用户操作与结果见 [产品需求](product.md#cloudflare-入口选择)，TCP 控制以
 [算法文档](cloudflare-tcp-algorithm.md) 为准。其他客户端接入时复用结构化本地 IPC、
 `view`/`controls` 与共享 HTTP 引擎，不复制选址或评分逻辑。
 
@@ -1223,6 +1221,56 @@ speed.cloudflare.com；真实链路和裸测试走 NAS 鉴权接口，macOS 不�
 管理后台的 `POST /api/v1/admin/cloudflare/optimize` 支持 protocol/family/ip/tcp/all；
 实验以未保存草稿为输入，推荐仅填入表单，统一保存才生效。访问侧入口优选复用半小时缓存，
 单次整体实验只准备一次，支持强制重选。取消回收临时进程并保留原配置。
+
+#### 候选筛选与测量口径
+
+客户端入口候选来自随版本更新的 Cloudflare 官方 IPv4/IPv6 代理网段。完整优选初筛最多
+200 个地址，25 并发，单次 HTTPS 检查最多一秒。按 RTT 并兼顾地址族和网段分散选取
+最多六个新入口，当前入口额外参与实测。完整手动或后台优选总预算八分钟。
+公共测速固定候选 IP，验证 Host、SNI 与证书，不携带 NAS 凭据或跟随重定向。
+
+| 测试 | 目标 | 凭据及连接 |
+| --- | --- | --- |
+| 客户端入口优选、NAS 访问入口预选 | CF 官方公共站点 | 固定 IP，无 NAS 凭据 |
+| 网络链路测试、CF HTTP 裸测试 | NAS 私网测速 API | 独立请求证明与响应校验 |
+| NAS 隧道配置测试 | 临时隧道上的同一 NAS API | NAS 测试身份，固定访问侧入口 |
+
+上述路径全部调用 `internal/cloudflare.WindowThroughput`，仅请求适配器与目标地址不同。
+旧服务端定时/SSE/上传会话端点继续保留以遵守历史协议；生产客户端不再保留旧测量引擎。
+
+下载使用单条连续 HTTP 接收流：NAS 每次请求 32 MiB，公共站点初始每次请求 4 MiB。
+公共站点返回 403/413 时可缩小请求至最低 256 KiB。完整响应后继续请求直到十秒总窗口结束；
+从首批数据起预热最多一秒，统计预热后的实际字节，截止时未读完响应中的已收字节也计入。
+总窗口含连接/等待时间，若未得到有效采样数据则失败。网络中断不能伪装为完整成绩。
+
+上传使用两路有限普通 POST，优先 HTTP/2 并复用连接。每路初始 1 MiB，根据已确认速率调整，
+范围 256 KiB 至 4 MiB。首秒为预热，随后采样十秒；到采样截止停止安排新请求，等待在途请求
+完成，单请求最多四十五秒。收尾耗时计入最终均速，取消/错误不返回成功。NAS 回执必须确认
+实际接收字节，公共端点使用其正常完成响应；不使用本地写入缓冲字节充当完成上传量。
+不承诺每轮固定总流量，速度越快消耗越多。
+
+#### NAS 隧道配置测量
+
+- 协议比较固定 IP 版本和 NAS 地址，分别建立 HTTP/2、QUIC 临时隧道。
+- IP 版本比较使用同一发现区域组的 IPv4/IPv6 候选，不臆造物理机房一一对应关系。
+  只推荐地址族，不级联修改用户保存的固定 IP。
+- NAS IP 默认随机四个，可重新随机或选择最多十六个；超过四个需确认创建频控风险。
+- TCP 基线根据已选连接设置测量下载及 RTT，窗口为 `max(4 MiB, 2 × 带宽时延积)`，
+  pacing 为 `max(40 Mbps, 2 × 下载速率)`，分别不超过 32 MiB / 1000 Mbps。
+
+IP 版本切换保留用户 IP，暂时不匹配时明确提示；测试使用匹配的临时地址控制变量，
+不要求先保存。临时隧道等待 DNS 和 HTTP 就绪，不因等待 DNS 重复创建隧道；创建频控时停止并冷却。
+
+正式隧道比较前，从同一官方池及公共测速引擎选择一个访问侧入口。排序缓存三十分钟，按 NAS
+网络隔离；从完成时起算，复用不续期。确认框可强制重选。首次复用缓存先做一次公共连通校验，
+本次新选无需额外校验；一次整体测试始终复用同一个入口及地址族，后续阶段不重复准备。
+真实隧道请求继续验证 NAS 身份。单次测试八分钟，IP 超过四个时每项增加四十秒；整体最多
+三十二分钟。网络变化或统一入口失效则停止可比测试，不各组合另选访问入口。
+
+所有组合各测一轮下载、上传。临时隧道及 NAS 自测 HTTP 路径不等于业务 WSS/WG 路径，
+专用 TCP 算法不参与此裸路径测量；校准值只用于后续受控业务 TCP。
+
+#### 管理员操作：启用与卸载专用 TCP 算法
 
 BPF 使用嵌入的 CO-RE struct_ops；安装及运行不下载或编译。初始要求 Linux 6.10+、
 BTF/struct_ops 和特权权限。默认使用系统算法。需要专用算法时，在 NAS SSH 终端运行：
@@ -1287,3 +1335,61 @@ NAS、网络、报告时效、完整结果和原设置；旧结果不可绕过�
 普通交互默认不确认。CLI 进度/终态使用 Mbps、ms、s，错误保留具体信息便于排查。
 网络链路测速支持单项、逗号分隔多项以及 `--all`；`cloudflare` 为 WSS/WG，
 `cloudflare-http` 为 HTTP 裸测试，二者仍调用共享测速核心。
+
+## 日志约定
+
+### 各段记录职责
+
+| 链路 | 原因来源与记录位置 |
+| --- | --- |
+| 安装及启动 | 安装脚本保留最后一次健康检查错误并给出日志路径；进程初始化和退出失败进入进程日志及 stderr |
+| GUI 登录 | 原生表单校验错误留在页面；daemon 的 `user.login`、会话保存或管理员校验失败通过结构化 IPC 错误返回，不记录密码 |
+| 授权等待 | 授权过期有 `TIMEOUT`、阶段和请求 ID 日志；普通主动取消不是 ERROR |
+| 设备注册及配置 HTTP | HTTP 状态、已知 JSON 错误或短文本原因保留；JSON 解码、超限、无效游标单独分类 |
+| FN Connect 发现 | 记录发现阶段、HTTP 状态或外部业务码/消息，保留网络超时分类 |
+| 凭据与配置 | 读取、保存、清除、忘记均附阶段；文件系统错误与特权拒绝进入 IPC/客户端错误链 |
+| 管理页鉴权 | 加密 Web 登录、Web 会话存储、本地代理启动及上游错误分阶段记录；失败不得覆盖 CLI 会话或改变隧道状态 |
+| LOCAL 探测 | 请求拒绝、无效证明、响应读取错误不再静默丢失；未命中 LOCAL 可继续其他选路。已建立 LOCAL 路径的健康检查做多次重试，连续失败（`localProbeHealthChecks`）才判掉线，单次瞬时超时不触发重连 |
+| IPv6 DIRECT | 握手失败及回退原因记录 WARN；应用/清理失败保留主因和回滚原因 |
+| WSS 握手 | 失败正文、HTTP 状态及请求 ID 进入错误；不会将所有 403 当成需要重新登录 |
+| WSS 会话及重拨 | 异常读写、重拨失败记录日志并更新客户端诊断；永久拒绝停止重拨，恢复清除对应中继错误 |
+| HTTP 服务端 | 鉴权、参数、容量、网络、存储及拒绝响应统一记录；WebSocket 库自己写出的错误也记录状态 |
+| IPC | handler 返回失败在写响应前记录；peer 校验、解帧和写回失败分别可见，不输出 params |
+| 特权网络 | Apply/Remove 原因经 IPC 返回；WireGuard 状态读取失败同时标记 degraded 和 `lastError` |
+| 后台维护 | 配置监听、特权生命周期监听、状态刷新、回滚及清理错误记录具体阶段；已有连接不因临时配置获取失败被无条件拆掉 |
+
+错误在拥有上下文的边界记录，不给每个 `return err` 重复打印日志。
+HTTP 生成 `X-Request-ID`；服务端日志的 `http_request_id` 标识当前 HTTP 请求，
+`request_id` 保留上游错误来源。IPC 日志的 `ipc_request_id` 标识当前 IPC 调用，
+`request_id` 可以继续指向原始服务端或特权请求。使用这些字段关联各段。
+
+### 脱敏与正常退出
+
+- 不记录请求/响应完整 Header、Cookie、凭据文件、私钥、WireGuard UAPI 或报文内容。
+- 不记录 fnOS RPC 原始帧、加密载荷、ticket、token 或 secret；管理代理只记录启动和错误，
+  不记录每个静态资源请求。
+- URL 去除 userinfo、query 和 fragment；凭据赋值、密钥和 JWT 样式内容脱敏。
+- `authorization is required`、`read privateKey failed` 是描述，不因出现敏感词而整句丢失。
+- HTTP 失败最多读取 8 KiB；WSS 库最多提供失败正文前 1 KiB。HTML、未知 JSON
+  只保留类型说明，不导出网页正文。诊断文本最多约 2 KiB，截断时明确标记。
+- 不保证任意外部文本都适合日志：新增字段必须按内容审查，不能把脱敏函数当作记录
+  任意请求载荷的许可。
+- 正常 WebSocket 关闭、主动取消、已关闭 socket 和应用退出造成的状态监听
+  `broken pipe` 不作为业务 ERROR；异常断线和其他 IPC 写入失败仍有记录。
+- 队列满、过期数据报、非预期本地 UDP 来源属于传输层有意丢弃，不逐包打印，
+  避免日志洪泛和泄露 WireGuard 报文。
+
+### Go runtime 崩溃日志
+
+配置 `--log-file` 的 daemon 在启动时同时配置 `<log-file>.crash`，捕获任意 goroutine
+未处理的 panic 和 Go runtime fatal 输出，包括堆栈；普通 JSON 业务日志继续独立轮转。
+macOS 客户端默认位置为 `~/Library/Logs/FnCPN/client.log.crash`，特权进程为
+`/var/log/fncpn/client-privileged.log.crash`；fnOS 位于相应 daemon 日志文件旁。
+文件权限为 `0600`，目录为 `0700`；下次启动轮转非空崩溃文件，保留 5 份历史。
+崩溃过程不进行大小轮转，也不保证捕获 SIGKILL、断电、runtime 初始化前或日志初始化前的错误。
+
+runtime 原文绕过业务脱敏，可能包含 panic 值与堆栈参数；仅作为本地私有排障文件，
+分享前需检查，不应直接拼入用户的脱敏诊断输出。普通业务错误、已恢复的 panic 和
+进程启动失败仍需检查业务日志或服务管理器输出。崩溃捕获不恢复执行，也不改变退出码。
+
+版本不兼容的诊断包含 `releaseURL`，指向需要升级一端的对应 GitHub Release（保留完整 RC 版本）。macOS 和 Windows 的诊断详情支持选中文字复制；完整诊断复制也保留下载链接。同 MINOR 的 PATCH 差异不会触发版本不兼容。fnOS 应用描述提供该安装包版本的 Release 下载入口。

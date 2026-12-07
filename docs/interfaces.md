@@ -62,7 +62,7 @@ LOCAL 通过 nonce / HMAC proof 绑定服务端身份与当前版本，不能仅
 DIRECT 使用 IPv6 UDP WireGuard 握手判断可用性，网页端口探测不能替代握手。
 RELAY 每个 binary message 承载一个 WireGuard datagram；每条连接使用独立 UDP socket，
 目标固定为服务端 WireGuard 端口。限制帧、队列和并发；无有效 WireGuard 私钥无法访问内网。
-relay 不以 Origin/Host 匹配代替身份认证，剩余资源占用风险见 [错误诊断中的 Origin 决策](diagnostics.md#origin-决策)。
+relay 不以 Origin/Host 匹配代替身份认证，剩余资源占用风险见 [Origin 决策](#origin-决策)。
 
 ## 局域网域名解析（1.1.0）
 
@@ -216,7 +216,7 @@ HTTP 不加密，不增加应用层鉴权和防重放；仅复用已有配置中
 `productVersion`、回显 `id`、`ok`，以及 `result` 或结构化 `error`。
 常量与编码以 `internal/ipc/protocol.go`、`internal/ipc/codec.go` 为准；
 本地组件成套升级，不能用 IPC 版本替代远程产品版本检查。
-错误字段和分类见 [错误诊断](diagnostics.md)。
+错误字段和分类见本页的[错误契约](#错误契约)。
 
 ### client daemon 与 client privileged-daemon
 
@@ -299,7 +299,7 @@ base64url。证明绑定设备、方法及路径，并且只接受来自该启�
 有限长度 POST，按接收确认计量；优先 HTTP/2，普通 HTTP/1 保活回退，不依赖同请求双工
 SSE。`chunkBytes` 表示有限请求长度，服务端读完并返回接收字节数。客户端先预热，再采样
 十秒，停止派发后等待在途请求完成；尾部计入统计，不能为了凑十秒取消有效请求。
-完整窗口、块大小和超时见 [Cloudflare 契约](cloudflare-requirements.md)。
+完整窗口、块大小和超时见 [测速口径](development.md#候选筛选与测量口径)。
 
 已发布旧客户端使用的无 `chunkBytes` 上传 SSE、定时下载和上传会话接口继续保留原语义；
 不以当前客户端不再调用为理由删除远程兼容接口。历史回归使用原始正式 tag 的实现。
@@ -362,3 +362,98 @@ complete 响应才产生最终上传结果。既有 `progress` 保留采样预�
 `cloudflare-entry-report` 只读取当前 NAS 的最近本地报告，不建隧道、不访问 NAS 登录接口、不
 应用结果；返回与流式优选相同的 `EntrySnapshot`（`view`/`controls`）。CLI 通过它在后续进程
 中查看结果、选择入口，再使用上述预览/应用流程；不能直接写配置或自行认定结果可应用。
+
+## 错误契约
+
+`internal/model.Error` 在 HTTP、IPC、授权结果、状态快照和诊断输出中使用相同字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `code` | 稳定分类，决定客户端是否要求登录、暂停或重试 |
+| `message` | 简短原因，不以 `internal error` 替代已知业务错误 |
+| `retryable` | 是否可以自动重试；不能只根据 HTTP 状态猜测 |
+| `operation` | 最具体的失败阶段，例如 `relay.handshake ...`、`ipc.apply`、`configuration.load` |
+| `detail` | 脱敏后的底层原因，包括主操作及回滚失败；不是原始响应转储 |
+| `httpStatus` | 实际 HTTP/WSS Upgrade 状态；没有 HTTP 交互时省略 |
+| `remoteCode` | 外部服务业务码，例如 FN Connect `5000`、`3000037` |
+| `requestId` | 错误源的请求 ID，用于跨日志定位 |
+| `clientVersion` / `serverVersion` | 版本准入错误中的两端产品版本 |
+| `upgradeTarget` / `releaseURL` | 需要升级的一端及对应发布下载入口 |
+
+Go 的 `Cause` 保留本地 `errors.Is/As` 错误链，不序列化。跨进程由 `detail`
+传递可安全显示的原因，GUI、管理页和 CLI 不再只显示 `message`。
+`diagnose.errors` 列出本次诊断中同时出现的特权、物理网络和配置读取问题，
+不因为已有 `status.lastError` 而丢弃其他诊断失败。
+
+示例：
+
+```json
+{
+  "code": "PERMISSION_DENIED",
+  "message": "remote request returned HTTP 403 Forbidden",
+  "retryable": false,
+  "operation": "relay.handshake wss://example.fnos.net/app/fncpn/relay/v1/wireguard",
+  "detail": "forbidden origin; failed to WebSocket dial: expected handshake response status code 101 but got 403",
+  "httpStatus": 403,
+  "requestId": "example-request"
+}
+```
+
+## 分类
+
+| 错误码 | 典型场景 | 常见 HTTP 映射 | CLI 退出码 |
+| --- | --- | --- | --- |
+| `INVALID_ARGUMENT` | 参数、网络计划或请求体非法 | 400 | 2 |
+| `AUTH_REQUIRED` | 缺少或失效的网关会话 | 401 | 3 |
+| `PERMISSION_DENIED` | 管理员/控制台 UID 权限不足、网关 403、系统权限失败 | 403 | 6 |
+| `NOT_FOUND` | 资源不存在 | 404 | 7 |
+| `ALREADY_EXISTS` | 资源冲突 | 409 | 5 |
+| `FAILED_PRECONDITION` | 本地配置损坏、状态或前置条件不满足 | 412 | 8 |
+| `DEVICE_REVOKED` | 设备删除或禁用 | 410 | 7 |
+| `UNAVAILABLE` | DNS/TCP/TLS 连接失败、服务未就绪、502/503、中继断线 | 503 | 4 |
+| `CONFLICT` | 并发状态冲突 | 409 | 5 |
+| `TIMEOUT` | context/网络超时、握手超时、授权过期 | 504 | 124 |
+| `CANCELED` | 用户取消或父 context 终止 | 499 | 130 |
+| `INTERNAL` | 无法归入已知类别的内部故障 | 500 | 1 |
+| `PROTOCOL_ERROR` | 非法 JSON、IPC 协议/响应 ID 错误、错误的 WSS Upgrade、探测证明不匹配 | 400 | 8 |
+| `RESOURCE_EXHAUSTED` | 中继连接容量、HTTP 429、磁盘/文件描述符耗尽 | 429 | 4 |
+| `DISCOVERY_FAILED` | FN Connect 返回非零业务码 | 外部响应可能仍为 200 | 4 |
+| `SERVER_UNAVAILABLE` | 版本入口返回 404，提示安装或启动 FnCPN，停止自动恢复 | 保留实际 404 | 1 |
+| `VERSION_INCOMPATIBLE` | 远程版本准入失败，提示升级指定一端 | 本地准入判定；保留实际响应状态 | 8 |
+
+外部响应中的 HTTP 状态保留原值。已知结构化错误保持它自己的分类；
+无结构化错误时，401 映射登录失效，403 映射权限拒绝，不能把二者混为一谈。
+fnOS 网关也会以 HTTP 200、纯文本 `invalid token` 拒绝缺失或无效的登录会话。
+API 与 WSS 统一将这一完整响应识别为 `AUTH_REQUIRED`，保留真实 HTTP 200 和
+网关原因，提示重新授权；不将它误报为 JSON 解码失败。只匹配这条已确认的响应，
+其他坏 JSON、包含相似文本的页面、读取失败或超限响应仍按协议错误处理。
+一般 5xx 可重试；容量 429 可重试；本机磁盘/文件描述符耗尽不可盲目自动重试。
+FN Connect 非零业务码不伪装为内部程序错误，也不在未知语义下自动重试。
+
+### 应用停用与自动恢复
+
+fnOS 停用应用时，网关可能撤下 `/app/fncpn/` 路由，返回非 FnCPN 错误结构的
+HTTP 404，而不只是 502/503。将它归为不可重试的 `NOT_FOUND` 会使 WSS 重拨退出、
+客户端清理隧道并停留在 ERROR；之后启用应用也不会自动恢复。
+
+版本入口 `/app/fncpn/version` 的 404 是明确例外：返回 `SERVER_UNAVAILABLE` 并停止自动重连、配置监听和旧网络，保留身份与配置，用户安装或启动服务端后手动连接重新检查。不能据此断言应用已卸载，规则见 [版本契约](versioning-and-compatibility.md)。
+
+对其余请求路径位于 `/app/fncpn/` 下、且响应未携带可识别 FnCPN 错误结构的
+404，统一按 `UNAVAILABLE`、`retryable=true` 处理。HTTP 配置/长轮询与 WSS
+共用此规则；真实 HTTP 404、请求阶段、请求 ID 和安全原因仍保留，使用既有退避重试。
+空正文、HTML 和未知 JSON 也适用，但正文继续遵守脱敏与大小限制。
+
+其他路径的 404 保持 `NOT_FOUND`；FnCPN 明确返回的结构化错误优先，
+不把设备不存在、设备撤销或权限拒绝改成临时停服。401、403、410 和
+HTTP 200 `invalid token` 的分类也不变。此规则表示客户端可重试，
+不保证服务端会恢复：应用一直停用时仍无法通信，用户可主动断开。
+
+## Origin 决策
+
+仅 `/relay/v1/wireguard` 不校验 Origin，包含 WebSocket 库的默认 Origin 限制。
+原生客户端可以自行填写 Origin，且 FN Connect 可能改写 Host，二者相等不能用作
+原生客户端认证。这个接口只搬运 WireGuard 密文：网关认证会话，WireGuard 认证
+设备并保护明文。仍保留登录校验、二进制报文、报文大小、连接数和队列限制。
+
+剩余风险是恶意网页可能借已有浏览器登录态占用中继资源；它没有设备私钥时不能
+获得隧道权限。这个决定不取消管理 HTTP API 的管理员检查，也不开放 root IPC。
