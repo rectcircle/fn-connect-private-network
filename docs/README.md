@@ -13,6 +13,7 @@
 | [开发、构建与发布](development.md) | 环境、各端开发构建、测试、签名、GitHub 发布、Homebrew、夸克镜像与官网部署 |
 | [版本与兼容性](versioning-and-compatibility.md) | 从 1.0.0 生效的版本、协议、数据升级和发布约束 |
 | [平台支持与技术决策](platform-support.md) | macOS、Windows、Linux、NixOS、Android、iOS 与 HarmonyOS 的支持范围、方案结论、决策依据和验收边界 |
+| [MyGo 迁移方案（草稿）](mygo-migration-plan.md) | MyGo 1.0 框架调研、逐端支持度与硬约束评估、2～3 套 UI 收敛方案及分阶段 PoC/迁移计划 |
 
 Cloudflare 工程参考见 [入口与测速](development.md#cloudflare-入口与测速开发)和 [TCP 算法](cloudflare-tcp-algorithm.md)。
 
