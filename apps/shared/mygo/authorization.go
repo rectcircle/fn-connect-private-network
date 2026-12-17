@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net"
 	"strings"
 	"sync"
 
@@ -135,15 +138,39 @@ func classifyAuthFactor(err error, tr func(string) string) (message string, need
 	return describeError(err, tr), false, false
 }
 
+func isIPCConnectionClosed(err error, failure *model.Error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	if failure == nil {
+		return false
+	}
+	if failure.Code != model.ErrorProtocol || failure.Message != "daemon returned an invalid response" {
+		return false
+	}
+	detail := strings.ToLower(strings.TrimSpace(failure.Detail))
+	return detail == "eof" ||
+		detail == "unexpected eof" ||
+		strings.Contains(detail, "connection reset") ||
+		strings.Contains(detail, "broken pipe") ||
+		strings.Contains(detail, "closed network connection")
+}
+
 func describeError(err error, tr func(string) string) string {
 	if err == nil {
 		return ""
 	}
 	failure := model.AsError(err)
 	if failure == nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+			return tr("客户端服务不可用")
+		}
 		return err.Error()
 	}
-	if failure.Code == model.ErrorUnavailable && strings.HasPrefix(failure.Operation, "ipc.") {
+	if failure.Code == model.ErrorUnavailable && (strings.HasPrefix(failure.Operation, "ipc.") || failure.Message == "daemon is unavailable") {
+		return tr("客户端服务不可用")
+	}
+	if isIPCConnectionClosed(err, failure) {
 		return tr("客户端服务不可用")
 	}
 	if failure.Detail != "" && failure.Message != "" {

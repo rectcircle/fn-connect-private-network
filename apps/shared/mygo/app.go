@@ -328,7 +328,7 @@ func (a *app) openAdmin(c *ui.Context) {
 
 		parsed, parseErr := validateAdminURL(result.URL)
 		if parseErr != nil {
-			errMsg := parseErr.Error()
+			errMsg := a.trPeek(parseErr.Error())
 			c.Post(func() {
 				if ctx.Err() != nil {
 					return
@@ -419,6 +419,7 @@ func (a *app) currentTrayState(st model.ClientStatus, reachable, busy, visible b
 	title := a.statusTitleFor(st, reachable)
 	primary := a.primaryActionLabel(st)
 	return trayState{
+		Locale:        a.lang.Peek(),
 		Variant:       trayVariantForStatus(st, reachable, busy),
 		StatusLabel:   title,
 		ToolTip:       "FnCPN · " + title,
@@ -474,9 +475,14 @@ func (a *app) watchLoop(ctx context.Context, c *ui.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				a.applyStatus(st)
+				if st.State != "" {
+					a.applyStatus(st)
+				} else {
+					a.daemonReachable.Set(true)
+					a.daemonError.Set("")
+				}
 			})
-			a.readDiagnosticsAsync(ctx, c)
+			a.readDiagnosticsAsync(ctx, c, st.State == "")
 			continue
 		}
 		generation = 0
@@ -547,7 +553,7 @@ func (a *app) refreshAsync(ctx context.Context, c *ui.Context) {
 	})
 }
 
-func (a *app) readDiagnosticsAsync(ctx context.Context, c *ui.Context) {
+func (a *app) readDiagnosticsAsync(ctx context.Context, c *ui.Context, applyStatusFromDiag bool) {
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var report model.ClientDiagnostics
@@ -562,6 +568,9 @@ func (a *app) readDiagnosticsAsync(ctx context.Context, c *ui.Context) {
 			return
 		}
 		a.diagnostics.Set(report)
+		if applyStatusFromDiag && report.Status.State != "" {
+			a.applyStatus(report.Status)
+		}
 	})
 }
 
@@ -578,8 +587,11 @@ func (a *app) applyStatus(st model.ClientStatus) {
 			a.prefillLoginFromDiagnostics(false)
 			a.showLogin.Set(true)
 		}
-	} else if a.showLogin.Peek() && !a.manualLogin.Peek() && !a.loginRequired.Peek() && st.State != model.ClientAuthorizing {
-		a.showLogin.Set(false)
+	} else if st.State != model.ClientAuthorizing {
+		a.loginRequired.Set(false)
+		if a.showLogin.Peek() && !a.manualLogin.Peek() {
+			a.showLogin.Set(false)
+		}
 	}
 }
 

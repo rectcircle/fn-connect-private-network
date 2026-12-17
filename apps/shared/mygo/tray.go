@@ -19,6 +19,7 @@ const (
 // trayState captures the observable menu bar icon and menu entries derived
 // from the current daemon status.
 type trayState struct {
+	Locale        string
 	Variant       string
 	StatusLabel   string
 	ToolTip       string

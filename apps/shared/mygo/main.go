@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -25,19 +26,42 @@ func loadLocalizationCatalog(repoRoot string) (map[string]string, error) {
 	return loadEmbeddedCatalog()
 }
 
-func detectInitialLocale(systemLocale string) string {
-	if env := os.Getenv("FNCPN_LANG"); env != "" {
-		return normalizeLocale(env)
+// resolveInitialLocale determines the active UI locale ("zh-Hans" or "en")
+// with strict precedence:
+//  1. explicitEnv (FNCPN_LANG) when non-empty
+//  2. systemPreferred (OS preferred language list, e.g. mygo.App.PreferredLanguages())
+//  3. systemLocale (e.g. mygo.App.Locale())
+//  4. posixEnvs (LC_ALL, LC_MESSAGES, LANG)
+//  5. fallback "zh-Hans"
+func resolveInitialLocale(explicitEnv string, systemPreferred []string, systemLocale string, posixEnvs ...string) string {
+	if clean := strings.TrimSpace(explicitEnv); clean != "" {
+		return normalizeLocale(clean)
 	}
-	if systemLocale != "" {
-		return normalizeLocale(systemLocale)
+	for _, tag := range systemPreferred {
+		if lang, ok := matchSupportedLocale(tag); ok {
+			return lang
+		}
 	}
-	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-		if env := os.Getenv(key); env != "" {
-			return normalizeLocale(env)
+	if lang, ok := matchSupportedLocale(systemLocale); ok {
+		return lang
+	}
+	for _, env := range posixEnvs {
+		if lang, ok := matchSupportedLocale(env); ok {
+			return lang
 		}
 	}
 	return "zh-Hans"
+}
+
+func detectInitialLocale(systemLocale string, preferred ...string) string {
+	return resolveInitialLocale(
+		os.Getenv("FNCPN_LANG"),
+		preferred,
+		systemLocale,
+		os.Getenv("LC_ALL"),
+		os.Getenv("LC_MESSAGES"),
+		os.Getenv("LANG"),
+	)
 }
 
 func brandingIconPath(repoRoot string) string {
@@ -322,8 +346,12 @@ func main() {
 	repoRoot := filepath.Join("..", "..", "..")
 	catalog, _ := loadLocalizationCatalog(repoRoot)
 	socketPath := defaultSocketPath()
+	// Declare supported app languages so mygo.App.Locale() and native menus
+	// resolve against OS PreferredLanguages() instead of defaulting to "en".
+	mygo.App.SetLanguages("zh-Hans", "en")
+
 	a := newApp(catalog, newIPCDaemonClient(socketPath))
-	a.setLocale(detectInitialLocale(mygo.App.Locale()))
+	a.setLocale(detectInitialLocale(mygo.App.Locale(), mygo.App.PreferredLanguages()...))
 	a.setDaemonLifecycle(newPlatformDaemonLifecycle(socketPath))
 
 	host := newMyGoWindowHost(nil)
@@ -355,6 +383,11 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
+		// Re-sync locale once MyGo has finished startLocale() on the main
+		// thread so tray menu, main window, and banners share one consistent
+		// language before any UI surface is constructed.
+		a.setLocale(detectInitialLocale(mygo.App.Locale(), mygo.App.PreferredLanguages()...))
+
 		tray, err := newMyGoTrayController(repoRoot, a.trPeek, trayActions{
 			onShowWindow:    a.showMainWindow,
 			onPrimaryAction: a.triggerPrimaryFromTray,
@@ -368,16 +401,29 @@ func main() {
 			a.setTray(tray)
 		}
 
+		stateKey := "main"
+		if os.Getenv("FNCPN_CLIENT_SOCKET") != "" {
+			// Isolated test instances should not inherit saved off-screen or
+			// secondary-display window coordinates from prior sessions.
+			stateKey = ""
+		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "FnCPN",
 			Width:     520,
 			Height:    500,
 			MinWidth:  400,
 			MinHeight: 380,
-			StateKey:  "main",
+			StateKey:  stateKey,
 			Content:   ui.View(a.view),
 		})
 		host.setWindow(win)
+		win.OnFocus(func() {
+			a.postUI(func(c *ui.Context) {
+				if c != nil {
+					a.refresh(c)
+				}
+			})
+		})
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if a.handleWindowClose() {
 				e.PreventDefault()

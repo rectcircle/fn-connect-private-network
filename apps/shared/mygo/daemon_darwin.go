@@ -45,11 +45,15 @@ func (l *macOSDaemonLifecycle) serviceTarget() string {
 
 // EnsureStarted attaches to an already-running FnCPN client daemon when its
 // Unix socket is reachable. Otherwise it installs and kickstarts the bundled
-// LaunchAgent plist (mirroring apps/shared/wails/lifecycle_darwin.go).
+// LaunchAgent plist (mirroring apps/shared/wails/lifecycle_darwin.go), unless
+// FNCPN_CLIENT_SOCKET explicitly targets an isolated socket.
 func (l *macOSDaemonLifecycle) EnsureStarted(ctx context.Context) (bool, error) {
 	dialer := net.Dialer{Timeout: time.Second}
 	if conn, err := dialer.DialContext(ctx, "unix", l.socketPath); err == nil {
 		_ = conn.Close()
+		return false, nil
+	}
+	if os.Getenv("FNCPN_CLIENT_SOCKET") != "" {
 		return false, nil
 	}
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -1149,5 +1150,397 @@ func TestEmbeddedResourcesAndWindowsPipePath(t *testing.T) {
 	// Windows Named Pipe path matches apps/windows/main.cpp & internal/command/defaults_windows.go.
 	if got, want := windowsClientPipePath(17), `\\.\pipe\FnCPN.Client.v1.17`; got != want {
 		t.Fatalf("windowsClientPipePath(17) = %q, want %q", got, want)
+	}
+}
+
+
+type testIPCHandler func(context.Context, ipc.Request) ipc.Response
+
+func (f testIPCHandler) Handle(ctx context.Context, req ipc.Request) ipc.Response {
+	return f(ctx, req)
+}
+
+func TestWatchReconnectAndDiagnoseReconcile(t *testing.T) {
+	socketPath := fmt.Sprintf("/tmp/fncpn-mygo-reconnect-%d.sock", os.Getpid())
+	_ = os.Remove(socketPath)
+	t.Cleanup(func() { _ = os.Remove(socketPath) })
+
+	type daemonState struct {
+		mu                  sync.Mutex
+		gen                 uint64
+		status              model.ClientStatus
+		diag                model.ClientDiagnostics
+		omitWatchStatusOnce bool
+		ch                  chan struct{}
+	}
+	newState := func(st model.ClientStatus, diag model.ClientDiagnostics) *daemonState {
+		return &daemonState{
+			gen:    1,
+			status: st,
+			diag:   diag,
+			ch:     make(chan struct{}),
+		}
+	}
+	push := func(ds *daemonState, st model.ClientStatus, diag model.ClientDiagnostics) {
+		ds.mu.Lock()
+		ds.gen++
+		ds.status = st
+		ds.diag = diag
+		close(ds.ch)
+		ds.ch = make(chan struct{})
+		ds.mu.Unlock()
+	}
+	startServer := func(ds *daemonState) func() {
+		srv := &ipc.Server{
+			SocketPath: socketPath,
+			Mode:       0o600,
+			Handler: testIPCHandler(func(ctx context.Context, req ipc.Request) ipc.Response {
+				switch req.Method {
+				case client.MethodStatus:
+					ds.mu.Lock()
+					st := ds.status
+					ds.mu.Unlock()
+					return ipc.Success(req.ID, st)
+				case client.MethodDiagnose:
+					ds.mu.Lock()
+					d := ds.diag
+					d.Status = ds.status
+					ds.mu.Unlock()
+					return ipc.Success(req.ID, d)
+				case client.MethodWatchStatus:
+					var params client.StatusWatchRequest
+					_ = json.Unmarshal(req.Params, &params)
+					for {
+						ds.mu.Lock()
+						gen := ds.gen
+						st := ds.status
+						omit := ds.omitWatchStatusOnce
+						if gen > params.After {
+							if omit {
+								ds.omitWatchStatusOnce = false
+								st = model.ClientStatus{}
+							}
+							ds.mu.Unlock()
+							return ipc.Success(req.ID, client.StatusWatchResult{
+								Changed:    true,
+								Generation: gen,
+								Status:     st,
+							})
+						}
+						ch := ds.ch
+						ds.mu.Unlock()
+						select {
+						case <-ctx.Done():
+							return ipc.Failure(req.ID, model.NewError(model.ErrorUnavailable, "cancelled", true))
+						case <-ch:
+						}
+					}
+				default:
+					return ipc.Failure(req.ID, model.NewError(model.ErrorInvalidArgument, "unexpected method", false))
+				}
+			}),
+		}
+		srvCtx, srvCancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = srv.Serve(srvCtx)
+		}()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(socketPath); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return func() {
+			srvCancel()
+			<-done
+		}
+	}
+
+	// Phase 1: Start daemon #1 in PROBING ("Checking"), then transition to DIRECT (utun99).
+	ds1 := newState(
+		model.ClientStatus{State: model.ClientProbing},
+		model.ClientDiagnostics{FNID: "home-nas", Username: "alice"},
+	)
+	stop1 := startServer(ds1)
+
+	tray := &fakeTray{}
+	a := newApp(nil, newIPCDaemonClient(socketPath))
+	a.watchRetryDelay = 30 * time.Millisecond
+	a.setTray(tray)
+
+	tt := ui.NewTester(a.view, 520, 500)
+	defer a.stop()
+
+	waitUntil(t, tt, "initial probing status", func() bool {
+		return tt.HasText("正在检测")
+	})
+
+	push(ds1,
+		model.ClientStatus{State: model.ClientDirect, Path: "ipv6", Interface: "utun99", MTU: 1280},
+		model.ClientDiagnostics{FNID: "home-nas", Username: "alice", ClientAddress: "100.64.0.2"},
+	)
+	waitUntil(t, tt, "first watch direct update", func() bool {
+		return tt.HasText("已连接 · IPv6 直连") && tt.HasText("utun99 · MTU 1280")
+	})
+	if st, ok := tray.latest(); !ok || st.Variant != trayVariantConnected {
+		t.Fatalf("expected connected tray variant, got %+v", st)
+	}
+
+	// Phase 2: Disconnect daemon #1 -> UI and tray must show unavailable.
+	stop1()
+	waitUntil(t, tt, "daemon disconnected state", func() bool {
+		return !a.daemonReachable.Peek() && tt.HasText("客户端服务不可用")
+	})
+	if st, ok := tray.latest(); !ok || st.Variant != trayVariantAttention {
+		t.Fatalf("expected attention tray variant on disconnect, got %+v", st)
+	}
+
+	// Phase 3: Recover with daemon #2 where watch-client-status omits embedded Status
+	// and diagnose provides the authoritative ClientStatus (matching Wails contract).
+	ds2 := newState(
+		model.ClientStatus{State: model.ClientDirect, Path: "ipv6", Interface: "utun99", MTU: 1280},
+		model.ClientDiagnostics{FNID: "home-nas", Username: "alice", ClientAddress: "100.64.0.2"},
+	)
+	ds2.omitWatchStatusOnce = true
+	stop2 := startServer(ds2)
+	defer stop2()
+
+	waitUntil(t, tt, "recovered direct status reconciled from diagnose", func() bool {
+		return a.daemonReachable.Peek() && tt.HasText("已连接 · IPv6 直连") && tt.HasText("utun99 · MTU 1280")
+	})
+	if st, ok := tray.latest(); !ok || st.Variant != trayVariantConnected {
+		t.Fatalf("expected connected tray variant after recovery, got %+v", st)
+	}
+
+	// Phase 4: Subsequent watch transitions after recovery (PROBING -> RELAY -> DIRECT)
+	// must continue to update both UI and tray without getting stuck on Checking.
+	push(ds2,
+		model.ClientStatus{State: model.ClientProbing},
+		model.ClientDiagnostics{FNID: "home-nas", Username: "alice"},
+	)
+	waitUntil(t, tt, "probing after recovery", func() bool {
+		return tt.HasText("正在检测")
+	})
+	push(ds2,
+		model.ClientStatus{State: model.ClientRelay, Path: "cloudflare", Interface: "utun99", MTU: 1280},
+		model.ClientDiagnostics{FNID: "home-nas", Username: "alice", ClientAddress: "100.64.0.2"},
+	)
+	waitUntil(t, tt, "relay after probing", func() bool {
+		return tt.HasText("Cloudflare 隧道")
+	})
+	if st, ok := tray.latest(); !ok || st.Variant != trayVariantConnected {
+		t.Fatalf("expected connected tray variant for relay, got %+v", st)
+	}
+
+	assertCleanTester(t, tt)
+}
+
+func TestDefaultLocaleResolutionConsistency(t *testing.T) {
+	// Unit checks for resolveInitialLocale precedence:
+	// FNCPN_LANG > OS PreferredLanguages > systemLocale > POSIX envs > "zh-Hans".
+	cases := []struct {
+		name        string
+		explicitEnv string
+		preferred   []string
+		system      string
+		posix       []string
+		want        string
+	}{
+		{
+			name:        "unset env with zh-Hans-CN preferred overrides default en systemLocale",
+			explicitEnv: "",
+			preferred:   []string{"zh-Hans-CN", "en-GB"},
+			system:      "en",
+			want:        "zh-Hans",
+		},
+		{
+			name:        "unset env with en-US preferred resolves English",
+			explicitEnv: "",
+			preferred:   []string{"en-US", "zh-Hans-CN"},
+			system:      "zh-Hans",
+			want:        "en",
+		},
+		{
+			name:        "unset env skips unsupported preferred language to match next supported",
+			explicitEnv: "",
+			preferred:   []string{"ja-JP", "en-GB"},
+			system:      "",
+			want:        "en",
+		},
+		{
+			name:        "unset env with POSIX C falls back to LANG",
+			explicitEnv: "",
+			preferred:   nil,
+			system:      "",
+			posix:       []string{"C", "", "en_US.UTF-8"},
+			want:        "en",
+		},
+		{
+			name:        "explicit FNCPN_LANG=en overrides zh-Hans-CN system",
+			explicitEnv: "en",
+			preferred:   []string{"zh-Hans-CN"},
+			system:      "zh-Hans",
+			want:        "en",
+		},
+		{
+			name:        "explicit FNCPN_LANG=zh-Hans overrides en-US system",
+			explicitEnv: "zh-Hans",
+			preferred:   []string{"en-US"},
+			system:      "en",
+			want:        "zh-Hans",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveInitialLocale(tc.explicitEnv, tc.preferred, tc.system, tc.posix...)
+			if got != tc.want {
+				t.Fatalf("resolveInitialLocale(%q, %v, %q, %v) = %q, want %q",
+					tc.explicitEnv, tc.preferred, tc.system, tc.posix, got, tc.want)
+			}
+		})
+	}
+
+	// End-to-end headless UI + tray + admin banner consistency check with
+	// FNCPN_LANG unset and injected OS preferred languages.
+	t.Setenv("FNCPN_LANG", "")
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_MESSAGES", "")
+	t.Setenv("LANG", "")
+
+	uiCases := []struct {
+		name              string
+		preferred         []string
+		systemLocale      string
+		wantLang          string
+		wantStatusText    string
+		wantPrimaryLabel  string
+		wantLoginLabel    string
+		wantAdminRejected string
+	}{
+		{
+			name:              "zh-Hans-CN system keeps main UI, tray, and admin banner in Chinese",
+			preferred:         []string{"zh-Hans-CN", "en-GB"},
+			systemLocale:      "en",
+			wantLang:          "zh-Hans",
+			wantStatusText:    "已连接 · IPv6 直连",
+			wantPrimaryLabel:  "断开连接",
+			wantLoginLabel:    "重新登录",
+			wantAdminRejected: "管理代理地址无效",
+		},
+		{
+			name:              "en-US system keeps main UI, tray, and admin banner in English",
+			preferred:         []string{"en-US"},
+			systemLocale:      "en",
+			wantLang:          "en",
+			wantStatusText:    "Connected · Direct IPv6",
+			wantPrimaryLabel:  "Disconnect",
+			wantLoginLabel:    "Sign in again",
+			wantAdminRejected: "The admin proxy returned an invalid URL.",
+		},
+	}
+
+	for _, tc := range uiCases {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog, err := loadEmbeddedCatalog()
+			if err != nil {
+				t.Fatalf("loadEmbeddedCatalog failed: %v", err)
+			}
+			daemon := newFakeDaemon(
+				model.ClientStatus{State: model.ClientDirect, Path: "ipv6", Interface: "utun9", MTU: 1280},
+			)
+			daemon.diagnostics = model.ClientDiagnostics{FNID: "home-nas", Username: "alice"}
+			daemon.adminURL = "invalid-scheme://127.0.0.1:18443/app/fncpn"
+
+			tray := &fakeTray{}
+			adminWin := &fakeAdminWindow{}
+			a := newApp(catalog, daemon)
+			a.setLocale(detectInitialLocale(tc.systemLocale, tc.preferred...))
+			a.setTray(tray)
+			a.setAdminWindow(adminWin)
+
+			if got := a.lang.Peek(); got != tc.wantLang {
+				t.Fatalf("resolved lang = %q, want %q", got, tc.wantLang)
+			}
+
+			tt := ui.NewTester(a.view, 520, 500)
+			defer a.stop()
+
+			waitUntil(t, tt, "localized direct status", func() bool {
+				return tt.HasText(tc.wantStatusText) && tt.HasText(tc.wantLoginLabel)
+			})
+
+			st, ok := tray.latest()
+			if !ok {
+				t.Fatalf("expected tray state update")
+			}
+			if st.Locale != tc.wantLang {
+				t.Fatalf("tray Locale = %q, want %q", st.Locale, tc.wantLang)
+			}
+			if st.StatusLabel != tc.wantStatusText {
+				t.Fatalf("tray StatusLabel = %q, want %q", st.StatusLabel, tc.wantStatusText)
+			}
+			if st.PrimaryLabel != tc.wantPrimaryLabel {
+				t.Fatalf("tray PrimaryLabel = %q, want %q", st.PrimaryLabel, tc.wantPrimaryLabel)
+			}
+
+			// Trigger admin proxy invalid URL banner and confirm it matches active locale.
+			a.triggerAdminFromTray()
+			waitUntil(t, tt, "localized admin rejection banner", func() bool {
+				return !a.busy.Peek() && tt.HasText(tc.wantAdminRejected)
+			})
+
+			assertCleanTester(t, tt)
+		})
+	}
+}
+
+func TestDescribeErrorIPCPeerClose(t *testing.T) {
+	catalog, err := loadEmbeddedCatalog()
+	if err != nil {
+		t.Fatalf("loadEmbeddedCatalog failed: %v", err)
+	}
+	trZH := func(s string) string { return s }
+	trEN := func(s string) string {
+		if en, ok := catalog[s]; ok && en != "" {
+			return en
+		}
+		return s
+	}
+
+	peerCloseErrors := []error{
+		model.NormalizeError(io.EOF, model.ErrorProtocol, "daemon returned an invalid response", false),
+		model.NormalizeError(io.ErrUnexpectedEOF, model.ErrorProtocol, "daemon returned an invalid response", false),
+		&model.Error{
+			Code:    model.ErrorProtocol,
+			Message: "daemon returned an invalid response",
+			Detail:  "read unix /tmp/test.sock: connection reset by peer",
+		},
+		&model.Error{
+			Code:    model.ErrorUnavailable,
+			Message: "daemon is unavailable",
+			Detail:  "dial unix /tmp/test.sock: no such file or directory",
+		},
+	}
+
+	for _, e := range peerCloseErrors {
+		if got := describeError(e, trZH); got != "客户端服务不可用" {
+			t.Fatalf("describeError(%v, zh) = %q, want 客户端服务不可用", e, got)
+		}
+		if got := describeError(e, trEN); got != "Client service unavailable" {
+			t.Fatalf("describeError(%v, en) = %q, want Client service unavailable", e, got)
+		}
+	}
+
+	// Genuine malformed JSON protocol errors must keep their diagnostic detail.
+	malformed := &model.Error{
+		Code:    model.ErrorProtocol,
+		Message: "daemon returned an invalid response",
+		Detail:  "invalid character 'x' looking for beginning of value",
+	}
+	if got := describeError(malformed, trEN); got != "daemon returned an invalid response (invalid character 'x' looking for beginning of value)" {
+		t.Fatalf("describeError(malformed, en) = %q, want original protocol detail", got)
 	}
 }

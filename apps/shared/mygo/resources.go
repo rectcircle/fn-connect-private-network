@@ -47,15 +47,29 @@ func loadEmbeddedTrayIcons() map[string][]byte {
 	return icons
 }
 
+// matchSupportedLocale maps a BCP-47 or POSIX locale tag to one of the app's
+// supported locales ("en" or "zh-Hans"). Unknown or generic tags (e.g. "", "C",
+// "POSIX", "ja-JP") return ("", false) so callers can continue inspecting
+// fallback candidates in the preferred language list.
+func matchSupportedLocale(tag string) (string, bool) {
+	clean := strings.ToLower(strings.TrimSpace(tag))
+	if clean == "" || clean == "c" || clean == "posix" || strings.HasPrefix(clean, "c.") || strings.HasPrefix(clean, "posix.") {
+		return "", false
+	}
+	if clean == "en" || strings.HasPrefix(clean, "en-") || strings.HasPrefix(clean, "en_") {
+		return "en", true
+	}
+	if clean == "zh" || strings.HasPrefix(clean, "zh-") || strings.HasPrefix(clean, "zh_") {
+		return "zh-Hans", true
+	}
+	return "", false
+}
+
 // normalizeLocale maps BCP-47 / POSIX locale tags (e.g. "en-US", "en_US.UTF-8",
 // "zh-Hans-CN") to "en" or "zh-Hans".
 func normalizeLocale(tag string) string {
-	clean := strings.ToLower(strings.TrimSpace(tag))
-	if clean == "" {
-		return "zh-Hans"
-	}
-	if strings.HasPrefix(clean, "en") {
-		return "en"
+	if lang, ok := matchSupportedLocale(tag); ok {
+		return lang
 	}
 	return "zh-Hans"
 }

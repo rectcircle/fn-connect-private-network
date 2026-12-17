@@ -30,10 +30,10 @@ func validateAdminURL(raw string) (*url.URL, error) {
 	}
 	port, err := strconv.Atoi(u.Port())
 	if err != nil || port < 1 || port > 65535 {
-		return nil, fmt.Errorf("管理代理端口无效")
+		return nil, fmt.Errorf("管理代理地址无效")
 	}
 	if u.Path != "" && u.Path != "/app/fncpn" && !strings.HasPrefix(u.Path, "/app/fncpn/") {
-		return nil, fmt.Errorf("管理代理路径无效")
+		return nil, fmt.Errorf("管理代理地址无效")
 	}
 	return u, nil
 }
@@ -61,7 +61,7 @@ func newMyGoAdminWindow(tr func(string) string, onClosed func()) *mygoAdminWindo
 //     and cross-origin navigation is blocked by default.
 func (w *mygoAdminWindow) Open(targetURL string) error {
 	if _, err := validateAdminURL(targetURL); err != nil {
-		return err
+		return fmt.Errorf("%s", w.tr(err.Error()))
 	}
 
 	w.mu.Lock()
