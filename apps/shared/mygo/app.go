@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/rectcircle/fn-connect-private-network/internal/client"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
@@ -14,16 +15,23 @@ import (
 
 type app struct {
 	backend         daemonClient
+	lifecycle       daemonLifecycle
+	tray            trayController
+	host            windowHost
 	catalog         map[string]string
 	watchRetryDelay time.Duration
 
-	mu        sync.Mutex
-	ctx       context.Context
-	cancel    context.CancelFunc
-	started   bool
-	readMu    sync.Mutex
-	authFlow  authorizationFlow
-	detectGen uint64
+	mu              sync.Mutex
+	ctx             context.Context
+	cancel          context.CancelFunc
+	uiCtx           *ui.Context
+	started         bool
+	quitting        bool
+	cleanedUp       bool
+	daemonStartedUs bool
+	readMu          sync.Mutex
+	authFlow        authorizationFlow
+	detectGen       uint64
 
 	// Main status & diagnostics state.
 	status          *ui.Signal[model.ClientStatus]
@@ -31,6 +39,8 @@ type app struct {
 	statusLoaded    *ui.Signal[bool]
 	daemonReachable *ui.Signal[bool]
 	daemonError     *ui.Signal[string]
+	adminNotice     *ui.Signal[string]
+	windowVisible   *ui.Signal[bool]
 	busy            *ui.Signal[bool]
 	lastAction      *ui.Signal[string]
 
@@ -63,6 +73,8 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 		statusLoaded:    ui.NewSignal(false),
 		daemonReachable: ui.NewSignal(true),
 		daemonError:     ui.NewSignal(""),
+		adminNotice:     ui.NewSignal(""),
+		windowVisible:   ui.NewSignal(true),
 		busy:            ui.NewSignal(false),
 		lastAction:      ui.NewSignal(""),
 
@@ -82,6 +94,24 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 	}
 }
 
+func (a *app) setTray(ctrl trayController) {
+	a.mu.Lock()
+	a.tray = ctrl
+	a.mu.Unlock()
+}
+
+func (a *app) setWindowHost(host windowHost) {
+	a.mu.Lock()
+	a.host = host
+	a.mu.Unlock()
+}
+
+func (a *app) setDaemonLifecycle(lc daemonLifecycle) {
+	a.mu.Lock()
+	a.lifecycle = lc
+	a.mu.Unlock()
+}
+
 func (a *app) tr(zh string) string {
 	if a.catalog != nil {
 		if en, ok := a.catalog[zh]; ok && en != "" {
@@ -93,6 +123,7 @@ func (a *app) tr(zh string) string {
 
 func (a *app) start(c *ui.Context) {
 	a.mu.Lock()
+	a.uiCtx = c
 	if a.started {
 		a.mu.Unlock()
 		return
@@ -100,10 +131,33 @@ func (a *app) start(c *ui.Context) {
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.started = true
 	ctx := a.ctx
+	lc := a.lifecycle
 	a.mu.Unlock()
 
-	go a.refreshAsync(ctx, c)
-	go a.watchLoop(ctx, c)
+	go func() {
+		if lc != nil {
+			startedByUs, err := lc.EnsureStarted(ctx)
+			if err == nil && startedByUs {
+				a.mu.Lock()
+				a.daemonStartedUs = true
+				a.mu.Unlock()
+			} else if err != nil && ctx.Err() == nil {
+				msg := err.Error()
+				c.Post(func() {
+					if ctx.Err() != nil {
+						return
+					}
+					a.daemonReachable.Set(false)
+					a.daemonError.Set(msg)
+				})
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		go a.refreshAsync(ctx, c)
+		a.watchLoop(ctx, c)
+	}()
 }
 
 func (a *app) stop() {
@@ -115,12 +169,143 @@ func (a *app) stop() {
 		cancel()
 	}
 	if a.authFlow.hasPending() {
-		go func() {
-			ctx, stop := context.WithTimeout(context.Background(), time.Second)
-			defer stop()
-			_ = a.authFlow.cancel(ctx, a.backend)
-		}()
+		ctx, stop := context.WithTimeout(context.Background(), time.Second)
+		defer stop()
+		_ = a.authFlow.cancel(ctx, a.backend)
 	}
+}
+
+func (a *app) isQuitting() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.quitting
+}
+
+func (a *app) postUI(fn func(c *ui.Context)) {
+	a.mu.Lock()
+	c := a.uiCtx
+	a.mu.Unlock()
+	if c != nil {
+		c.Post(func() { fn(c) })
+		return
+	}
+	fn(nil)
+}
+
+// handleWindowClose implements macOS close-to-tray semantics: closing the main
+// window hides it and switches to ActivationPolicyAccessory (hiding the Dock
+// icon while keeping the menu bar tray and daemon watch loop running). Returns
+// true when the close was intercepted and prevented.
+func (a *app) handleWindowClose() bool {
+	if a.isQuitting() {
+		return false
+	}
+	a.mu.Lock()
+	host := a.host
+	a.mu.Unlock()
+	if host != nil {
+		host.HideWindow()
+		host.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	}
+	a.postUI(func(*ui.Context) {
+		a.windowVisible.Set(false)
+	})
+	return true
+}
+
+// showMainWindow restores the Dock icon (ActivationPolicyRegular) and focuses
+// the main window.
+func (a *app) showMainWindow() {
+	a.mu.Lock()
+	host := a.host
+	a.mu.Unlock()
+	if host != nil {
+		host.SetActivationPolicy(mygo.ActivationPolicyRegular)
+		host.ShowWindow()
+	}
+	a.postUI(func(*ui.Context) {
+		a.windowVisible.Set(true)
+	})
+}
+
+// openAdminPlaceholder is the Task 0.2 placeholder for the Task 0.3 admin
+// WebView flow.
+func (a *app) openAdminPlaceholder() {
+	a.showMainWindow()
+	a.postUI(func(*ui.Context) {
+		a.adminNotice.Set(a.tr("管理后台 WebView 将在 Task 0.3 实装"))
+	})
+}
+
+// cleanupOnQuit cancels active subscriptions/auth, removes the menu bar tray,
+// and stops the user daemon only if this UI process started it.
+func (a *app) cleanupOnQuit() {
+	a.mu.Lock()
+	a.quitting = true
+	if a.cleanedUp {
+		a.mu.Unlock()
+		return
+	}
+	a.cleanedUp = true
+	tray := a.tray
+	lc := a.lifecycle
+	startedByUs := a.daemonStartedUs
+	a.mu.Unlock()
+
+	a.stop()
+	if tray != nil {
+		tray.Destroy()
+	}
+	if lc != nil && startedByUs {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = lc.StopIfStarted(ctx, a.backend)
+	}
+}
+
+// quit performs explicit user-initiated quit cleanup and requests app exit.
+func (a *app) quit() {
+	a.cleanupOnQuit()
+	a.mu.Lock()
+	host := a.host
+	a.mu.Unlock()
+	if host != nil {
+		host.RequestQuit()
+	}
+}
+
+func (a *app) currentTrayState(st model.ClientStatus, reachable, busy, visible bool) trayState {
+	title := a.statusTitleFor(st, reachable)
+	primary := a.primaryActionLabel(st)
+	return trayState{
+		Variant:       trayVariantForStatus(st, reachable, busy),
+		StatusLabel:   title,
+		ToolTip:       "FnCPN · " + title,
+		PrimaryLabel:  primary,
+		PrimaryBusy:   busy || !reachable,
+		NeedsLogin:    needsLoginState(st.State),
+		AdminEnabled:  reachable,
+		WindowVisible: visible,
+	}
+}
+
+func (a *app) triggerPrimaryFromTray() {
+	a.postUI(func(c *ui.Context) {
+		st := a.status.Peek()
+		if needsLoginState(st.State) {
+			a.showMainWindow()
+			a.openLogin(c, false)
+			return
+		}
+		a.primaryAction(c)
+	})
+}
+
+func (a *app) triggerLoginFromTray() {
+	a.showMainWindow()
+	a.postUI(func(c *ui.Context) {
+		a.openLogin(c, false)
+	})
 }
 
 func (a *app) baseContext() context.Context {
@@ -501,7 +686,11 @@ func needsLoginState(state model.ClientState) bool {
 }
 
 func (a *app) statusTitle(st model.ClientStatus) string {
-	if !a.daemonReachable.Get() {
+	return a.statusTitleFor(st, a.daemonReachable.Get())
+}
+
+func (a *app) statusTitleFor(st model.ClientStatus, reachable bool) string {
+	if !reachable {
 		return a.tr("客户端服务不可用")
 	}
 	switch st.State {

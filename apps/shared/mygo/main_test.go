@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/rectcircle/fn-connect-private-network/internal/client"
 	"github.com/rectcircle/fn-connect-private-network/internal/ipc"
@@ -560,3 +561,252 @@ func TestLiveDaemonStatusReadOnly(t *testing.T) {
 		watch.Generation, watch.Changed, watch.Status.State)
 }
 
+
+type fakeTray struct {
+	mu        sync.Mutex
+	history   []trayState
+	destroyed bool
+}
+
+func (f *fakeTray) Apply(st trayState) {
+	f.mu.Lock()
+	f.history = append(f.history, st)
+	f.mu.Unlock()
+}
+
+func (f *fakeTray) Destroy() {
+	f.mu.Lock()
+	f.destroyed = true
+	f.mu.Unlock()
+}
+
+func (f *fakeTray) latest() (trayState, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.history) == 0 {
+		return trayState{}, false
+	}
+	return f.history[len(f.history)-1], true
+}
+
+func (f *fakeTray) isDestroyed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.destroyed
+}
+
+type fakeWindowHost struct {
+	mu          sync.Mutex
+	shows       int
+	hides       int
+	quits       int
+	policies    []mygo.ActivationPolicy
+}
+
+func (h *fakeWindowHost) ShowWindow() {
+	h.mu.Lock()
+	h.shows++
+	h.mu.Unlock()
+}
+
+func (h *fakeWindowHost) HideWindow() {
+	h.mu.Lock()
+	h.hides++
+	h.mu.Unlock()
+}
+
+func (h *fakeWindowHost) SetActivationPolicy(p mygo.ActivationPolicy) {
+	h.mu.Lock()
+	h.policies = append(h.policies, p)
+	h.mu.Unlock()
+}
+
+func (h *fakeWindowHost) RequestQuit() {
+	h.mu.Lock()
+	h.quits++
+	h.mu.Unlock()
+}
+
+func (h *fakeWindowHost) lastPolicy() mygo.ActivationPolicy {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.policies) == 0 {
+		return ""
+	}
+	return h.policies[len(h.policies)-1]
+}
+
+type fakeDaemonLifecycle struct {
+	mu          sync.Mutex
+	startedByUs bool
+	ensureCalls int
+	stopCalls   int
+}
+
+func (l *fakeDaemonLifecycle) EnsureStarted(context.Context) (bool, error) {
+	l.mu.Lock()
+	l.ensureCalls++
+	started := l.startedByUs
+	l.mu.Unlock()
+	return started, nil
+}
+
+func (l *fakeDaemonLifecycle) StopIfStarted(context.Context, daemonClient) error {
+	l.mu.Lock()
+	l.stopCalls++
+	l.mu.Unlock()
+	return nil
+}
+
+func TestTrayStatusIconsAndTransitions(t *testing.T) {
+	repoRoot := filepath.Join("..", "..", "..")
+	icons := loadTrayIcons(repoRoot)
+	for _, variant := range []string{trayVariantConnected, trayVariantWorking, trayVariantAttention, trayVariantOffline} {
+		if len(icons[variant]) == 0 {
+			t.Fatalf("expected non-empty tray icon for variant %q", variant)
+		}
+	}
+
+	daemon := newFakeDaemon(model.ClientStatus{State: model.ClientPaused})
+	tray := &fakeTray{}
+	host := &fakeWindowHost{}
+
+	a := newApp(nil, daemon)
+	a.watchRetryDelay = 15 * time.Millisecond
+	a.setTray(tray)
+	a.setWindowHost(host)
+
+	tt := ui.NewTester(a.view, 520, 500)
+	defer a.stop()
+
+	waitUntil(t, tt, "initial offline tray state", func() bool {
+		st, ok := tray.latest()
+		return ok && st.Variant == trayVariantOffline && st.PrimaryLabel == "连接"
+	})
+
+	// PROBING -> working
+	daemon.pushStatus(model.ClientStatus{State: model.ClientProbing})
+	waitUntil(t, tt, "working tray variant", func() bool {
+		st, ok := tray.latest()
+		return ok && st.Variant == trayVariantWorking && st.PrimaryLabel == "断开连接"
+	})
+
+	// DIRECT -> connected
+	daemon.pushStatus(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
+	waitUntil(t, tt, "connected tray variant", func() bool {
+		st, ok := tray.latest()
+		return ok && st.Variant == trayVariantConnected && st.StatusLabel == "已连接 · IPv6 直连"
+	})
+
+	// AUTH_REQUIRED -> attention + NeedsLogin
+	daemon.pushStatus(model.ClientStatus{State: model.ClientAuthRequired})
+	waitUntil(t, tt, "attention tray variant on auth required", func() bool {
+		st, ok := tray.latest()
+		return ok && st.Variant == trayVariantAttention && st.NeedsLogin && st.PrimaryLabel == "重新登录"
+	})
+
+	// Admin placeholder shows window and displays Task 0.3 notice
+	a.openAdminPlaceholder()
+	waitUntil(t, tt, "admin placeholder notice", func() bool {
+		return tt.HasText("管理后台 WebView 将在 Task 0.3 实装")
+	})
+
+	assertCleanTester(t, tt)
+}
+
+func TestWindowCloseToTrayAndExplicitQuit(t *testing.T) {
+	t.Run("close hides to accessory and quit stops daemon started by us", func(t *testing.T) {
+		daemon := newFakeDaemon(model.ClientStatus{State: model.ClientPaused})
+		tray := &fakeTray{}
+		host := &fakeWindowHost{}
+		lc := &fakeDaemonLifecycle{startedByUs: true}
+
+		a := newApp(nil, daemon)
+		a.watchRetryDelay = 15 * time.Millisecond
+		a.setTray(tray)
+		a.setWindowHost(host)
+		a.setDaemonLifecycle(lc)
+
+		tt := ui.NewTester(a.view, 520, 500)
+
+		waitUntil(t, tt, "initial status loaded", func() bool {
+			return a.statusLoaded.Peek()
+		})
+
+		// Closing the window hides it, switches Dock to Accessory, and keeps watch alive.
+		if prevented := a.handleWindowClose(); !prevented {
+			t.Fatalf("expected close to be prevented and hidden to tray")
+		}
+		waitUntil(t, tt, "window hidden state", func() bool {
+			return !a.windowVisible.Peek()
+		})
+		if host.lastPolicy() != mygo.ActivationPolicyAccessory {
+			t.Fatalf("expected ActivationPolicyAccessory on close, got %q", host.lastPolicy())
+		}
+		if a.baseContext().Err() != nil {
+			t.Fatalf("watch context must remain active while hidden in tray")
+		}
+
+		// Background watch still updates tray while window is hidden.
+		daemon.pushStatus(model.ClientStatus{State: model.ClientLocal, Path: "local"})
+		waitUntil(t, tt, "tray updates while hidden", func() bool {
+			st, ok := tray.latest()
+			return ok && st.Variant == trayVariantConnected && !st.WindowVisible
+		})
+
+		// Re-opening from tray restores Regular policy and shows window.
+		a.showMainWindow()
+		waitUntil(t, tt, "window visible again", func() bool {
+			return a.windowVisible.Peek()
+		})
+		if host.lastPolicy() != mygo.ActivationPolicyRegular {
+			t.Fatalf("expected ActivationPolicyRegular on show, got %q", host.lastPolicy())
+		}
+
+		// Explicit quit cancels watch, destroys tray, stops daemon started by us, and allows close.
+		a.quit()
+		if !a.isQuitting() {
+			t.Fatalf("expected quitting=true")
+		}
+		if a.baseContext().Err() == nil {
+			t.Fatalf("expected watch context to be canceled on quit")
+		}
+		if !tray.isDestroyed() {
+			t.Fatalf("expected tray to be destroyed on quit")
+		}
+		if lc.stopCalls != 1 {
+			t.Fatalf("expected StopIfStarted to be called once, got %d", lc.stopCalls)
+		}
+		if host.quits != 1 {
+			t.Fatalf("expected RequestQuit to be called once, got %d", host.quits)
+		}
+		if prevented := a.handleWindowClose(); prevented {
+			t.Fatalf("expected close to proceed when quitting")
+		}
+
+		assertCleanTester(t, tt)
+	})
+
+	t.Run("explicit quit preserves externally running daemon", func(t *testing.T) {
+		daemon := newFakeDaemon(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
+		tray := &fakeTray{}
+		host := &fakeWindowHost{}
+		lc := &fakeDaemonLifecycle{startedByUs: false}
+
+		a := newApp(nil, daemon)
+		a.setTray(tray)
+		a.setWindowHost(host)
+		a.setDaemonLifecycle(lc)
+
+		tt := ui.NewTester(a.view, 520, 500)
+		waitUntil(t, tt, "initial connected status", func() bool {
+			return a.statusLoaded.Peek()
+		})
+
+		a.quit()
+		if lc.stopCalls != 0 {
+			t.Fatalf("expected externally started daemon NOT to be stopped, got stopCalls=%d", lc.stopCalls)
+		}
+		assertCleanTester(t, tt)
+	})
+}

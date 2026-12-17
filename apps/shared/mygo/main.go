@@ -59,6 +59,14 @@ var (
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.Danger),
 	)
+	infoBannerStyle = s.Of(
+		s.Width(s.Fill),
+		s.Padding(10, 12),
+		s.Radius(8),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Accent),
+	)
 	titleStyle    = s.Of(s.FontSize(20), s.FontWeight(s.Bold))
 	statusStyle   = s.Of(s.FontSize(18), s.FontWeight(s.Bold))
 	sectionTitle  = s.Of(s.FontSize(15), s.FontWeight(s.Semibold))
@@ -75,6 +83,21 @@ func (a *app) view() {
 	c := ui.Current()
 	a.start(c)
 	ui.OnCleanup(a.stop)
+
+	// Sync external menu bar tray whenever status, reachability, busy, or window visibility changes.
+	ui.Effect(func() {
+		st := a.status.Get()
+		reachable := a.daemonReachable.Get()
+		busy := a.busy.Get()
+		visible := a.windowVisible.Get()
+
+		a.mu.Lock()
+		tray := a.tray
+		a.mu.Unlock()
+		if tray != nil {
+			tray.Apply(a.currentTrayState(st, reachable, busy, visible))
+		}
+	})
 
 	ui.Column().Style(pageStyle).Children(func() {
 		// Header bar
@@ -94,6 +117,14 @@ func (a *app) view() {
 		ui.Show(func() bool { return a.daemonError.Get() != "" }, func() {
 			ui.Column().Style(errorBannerStyle).Children(func() {
 				ui.Text(a.daemonError).Style(dangerStyle)
+			})
+		})
+
+		// Admin placeholder notice (Task 0.3)
+		ui.Show(func() bool { return a.adminNotice.Get() != "" }, func() {
+			ui.Row().Style(infoBannerStyle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				ui.Text(a.adminNotice).Style(mutedStyle)
+				ui.Button(a.tr("关闭")).OnClick(func() { a.adminNotice.Set("") })
 			})
 		})
 
@@ -177,6 +208,10 @@ func (a *app) mainPanelView(c *ui.Context) {
 			ui.Button(a.tr("刷新")).
 				Disabled(func() bool { return a.busy.Get() }).
 				OnClick(func() { a.refresh(c) })
+
+			ui.Button(a.tr("打开管理后台")).
+				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
+				OnClick(func() { a.openAdminPlaceholder() })
 		})
 	})
 }
@@ -268,23 +303,64 @@ func kvRow(label string, value func() string) {
 }
 
 func main() {
+	repoRoot := filepath.Join("..", "..", "..")
 	// Default to Chinese UI; set FNCPN_LANG=en to load localization/messages.json.
 	var catalog map[string]string
 	if os.Getenv("FNCPN_LANG") == "en" {
-		catalog, _ = loadLocalizationCatalog(filepath.Join("..", "..", ".."))
+		catalog, _ = loadLocalizationCatalog(repoRoot)
 	}
-	a := newApp(catalog, newIPCDaemonClient(""))
+	socketPath := defaultSocketPath()
+	a := newApp(catalog, newIPCDaemonClient(socketPath))
+	a.setDaemonLifecycle(newPlatformDaemonLifecycle(socketPath))
+
+	host := newMyGoWindowHost(nil)
+	a.setWindowHost(host)
+
+	// Keep the app alive in the menu bar when the main window is hidden/closed.
+	mygo.App.OnWindowAllClosed(func() {})
+	mygo.App.OnActivate(func(hasVisibleWindows bool) {
+		if !hasVisibleWindows {
+			a.showMainWindow()
+		}
+	})
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		a.cleanupOnQuit()
+	})
+	mygo.App.OnQuit(func() {
+		a.cleanupOnQuit()
+	})
+
 	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{
+		tray, err := newMyGoTrayController(repoRoot, a.tr, trayActions{
+			onShowWindow:    a.showMainWindow,
+			onPrimaryAction: a.triggerPrimaryFromTray,
+			onOpenLogin:     a.triggerLoginFromTray,
+			onOpenAdmin:     a.openAdminPlaceholder,
+			onQuit:          a.quit,
+		})
+		if err != nil {
+			log.Printf("mygo tray init failed: %v", err)
+		} else {
+			a.setTray(tray)
+		}
+
+		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "FnCPN",
 			Width:     520,
-			Height:    480,
-			MinWidth:  380,
-			MinHeight: 360,
+			Height:    500,
+			MinWidth:  400,
+			MinHeight: 380,
 			StateKey:  "main",
 			Content:   ui.View(a.view),
 		})
+		host.setWindow(win)
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if a.handleWindowClose() {
+				e.PreventDefault()
+			}
+		})
 	})
+
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
