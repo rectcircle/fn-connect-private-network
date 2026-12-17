@@ -211,7 +211,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 
 			ui.Button(a.tr("打开管理后台")).
 				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
-				OnClick(func() { a.openAdminPlaceholder() })
+				OnClick(func() { a.openAdmin(c) })
 		})
 	})
 }
@@ -315,6 +315,7 @@ func main() {
 
 	host := newMyGoWindowHost(nil)
 	a.setWindowHost(host)
+	a.setAdminWindow(newMyGoAdminWindow(a.tr, a.handleAdminClosed))
 
 	// Keep the app alive in the menu bar when the main window is hidden/closed.
 	mygo.App.OnWindowAllClosed(func() {})
@@ -335,7 +336,7 @@ func main() {
 			onShowWindow:    a.showMainWindow,
 			onPrimaryAction: a.triggerPrimaryFromTray,
 			onOpenLogin:     a.triggerLoginFromTray,
-			onOpenAdmin:     a.openAdminPlaceholder,
+			onOpenAdmin:     a.triggerAdminFromTray,
 			onQuit:          a.quit,
 		})
 		if err != nil {

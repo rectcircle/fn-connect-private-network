@@ -18,6 +18,7 @@ type app struct {
 	lifecycle       daemonLifecycle
 	tray            trayController
 	host            windowHost
+	adminWin        adminWindowController
 	catalog         map[string]string
 	watchRetryDelay time.Duration
 
@@ -112,6 +113,12 @@ func (a *app) setDaemonLifecycle(lc daemonLifecycle) {
 	a.mu.Unlock()
 }
 
+func (a *app) setAdminWindow(admin adminWindowController) {
+	a.mu.Lock()
+	a.adminWin = admin
+	a.mu.Unlock()
+}
+
 func (a *app) tr(zh string) string {
 	if a.catalog != nil {
 		if en, ok := a.catalog[zh]; ok && en != "" {
@@ -193,24 +200,45 @@ func (a *app) postUI(fn func(c *ui.Context)) {
 }
 
 // handleWindowClose implements macOS close-to-tray semantics: closing the main
-// window hides it and switches to ActivationPolicyAccessory (hiding the Dock
-// icon while keeping the menu bar tray and daemon watch loop running). Returns
-// true when the close was intercepted and prevented.
+// window hides it and switches to ActivationPolicyAccessory (when no admin
+// WebView window is open), keeping the menu bar tray and watch loop running.
+// Returns true when the close was intercepted and prevented.
 func (a *app) handleWindowClose() bool {
 	if a.isQuitting() {
 		return false
 	}
 	a.mu.Lock()
 	host := a.host
+	adminWin := a.adminWin
 	a.mu.Unlock()
 	if host != nil {
 		host.HideWindow()
-		host.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		if adminWin == nil || !adminWin.IsOpen() {
+			host.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		}
 	}
 	a.postUI(func(*ui.Context) {
 		a.windowVisible.Set(false)
 	})
 	return true
+}
+
+// handleAdminClosed restores ActivationPolicyAccessory when the admin WebView
+// window closes and the main window is currently hidden in the menu bar.
+func (a *app) handleAdminClosed() {
+	if a.isQuitting() {
+		return
+	}
+	a.postUI(func(*ui.Context) {
+		if !a.windowVisible.Peek() {
+			a.mu.Lock()
+			host := a.host
+			a.mu.Unlock()
+			if host != nil {
+				host.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+			}
+		}
+	})
 }
 
 // showMainWindow restores the Dock icon (ActivationPolicyRegular) and focuses
@@ -228,17 +256,101 @@ func (a *app) showMainWindow() {
 	})
 }
 
-// openAdminPlaceholder is the Task 0.2 placeholder for the Task 0.3 admin
-// WebView flow.
-func (a *app) openAdminPlaceholder() {
-	a.showMainWindow()
-	a.postUI(func(*ui.Context) {
-		a.adminNotice.Set(a.tr("管理后台 WebView 将在 Task 0.3 实装"))
+// openAdmin calls MethodAdminProxy on the local daemon, validates the returned
+// loopback proxy URL, and opens the isolated admin WebView window.
+func (a *app) openAdmin(c *ui.Context) {
+	if a.busy.Peek() {
+		return
+	}
+	a.busy.Set(true)
+	a.adminNotice.Set("")
+	a.daemonError.Set("")
+	a.lastAction.Set(client.MethodAdminProxy)
+	ctx := a.baseContext()
+
+	go func() {
+		callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+
+		var result struct {
+			URL string `json:"url"`
+		}
+		err := a.backend.Call(callCtx, client.MethodAdminProxy, nil, &result)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			failure := model.AsError(err)
+			requireLogin := failure != nil && (failure.Code == model.ErrorAuthRequired ||
+				failure.Code == model.ErrorPermissionDenied ||
+				client.RequiresAdditionalCredential(err))
+			errMsg := describeError(err, a.tr)
+			c.Post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				a.busy.Set(false)
+				a.showMainWindow()
+				if requireLogin {
+					a.openLogin(c, false)
+					a.loginMessage.Set(a.tr("管理后台登录已过期，请重新登录 FnCPN。当前隧道连接不受影响。"))
+				} else {
+					a.daemonError.Set(errMsg)
+				}
+			})
+			return
+		}
+
+		parsed, parseErr := validateAdminURL(result.URL)
+		if parseErr != nil {
+			errMsg := parseErr.Error()
+			c.Post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				a.busy.Set(false)
+				a.showMainWindow()
+				a.daemonError.Set(errMsg)
+			})
+			return
+		}
+
+		a.mu.Lock()
+		adminWin := a.adminWin
+		host := a.host
+		a.mu.Unlock()
+
+		c.Post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.busy.Set(false)
+			if adminWin == nil {
+				a.showMainWindow()
+				a.daemonError.Set(a.tr("管理后台窗口不可用"))
+				return
+			}
+			if openErr := adminWin.Open(parsed.String()); openErr != nil {
+				a.showMainWindow()
+				a.daemonError.Set(openErr.Error())
+				return
+			}
+			if host != nil {
+				host.SetActivationPolicy(mygo.ActivationPolicyRegular)
+			}
+		})
+	}()
+}
+
+func (a *app) triggerAdminFromTray() {
+	a.postUI(func(c *ui.Context) {
+		a.openAdmin(c)
 	})
 }
 
-// cleanupOnQuit cancels active subscriptions/auth, removes the menu bar tray,
-// and stops the user daemon only if this UI process started it.
+// cleanupOnQuit cancels active subscriptions/auth, closes any open admin
+// WebView window, removes the menu bar tray, and stops the user daemon only if
+// this UI process started it.
 func (a *app) cleanupOnQuit() {
 	a.mu.Lock()
 	a.quitting = true
@@ -248,11 +360,15 @@ func (a *app) cleanupOnQuit() {
 	}
 	a.cleanedUp = true
 	tray := a.tray
+	adminWin := a.adminWin
 	lc := a.lifecycle
 	startedByUs := a.daemonStartedUs
 	a.mu.Unlock()
 
 	a.stop()
+	if adminWin != nil {
+		adminWin.Close()
+	}
 	if tray != nil {
 		tray.Destroy()
 	}

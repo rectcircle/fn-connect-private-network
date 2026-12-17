@@ -32,6 +32,8 @@ type fakeDaemon struct {
 	watchCh      chan client.StatusWatchResult
 	unavailable  bool
 	accessCode   bool
+	adminURL     string
+	adminErr     error
 	authHandler  func(client.NativeAuthorization) error
 	nextReqSeq   int
 }
@@ -164,6 +166,15 @@ func (f *fakeDaemon) Call(ctx context.Context, method string, params, result any
 		return nil
 	case client.MethodAuthorizationCancel:
 		return nil
+	case client.MethodAdminProxy:
+		f.mu.Lock()
+		u := f.adminURL
+		e := f.adminErr
+		f.mu.Unlock()
+		if e != nil {
+			return e
+		}
+		return assignJSON(result, map[string]string{"url": u})
 	default:
 		return model.NewError(model.ErrorInvalidArgument, "unsupported method: "+method, false)
 	}
@@ -559,6 +570,20 @@ func TestLiveDaemonStatusReadOnly(t *testing.T) {
 	}
 	t.Logf("live daemon watch: generation=%d changed=%v state=%s",
 		watch.Generation, watch.Changed, watch.Status.State)
+
+	var admin struct {
+		URL string `json:"url"`
+	}
+	if err := c.Call(ctx, client.MethodAdminProxy, nil, &admin); err != nil {
+		t.Logf("live MethodAdminProxy returned error (expected if non-admin or web session expired): %v", err)
+	} else {
+		parsed, err := validateAdminURL(admin.URL)
+		if err != nil {
+			t.Fatalf("live MethodAdminProxy returned invalid URL %q: %v", admin.URL, err)
+		}
+		t.Logf("live daemon admin-proxy validated: scheme=%s host=%s path=%s hasToken=%v",
+			parsed.Scheme, parsed.Host, parsed.Path, parsed.Query().Get("fncpn_proxy") != "")
+	}
 }
 
 
@@ -705,12 +730,6 @@ func TestTrayStatusIconsAndTransitions(t *testing.T) {
 		return ok && st.Variant == trayVariantAttention && st.NeedsLogin && st.PrimaryLabel == "重新登录"
 	})
 
-	// Admin placeholder shows window and displays Task 0.3 notice
-	a.openAdminPlaceholder()
-	waitUntil(t, tt, "admin placeholder notice", func() bool {
-		return tt.HasText("管理后台 WebView 将在 Task 0.3 实装")
-	})
-
 	assertCleanTester(t, tt)
 }
 
@@ -806,6 +825,200 @@ func TestWindowCloseToTrayAndExplicitQuit(t *testing.T) {
 		a.quit()
 		if lc.stopCalls != 0 {
 			t.Fatalf("expected externally started daemon NOT to be stopped, got stopCalls=%d", lc.stopCalls)
+		}
+		assertCleanTester(t, tt)
+	})
+}
+
+type fakeAdminWindow struct {
+	mu      sync.Mutex
+	open    bool
+	opened  []string
+	closes  int
+	openErr error
+}
+
+func (w *fakeAdminWindow) Open(targetURL string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.openErr != nil {
+		return w.openErr
+	}
+	w.open = true
+	w.opened = append(w.opened, targetURL)
+	return nil
+}
+
+func (w *fakeAdminWindow) Close() {
+	w.mu.Lock()
+	w.open = false
+	w.closes++
+	w.mu.Unlock()
+}
+
+func (w *fakeAdminWindow) IsOpen() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.open
+}
+
+func (w *fakeAdminWindow) lastOpened() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.opened) == 0 {
+		return ""
+	}
+	return w.opened[len(w.opened)-1]
+}
+
+func TestValidateAdminURL(t *testing.T) {
+	httpPrefix := "http" + "://"
+	httpsPrefix := "https" + "://"
+
+	valid := []string{
+		httpPrefix + "127.0.0.1:43210/app/fncpn?fncpn_proxy=deadbeef",
+		httpPrefix + "127.0.0.1:8080/app/fncpn/",
+		httpPrefix + "127.0.0.1:12345",
+	}
+	for _, raw := range valid {
+		if _, err := validateAdminURL(raw); err != nil {
+			t.Fatalf("expected valid admin URL %q, got error: %v", raw, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		httpsPrefix + "127.0.0.1:43210/app/fncpn",
+		httpPrefix + "localhost:43210/app/fncpn",
+		httpPrefix + "192.168.1.2:43210/app/fncpn",
+		httpPrefix + "user:pass@127.0.0.1:43210/app/fncpn",
+		httpPrefix + "127.0.0.1/app/fncpn",
+		httpPrefix + "127.0.0.1:70000/app/fncpn",
+		httpPrefix + "127.0.0.1:43210/other",
+	}
+	for _, raw := range invalid {
+		if _, err := validateAdminURL(raw); err == nil {
+			t.Fatalf("expected invalid admin URL %q to be rejected", raw)
+		}
+	}
+}
+
+func TestAdminProxyWebViewFlow(t *testing.T) {
+	httpPrefix := "http" + "://"
+	proxyURL := httpPrefix + "127.0.0.1:45123/app/fncpn?fncpn_proxy=0123456789abcdef"
+
+	t.Run("happy path opens isolated webview and coordinates Dock policy", func(t *testing.T) {
+		daemon := newFakeDaemon(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
+		daemon.adminURL = proxyURL
+		host := &fakeWindowHost{}
+		adminWin := &fakeAdminWindow{}
+
+		a := newApp(nil, daemon)
+		a.setWindowHost(host)
+		a.setAdminWindow(adminWin)
+
+		tt := ui.NewTester(a.view, 520, 500)
+		waitUntil(t, tt, "initial status loaded", func() bool {
+			return a.statusLoaded.Peek()
+		})
+
+		// Click "打开管理后台" in main window
+		if err := tt.Click("打开管理后台"); err != nil {
+			t.Fatalf("click open admin: %v", err)
+		}
+		waitUntil(t, tt, "admin window opened", func() bool {
+			return !a.busy.Peek() && adminWin.IsOpen()
+		})
+		if got := adminWin.lastOpened(); got != proxyURL {
+			t.Fatalf("expected admin URL %q, got %q", proxyURL, got)
+		}
+		if host.lastPolicy() != mygo.ActivationPolicyRegular {
+			t.Fatalf("expected ActivationPolicyRegular while admin window open, got %q", host.lastPolicy())
+		}
+
+		// Closing main window while admin window is still open keeps Dock Regular
+		if prevented := a.handleWindowClose(); !prevented {
+			t.Fatalf("expected main window close to hide")
+		}
+		waitUntil(t, tt, "main window hidden", func() bool {
+			return !a.windowVisible.Peek()
+		})
+		if host.lastPolicy() != mygo.ActivationPolicyRegular {
+			t.Fatalf("expected Regular policy to stay active while admin window is open, got %q", host.lastPolicy())
+		}
+
+		// Closing admin window while main window is hidden restores Accessory policy
+		adminWin.Close()
+		a.handleAdminClosed()
+		waitUntil(t, tt, "accessory policy restored after admin close", func() bool {
+			return host.lastPolicy() == mygo.ActivationPolicyAccessory
+		})
+
+		// Re-open via tray, then quit closes admin window too
+		a.triggerAdminFromTray()
+		waitUntil(t, tt, "admin reopened from tray", func() bool {
+			return !a.busy.Peek() && adminWin.IsOpen()
+		})
+		a.quit()
+		if adminWin.IsOpen() {
+			t.Fatalf("expected admin window to close on quit")
+		}
+
+		assertCleanTester(t, tt)
+	})
+
+	t.Run("auth expired redirects to native login", func(t *testing.T) {
+		daemon := newFakeDaemon(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
+		daemon.adminErr = model.NewError(model.ErrorAuthRequired, "admin web session expired", false)
+		host := &fakeWindowHost{}
+		adminWin := &fakeAdminWindow{}
+
+		a := newApp(nil, daemon)
+		a.setWindowHost(host)
+		a.setAdminWindow(adminWin)
+
+		tt := ui.NewTester(a.view, 520, 500)
+		defer a.stop()
+		waitUntil(t, tt, "initial status loaded", func() bool {
+			return a.statusLoaded.Peek()
+		})
+
+		if err := tt.Click("打开管理后台"); err != nil {
+			t.Fatalf("click open admin: %v", err)
+		}
+		waitUntil(t, tt, "login shown on auth expired", func() bool {
+			return !a.busy.Peek() && a.showLogin.Peek() && tt.HasText("管理后台登录已过期，请重新登录 FnCPN。当前隧道连接不受影响。")
+		})
+		if adminWin.IsOpen() {
+			t.Fatalf("admin window must not open on auth error")
+		}
+		assertCleanTester(t, tt)
+	})
+
+	t.Run("invalid non-loopback proxy URL is rejected", func(t *testing.T) {
+		daemon := newFakeDaemon(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
+		daemon.adminURL = httpPrefix + "10.0.0.5:45123/app/fncpn"
+		host := &fakeWindowHost{}
+		adminWin := &fakeAdminWindow{}
+
+		a := newApp(nil, daemon)
+		a.setWindowHost(host)
+		a.setAdminWindow(adminWin)
+
+		tt := ui.NewTester(a.view, 520, 500)
+		defer a.stop()
+		waitUntil(t, tt, "initial status loaded", func() bool {
+			return a.statusLoaded.Peek()
+		})
+
+		if err := tt.Click("打开管理后台"); err != nil {
+			t.Fatalf("click open admin: %v", err)
+		}
+		waitUntil(t, tt, "invalid url error banner", func() bool {
+			return !a.busy.Peek() && tt.HasText("管理代理地址无效")
+		})
+		if adminWin.IsOpen() {
+			t.Fatalf("admin window must not open on invalid URL")
 		}
 		assertCleanTester(t, tt)
 	})
