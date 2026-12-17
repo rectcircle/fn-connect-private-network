@@ -1,6 +1,6 @@
 # MyGo 框架调研与多端 UI 收敛迁移方案
 
-状态：调研与迁移方案草稿（尚未进入正式替换阶段）。调研基线：2026-12-14，目标开发分支：`feat/mygo`。
+状态：指引性文档（非详细执行文档；执行细节、验收状态与排期记录在 Orca Item 与各阶段 E2E 报告中）。调研基线：2026-12-14，目标开发分支：`feat/mygo`。进度：Phase 0 桌面 PoC 验证已完成（2026-12-18，E2E 全绿，见 [mygo-phase0-e2e.md](mygo-phase0-e2e.md)）；尚未进入正式替换阶段。
 
 本文汇总对 [egoist/mygo](https://github.com/egoist/mygo) 框架的版本调研、与 FnCPN 现有架构的逐端适配评估、UI 收敛目标以及分阶段落地与验证门槛。遵循 [项目布局](project-layout.md) 与 [版本与兼容性](versioning-and-compatibility.md) 约束，调研结论与方案草稿不代表目标平台已完成验收。
 
@@ -23,7 +23,7 @@ FnCPN 共享核心（认证、版本准入、选路、WireGuard 隧道、恢复�
 - **决策日期**：2026-12-17（Owner 拍板）
 - **本期范围**：仅实施 **方案 A**（MyGo 桌面端优先合并 macOS + Windows，保留 `apps/shared/fyne` 移动端，长期保留 `apps/harmonyos` 原生 ArkUI）。
 - **长期目标**：**方案 B**（含 Android / iOS 移动端探针与 2 套 UI 终态收敛）列为长期目标，不在本期推进。
-- **执行边界**：本期仅推进桌面端 **Phase 0（最小 PoC 验证）** 与 **Phase 1（桌面端正式迁移）**，移动端探针与 Phase 2 延后至后续阶段视上游成熟度与业务需求再启动。
+- **执行边界**（2026-12-18 更新）：本期推进桌面端 **Phase 0（最小 PoC 验证，已完成）** 与 **Phase 1（UI 与功能完全对齐）**；**Phase 2（桌面端正式迁移，待 MyGo 1.0 GA / API 冻结 RC）** 与 **Phase 3（Linux 与移动端）** 延后至后续阶段视上游成熟度与业务需求再启动。
 
 ## 2. MyGo 框架现状与版本选择
 
@@ -88,7 +88,7 @@ MyGo 早在 `v0.10.0`（PR #940）就合入了 iOS/Android 后端，`v0.11.0` / 
 
 ## 6. 分阶段实施路线与验证门槛
 
-> **本期执行范围（2026-12-17 决策）**：本期按方案 A 仅推进桌面端 **Phase 0（第 1 项桌面最小闭环）** 与 **Phase 1（Windows / macOS 桌面端正式迁移）**；Phase 0 移动端可行性探针与 Phase 2 列为长期目标，暂不在本期实施。
+> **本期执行范围（2026-12-17 决策，2026-12-18 更新）**：本期按方案 A 仅推进桌面端 **Phase 0（最小 PoC，已完成）** 与 **Phase 1（UI 与功能完全对齐）**；移动端可行性探针与 Phase 3 列为长期目标，暂不在本期实施。
 
 ### Phase 0：最小 PoC 验证（当前 `1.0.0-beta` 期）
 
@@ -103,14 +103,25 @@ MyGo 早在 `v0.10.0`（PR #940）就合入了 iOS/Android 后端，`v0.11.0` / 
    - **Android**：验证通过 `mygo-plugin.json` 注册自定义 `VpnService`，确认 Activity 关闭不断连与 Service 冷启动拉起 Go 核心无冲突；
    - **iOS**：验证 `ios.extensions` 打包现有 `PacketTunnel.appex` 生成未签名 IPA，并通过重签工具安装到真机验证隧道与 App Group 通信。
 
-### Phase 1：桌面端正式迁移（待 MyGo `1.0.0` GA / API 冻结 RC）
+### Phase 1：UI 与功能完全对齐（产品化，2026-12-18 新增）
+
+Phase 0 验证的是技术可行性；本阶段把 MyGo 桌面 UI 从"能跑通的 PoC 切片"补齐为"具备正式替换条件的产品形态"：与旧 macOS / Windows UI 功能完全对齐，并建立独立设计语言（不再是 MyGo 默认组件堆砌）。
+
+- **先交付、后开工（Owner 审过才进编码）**：
+  1. **功能 parity 清单**：旧 UI（`apps/macos` Swift、`apps/windows` C++）功能全量盘点 vs MyGo 现状，逐项标注"补齐 / 有意不做 / 延后"，交 Owner 审定；
+  2. **UI 设计提案**：布局、组件、配色、深浅色、中英文的视觉规范，Owner 审批通过后才开始写码。
+- **实施**：编码 Worker 按审定清单补功能、重做 UI。交付物分层——功能逻辑与 IPC 对接放在非 UI 代码，UI 组件隔离，控制 MyGo beta→GA 视图层变化带来的返工面。
+- **验收方向**（详细标准记录在阶段执行文档 / Item，不在本文展开）：parity 清单逐项闭环（实现或 Owner 签字豁免）；视觉验收凭截图对照设计提案；E2E case 扩展到 parity 与视觉维度，case 清单仍按双视角流程产出。
+- **边界**：本阶段可在 `1.0.0-beta.13` 上推进；真机运行时、打包/安装/升级验收仍留在 Phase 2。
+
+### Phase 2：桌面端正式迁移（待 MyGo `1.0.0` GA / API 冻结 RC）
 
 按「收益最高、风险可控」顺序逐端替换并单独验收：
 
 1. **Windows 优先**：替换 `apps/windows` C++ Win32 UI，保留现有 MSI 升级维护协议、Named Pipe 权限校验与历史版本兼容测试；
 2. **macOS 跟进**：替换 `apps/macos` Swift/AppKit 默认 UI，验证 PKG 安装/覆盖升级、Homebrew Cask 流程与 Apple Silicon / Intel 双架构实机验收。
 
-### Phase 2：Linux 与移动端决策落地
+### Phase 3：Linux 与移动端决策落地
 
 - **Linux**：依据届时发行版生命周期与产品策略，决定是否将 Linux UI 迁至 MyGo（GTK 4.14+ / x64+arm64），并明确 Debian 12 / Ubuntu 22.04 / LoongArch64 的支持边界（Core-only 或保留冻结版 Wails）。
 - **Android / iOS**：仅在 Phase 0 移动端探针全部通过真机验收后，再启动 `apps/shared/fyne` → `apps/shared/mygo` 替换，并完成全部移动端发布前真机门槛（冷启动、切网、锁屏恢复、DNS、覆盖升级保留身份）。
