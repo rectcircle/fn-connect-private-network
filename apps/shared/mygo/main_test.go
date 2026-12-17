@@ -80,6 +80,13 @@ func (f *fakeDaemon) recordedCalls() []recordedCall {
 	return out
 }
 
+func (f *fakeDaemon) Stream(ctx context.Context, method string, params any, handle func(json.RawMessage) (bool, error)) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, recordedCall{method: method, params: params})
+	f.mu.Unlock()
+	return ctx.Err()
+}
+
 func (f *fakeDaemon) Call(ctx context.Context, method string, params, result any) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, recordedCall{method: method, params: params})
@@ -442,7 +449,7 @@ func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
 	}
 
 	// Open login manually and cancel -> calls authorization-cancel if pending and returns to main
-	if err := tt.Click("重新登录"); err != nil {
+	if err := tt.Click("更换 NAS"); err != nil {
 		t.Fatalf("click reopen login: %v", err)
 	}
 	waitUntil(t, tt, "manual login opened", func() bool {
@@ -911,6 +918,7 @@ func TestAdminProxyWebViewFlow(t *testing.T) {
 
 	t.Run("happy path opens isolated webview and coordinates Dock policy", func(t *testing.T) {
 		daemon := newFakeDaemon(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
+		daemon.diagnostics.Administrator = true
 		daemon.adminURL = proxyURL
 		host := &fakeWindowHost{}
 		adminWin := &fakeAdminWindow{}
@@ -971,6 +979,7 @@ func TestAdminProxyWebViewFlow(t *testing.T) {
 
 	t.Run("auth expired redirects to native login", func(t *testing.T) {
 		daemon := newFakeDaemon(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
+		daemon.diagnostics.Administrator = true
 		daemon.adminErr = model.NewError(model.ErrorAuthRequired, "admin web session expired", false)
 		host := &fakeWindowHost{}
 		adminWin := &fakeAdminWindow{}
@@ -988,8 +997,14 @@ func TestAdminProxyWebViewFlow(t *testing.T) {
 		if err := tt.Click("管理后台"); err != nil {
 			t.Fatalf("click open admin: %v", err)
 		}
+		waitUntil(t, tt, "auth expired dialog shown", func() bool {
+			return !a.busy.Peek() && a.adminAuthDialogOpen.Peek() && tt.HasText("前往登录")
+		})
+		if err := tt.Click("前往登录"); err != nil {
+			t.Fatalf("click confirm relogin: %v", err)
+		}
 		waitUntil(t, tt, "login shown on auth expired", func() bool {
-			return !a.busy.Peek() && a.showLogin.Peek() && tt.HasText("管理后台登录已过期")
+			return a.showLogin.Peek() && tt.HasText("管理后台登录已过期")
 		})
 		if adminWin.IsOpen() {
 			t.Fatalf("admin window must not open on auth error")
@@ -999,6 +1014,7 @@ func TestAdminProxyWebViewFlow(t *testing.T) {
 
 	t.Run("invalid non-loopback proxy URL is rejected", func(t *testing.T) {
 		daemon := newFakeDaemon(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
+		daemon.diagnostics.Administrator = true
 		daemon.adminURL = httpPrefix + "10.0.0.5:45123/app/fncpn"
 		host := &fakeWindowHost{}
 		adminWin := &fakeAdminWindow{}
@@ -1032,6 +1048,7 @@ func TestLocalizationSwitchChineseAndEnglish(t *testing.T) {
 		State: model.ClientDirect,
 		Path:  "ipv6",
 	})
+	daemon.diagnostics.Administrator = true
 	tray := &fakeTray{}
 
 	a := newApp(nil, daemon)
@@ -1427,7 +1444,7 @@ func TestDefaultLocaleResolutionConsistency(t *testing.T) {
 			wantLang:          "zh-Hans",
 			wantStatusText:    "已连接 · IPv6 直连",
 			wantPrimaryLabel:  "断开连接",
-			wantLoginLabel:    "重新登录",
+			wantLoginLabel:    "更换 NAS",
 			wantAdminRejected: "管理代理地址无效",
 		},
 		{
@@ -1437,7 +1454,7 @@ func TestDefaultLocaleResolutionConsistency(t *testing.T) {
 			wantLang:          "en",
 			wantStatusText:    "Connected · Direct IPv6",
 			wantPrimaryLabel:  "Disconnect",
-			wantLoginLabel:    "Sign in again",
+			wantLoginLabel:    "Change NAS",
 			wantAdminRejected: "The admin proxy returned an invalid URL.",
 		},
 	}

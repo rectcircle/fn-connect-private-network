@@ -19,15 +19,16 @@ const (
 // trayState captures the observable menu bar icon and menu entries derived
 // from the current daemon status.
 type trayState struct {
-	Locale        string
-	Variant       string
-	StatusLabel   string
-	ToolTip       string
-	PrimaryLabel  string
-	PrimaryBusy   bool
-	NeedsLogin    bool
-	AdminEnabled  bool
-	WindowVisible bool
+	Locale           string
+	Variant          string
+	StatusLabel      string
+	ToolTip          string
+	PrimaryLabel     string
+	PrimaryBusy      bool
+	NeedsLogin       bool
+	AdminEnabled     bool
+	AutoStartEnabled bool
+	WindowVisible    bool
 }
 
 // trayController abstracts the platform menu bar tray so headless tests can
@@ -37,8 +38,6 @@ type trayController interface {
 	Destroy()
 }
 
-// trayVariantForStatus aligns with apps/macos/FnCPNApp.swift (connectionStatusIcon)
-// and apps/shared/wails/native_darwin.m (fn_tray).
 func trayVariantForStatus(st model.ClientStatus, daemonReachable, busy bool) string {
 	if !daemonReachable {
 		return trayVariantAttention
@@ -61,8 +60,6 @@ func trayVariantForStatus(st model.ClientStatus, daemonReachable, busy bool) str
 	}
 }
 
-// loadTrayIcons loads Status-<variant>.png from the repository's assets/branding
-// directory, packaged app resources, or the embedded fallback resources.
 func loadTrayIcons(repoRoot string) map[string][]byte {
 	variants := []string{
 		trayVariantConnected,
@@ -85,7 +82,6 @@ func loadTrayIcons(repoRoot string) map[string][]byte {
 	embedded := loadEmbeddedTrayIcons()
 	icons := make(map[string][]byte, len(variants))
 	for _, variant := range variants {
-		// Prefer @2x Retina template PNGs when available, falling back to 1x.
 		names := []string{
 			"Status-" + variant + "@2x.png",
 			"Status-" + variant + ".png",
@@ -111,11 +107,15 @@ func loadTrayIcons(repoRoot string) map[string][]byte {
 }
 
 type trayActions struct {
-	onShowWindow    func()
-	onPrimaryAction func()
-	onOpenLogin     func()
-	onOpenAdmin     func()
-	onQuit          func()
+	onShowWindow      func()
+	onPrimaryAction   func()
+	onRetry           func()
+	onOpenLogin       func()
+	onOpenAdmin       func()
+	onOpenSettings    func()
+	onToggleAutoStart func(enabled bool)
+	onOpenDonate      func()
+	onQuit            func()
 }
 
 type mygoTrayController struct {
@@ -135,7 +135,7 @@ func newMyGoTrayController(repoRoot string, tr func(string) string, actions tray
 		StatusLabel:  tr("尚未连接"),
 		ToolTip:      "FnCPN · " + tr("尚未连接"),
 		PrimaryLabel: tr("连接"),
-		AdminEnabled: true,
+		AdminEnabled: false,
 	}
 	ctrl := &mygoTrayController{
 		icons:   icons,
@@ -145,7 +145,7 @@ func newMyGoTrayController(repoRoot string, tr func(string) string, actions tray
 		hasLast: true,
 	}
 	opts := mygo.TrayOptions{
-		ID:             "cn.rectcircle.fncpn.tray",
+		ID:             trayAutosaveID,
 		Icon:           icons[trayVariantOffline],
 		IconIsTemplate: true,
 		ToolTip:        initial.ToolTip,
@@ -159,6 +159,7 @@ func newMyGoTrayController(repoRoot string, tr func(string) string, actions tray
 		return nil, err
 	}
 	ctrl.tray = tray
+	syncPlatformTrayMenu(trayAutosaveID, tr("开机自启"), initial.AutoStartEnabled)
 	return ctrl, nil
 }
 
@@ -190,6 +191,16 @@ func (c *mygoTrayController) buildMenu(st trayState) *mygo.Menu {
 			},
 		},
 		{
+			ID:       "retry",
+			Label:    c.tr("重新检测"),
+			Disabled: st.PrimaryBusy || st.NeedsLogin,
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if c.actions.onRetry != nil {
+					c.actions.onRetry()
+				}
+			},
+		},
+		{
 			ID:       "login",
 			Label:    c.tr("重新登录"),
 			Hidden:   st.NeedsLogin,
@@ -203,10 +214,41 @@ func (c *mygoTrayController) buildMenu(st trayState) *mygo.Menu {
 		{
 			ID:       "admin",
 			Label:    c.tr("管理后台"),
+			Hidden:   !st.AdminEnabled,
 			Disabled: !st.AdminEnabled || st.PrimaryBusy,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if c.actions.onOpenAdmin != nil {
 					c.actions.onOpenAdmin()
+				}
+			},
+		},
+		{Type: mygo.MenuItemSeparator},
+		{
+			ID:    "settings",
+			Label: c.tr("设置…"),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if c.actions.onOpenSettings != nil {
+					c.actions.onOpenSettings()
+				}
+			},
+		},
+		{
+			ID:      "autostart",
+			Type:    mygo.MenuItemCheckbox,
+			Label:   c.tr("开机自启"),
+			Checked: st.AutoStartEnabled,
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if c.actions.onToggleAutoStart != nil {
+					c.actions.onToggleAutoStart(!st.AutoStartEnabled)
+				}
+			},
+		},
+		{
+			ID:    "donate",
+			Label: c.tr("官网 · 捐赠"),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if c.actions.onOpenDonate != nil {
+					c.actions.onOpenDonate()
 				}
 			},
 		},
@@ -241,7 +283,12 @@ func (c *mygoTrayController) Apply(st trayState) {
 		_ = tray.SetIcon(icon, true)
 	}
 	tray.SetToolTip(st.ToolTip)
+	// Detach the previous NSMenu before installing the new snapshot, then eagerly
+	// populate the mounted NSMenu so passive ObjC/AX reads and user opens both
+	// observe the authoritative item list and checkbox state immediately.
+	tray.SetMenu(nil)
 	tray.SetMenu(c.buildMenu(st))
+	syncPlatformTrayMenu(trayAutosaveID, c.tr("开机自启"), st.AutoStartEnabled)
 }
 
 func (c *mygoTrayController) Destroy() {

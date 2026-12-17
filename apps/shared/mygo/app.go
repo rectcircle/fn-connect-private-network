@@ -11,7 +11,13 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/rectcircle/fn-connect-private-network/internal/client"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
+	"github.com/rectcircle/fn-connect-private-network/internal/version"
 )
+
+type settingsWindowHost interface {
+	Open()
+	Close()
+}
 
 type app struct {
 	backend         daemonClient
@@ -19,6 +25,9 @@ type app struct {
 	tray            trayController
 	host            windowHost
 	adminWin        adminWindowController
+	settingsHost    settingsWindowHost
+	ops             platformOps
+	settings        *settingsController
 	catalog         map[string]string
 	watchRetryDelay time.Duration
 
@@ -31,8 +40,9 @@ type app struct {
 	cleanedUp       bool
 	daemonStartedUs bool
 	readMu          sync.Mutex
-	authFlow        authorizationFlow
-	detectGen       uint64
+	authFlow           authorizationFlow
+	detectGen          uint64
+	privilegedNotified bool
 
 	// Main status & diagnostics state.
 	lang            *ui.Signal[string]
@@ -43,8 +53,11 @@ type app struct {
 	daemonError     *ui.Signal[string]
 	adminNotice     *ui.Signal[string]
 	windowVisible   *ui.Signal[bool]
-	busy            *ui.Signal[bool]
-	lastAction      *ui.Signal[string]
+	busy                *ui.Signal[bool]
+	lastAction          *ui.Signal[string]
+	toastMessage        *ui.Signal[string]
+	diagnosticsExpanded *ui.Signal[bool]
+	adminAuthDialogOpen *ui.Signal[bool]
 
 	// Native login & challenge state.
 	showLogin           *ui.Signal[bool]
@@ -69,7 +82,7 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 	if catalog == nil {
 		catalog, _ = loadEmbeddedCatalog()
 	}
-	return &app{
+	a := &app{
 		backend:         backend,
 		catalog:         catalog,
 		watchRetryDelay: 2 * time.Second,
@@ -81,8 +94,11 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 		daemonError:     ui.NewSignal(""),
 		adminNotice:     ui.NewSignal(""),
 		windowVisible:   ui.NewSignal(true),
-		busy:            ui.NewSignal(false),
-		lastAction:      ui.NewSignal(""),
+		busy:                ui.NewSignal(false),
+		lastAction:          ui.NewSignal(""),
+		toastMessage:        ui.NewSignal(""),
+		diagnosticsExpanded: ui.NewSignal(false),
+		adminAuthDialogOpen: ui.NewSignal(false),
 
 		showLogin:           ui.NewSignal(false),
 		manualLogin:         ui.NewSignal(false),
@@ -98,6 +114,8 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 		loginMessage:        ui.NewSignal(""),
 		detectingAccessCode: ui.NewSignal(false),
 	}
+	a.settings = newSettingsController(a)
+	return a
 }
 
 func (a *app) setTray(ctrl trayController) {
@@ -122,6 +140,21 @@ func (a *app) setAdminWindow(admin adminWindowController) {
 	a.mu.Lock()
 	a.adminWin = admin
 	a.mu.Unlock()
+}
+
+func (a *app) setSettingsHost(h settingsWindowHost) {
+	a.mu.Lock()
+	a.settingsHost = h
+	a.mu.Unlock()
+}
+
+func (a *app) setPlatformOps(ops platformOps) {
+	a.mu.Lock()
+	a.ops = ops
+	a.mu.Unlock()
+	if ops != nil && a.settings != nil {
+		a.settings.autoStart.Set(ops.IsAutoStartEnabled())
+	}
 }
 
 func (a *app) setLocale(tag string) {
@@ -317,8 +350,7 @@ func (a *app) openAdmin(c *ui.Context) {
 				a.busy.Set(false)
 				a.showMainWindow()
 				if requireLogin {
-					a.openLogin(c, false)
-					a.loginMessage.Set(a.trPeek("管理后台登录已过期"))
+					a.adminAuthDialogOpen.Set(true)
 				} else {
 					a.daemonError.Set(errMsg)
 				}
@@ -386,11 +418,18 @@ func (a *app) cleanupOnQuit() {
 	a.cleanedUp = true
 	tray := a.tray
 	adminWin := a.adminWin
+	settingsHost := a.settingsHost
 	lc := a.lifecycle
 	startedByUs := a.daemonStartedUs
 	a.mu.Unlock()
 
+	if a.settings != nil {
+		a.settings.cancelStreams()
+	}
 	a.stop()
+	if settingsHost != nil {
+		settingsHost.Close()
+	}
 	if adminWin != nil {
 		adminWin.Close()
 	}
@@ -401,6 +440,38 @@ func (a *app) cleanupOnQuit() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = lc.StopIfStarted(ctx, a.backend)
+	}
+}
+
+// cleanupOnSessionEnding handles OS session shutdown / Windows MSI maintenance
+// (WM_ENDSESSION via mygo.QuitEvent.SessionEnding). It stops UI loops and tears
+// down UI windows/tray synchronously WITHOUT calling shutdown-client-daemon or
+// altering the daemon's connection intent.
+func (a *app) cleanupOnSessionEnding() {
+	a.mu.Lock()
+	a.quitting = true
+	if a.cleanedUp {
+		a.mu.Unlock()
+		return
+	}
+	a.cleanedUp = true
+	tray := a.tray
+	adminWin := a.adminWin
+	settingsHost := a.settingsHost
+	a.mu.Unlock()
+
+	if a.settings != nil {
+		a.settings.cancelStreams()
+	}
+	a.stop()
+	if settingsHost != nil {
+		settingsHost.Close()
+	}
+	if adminWin != nil {
+		adminWin.Close()
+	}
+	if tray != nil {
+		tray.Destroy()
 	}
 }
 
@@ -415,20 +486,42 @@ func (a *app) quit() {
 	}
 }
 
-func (a *app) currentTrayState(st model.ClientStatus, reachable, busy, visible bool) trayState {
+func (a *app) currentTrayState(st model.ClientStatus, diag model.ClientDiagnostics, reachable, busy, visible, autoStart bool) trayState {
 	title := a.statusTitleFor(st, reachable)
 	primary := a.primaryActionLabel(st)
 	return trayState{
-		Locale:        a.lang.Peek(),
-		Variant:       trayVariantForStatus(st, reachable, busy),
-		StatusLabel:   title,
-		ToolTip:       "FnCPN · " + title,
-		PrimaryLabel:  primary,
-		PrimaryBusy:   busy || !reachable,
-		NeedsLogin:    needsLoginState(st.State),
-		AdminEnabled:  reachable,
-		WindowVisible: visible,
+		Locale:           a.lang.Peek(),
+		Variant:          trayVariantForStatus(st, reachable, busy),
+		StatusLabel:      title,
+		ToolTip:          "FnCPN · " + title,
+		PrimaryLabel:     primary,
+		PrimaryBusy:      busy || !reachable,
+		NeedsLogin:       needsLoginState(st.State),
+		AdminEnabled:     reachable && diag.Administrator,
+		AutoStartEnabled: autoStart,
+		WindowVisible:    visible,
 	}
+}
+
+func (a *app) syncTray() {
+	a.mu.Lock()
+	tray := a.tray
+	a.mu.Unlock()
+	if tray == nil {
+		return
+	}
+	autoStart := false
+	if a.settings != nil {
+		autoStart = a.settings.autoStart.Peek()
+	}
+	tray.Apply(a.currentTrayState(
+		a.status.Peek(),
+		a.diagnostics.Peek(),
+		a.daemonReachable.Peek(),
+		a.busy.Peek(),
+		a.windowVisible.Peek(),
+		autoStart,
+	))
 }
 
 func (a *app) triggerPrimaryFromTray() {
@@ -548,7 +641,7 @@ func (a *app) refreshAsync(ctx context.Context, c *ui.Context) {
 		}
 		a.applyStatus(status)
 		if hasReport {
-			a.diagnostics.Set(report)
+			a.applyDiagnostics(report)
 		}
 	})
 }
@@ -567,7 +660,7 @@ func (a *app) readDiagnosticsAsync(ctx context.Context, c *ui.Context, applyStat
 		if ctx.Err() != nil {
 			return
 		}
-		a.diagnostics.Set(report)
+		a.applyDiagnostics(report)
 		if applyStatusFromDiag && report.Status.State != "" {
 			a.applyStatus(report.Status)
 		}
@@ -959,10 +1052,14 @@ func clientStatusEqual(a, b model.ClientStatus) bool {
 func clientDiagnosticsEqual(a, b model.ClientDiagnostics) bool {
 	return a.FNID == b.FNID &&
 		a.Username == b.Username &&
+		a.Administrator == b.Administrator &&
 		a.ClientAddress == b.ClientAddress &&
 		a.NASAddress == b.NASAddress &&
 		a.PrivilegedAvailable == b.PrivilegedAvailable &&
 		a.PrivilegedActive == b.PrivilegedActive &&
+		a.PrivilegedDegraded == b.PrivilegedDegraded &&
+		len(a.ConnectionDetails) == len(b.ConnectionDetails) &&
+		len(a.Errors) == len(b.Errors) &&
 		a.Direct.EqualTo(b.Direct) &&
 		clientStatusEqual(a.Status, b.Status)
 }
@@ -979,4 +1076,203 @@ func modelErrorEqual(a, b *model.Error) bool {
 		return a == b
 	}
 	return a.Code == b.Code && a.Message == b.Message && a.Detail == b.Detail && a.RemoteCode == b.RemoteCode
+}
+
+
+func (a *app) applyDiagnostics(report model.ClientDiagnostics) {
+	a.diagnostics.Set(report)
+	if report.PrivilegedDegraded || (!report.PrivilegedAvailable && !report.PrivilegedActive && isConnectedState(report.Status.State)) {
+		a.mu.Lock()
+		already := a.privilegedNotified
+		ops := a.ops
+		if !already {
+			a.privilegedNotified = true
+		}
+		a.mu.Unlock()
+		if !already && ops != nil {
+			ops.NotifyPrivilegedUnavailable(
+				a.trPeek("特权服务未运行"),
+				a.trPeek("部分网络配置（如 DNS 或路由）可能受限，请检查系统服务状态。"),
+			)
+		}
+	} else if report.PrivilegedActive {
+		a.mu.Lock()
+		a.privilegedNotified = false
+		a.mu.Unlock()
+	}
+}
+
+func (a *app) showToast(msg string) {
+	a.toastMessage.Set(msg)
+}
+
+func (a *app) openSettingsWindow() {
+	a.mu.Lock()
+	h := a.settingsHost
+	host := a.host
+	a.mu.Unlock()
+	if host != nil {
+		host.SetActivationPolicy(mygo.ActivationPolicyRegular)
+	}
+	if h != nil {
+		h.Open()
+	}
+}
+
+func (a *app) changeServer(c *ui.Context) {
+	a.openLogin(c, true)
+}
+
+func (a *app) backToCredentials(c *ui.Context) {
+	if a.busy.Peek() {
+		return
+	}
+	a.needTwofa.Set(false)
+	a.twofaCode.Set("")
+	a.loginMessage.Set("")
+	if a.authFlow.hasPending() {
+		ctx := a.baseContext()
+		go func() {
+			_ = a.authFlow.cancel(ctx, a.backend)
+		}()
+	}
+}
+
+func (a *app) handleExternalAuthURI(rawURI string) {
+	fnID, reqID, ok := parseAuthorizationURI(rawURI)
+	if !ok {
+		return
+	}
+	a.showMainWindow()
+	a.postUI(func(c *ui.Context) {
+		a.fnID.Set(fnID)
+		a.openLogin(c, false)
+		a.loginMessage.Set(fmt.Sprintf("%s (%s)", a.trPeek("已收到外部授权请求，请登录确认"), reqID))
+		a.detectAccessCodeAction(c)
+	})
+}
+
+func (a *app) copyDNSSuffix() {
+	suffix := strings.TrimSpace(a.status.Peek().DNS.Suffix)
+	if suffix == "" {
+		return
+	}
+	a.copyWithToast(suffix, a.trPeek("已复制 DNS 后缀"))
+}
+
+func (a *app) copyDiagnostics() {
+	raw := formatDiagnosticsJSON(a.diagnostics.Peek(), a.daemonError.Peek())
+	a.copyWithToast(raw, a.trPeek("已复制诊断信息"))
+}
+
+func (a *app) copyCommitInfo() {
+	commit := strings.TrimSpace(version.Revision)
+	if commit == "" {
+		commit = version.Current
+	}
+	a.copyWithToast(commit, a.trPeek("已复制版本信息"))
+}
+
+func (a *app) copyWithToast(text, successMsg string) {
+	a.mu.Lock()
+	ops := a.ops
+	a.mu.Unlock()
+	if ops == nil {
+		a.showToast(successMsg)
+		return
+	}
+	if err := ops.CopyText(text); err != nil {
+		a.daemonError.Set(err.Error())
+		return
+	}
+	a.showToast(successMsg)
+}
+
+func (a *app) openNASInBrowser() {
+	ip := strings.TrimSpace(a.diagnostics.Peek().NASAddress)
+	if ip == "" {
+		return
+	}
+	target := "http://" + ip + ":5666"
+	if strings.Contains(ip, ":") {
+		target = "http://[" + ip + "]:5666"
+	}
+	a.openExternalURL(target)
+}
+
+func (a *app) openLogsDir() {
+	a.mu.Lock()
+	ops := a.ops
+	a.mu.Unlock()
+	if ops == nil {
+		return
+	}
+	if err := ops.OpenLogsDir(); err != nil {
+		a.daemonError.Set(err.Error())
+	}
+}
+
+func (a *app) openWebsiteURL()  { a.openExternalURL("https://fncpn.rectcircle.cn/") }
+func (a *app) openRepoURL()     { a.openExternalURL("https://github.com/rectcircle/fn-connect-private-network") }
+func (a *app) openReleasesURL() { a.openExternalURL("https://github.com/rectcircle/fn-connect-private-network/releases") }
+func (a *app) openDonateURL()   { a.openExternalURL("https://fncpn.rectcircle.cn/#donate") }
+
+func (a *app) openExternalURL(rawURL string) {
+	a.mu.Lock()
+	ops := a.ops
+	a.mu.Unlock()
+	if ops == nil {
+		return
+	}
+	if err := ops.OpenURL(rawURL); err != nil {
+		a.daemonError.Set(err.Error())
+	}
+}
+
+func (a *app) repairPrivilegedService(c *ui.Context) {
+	a.mu.Lock()
+	ops := a.ops
+	a.mu.Unlock()
+	if ops == nil {
+		return
+	}
+	ctx := a.baseContext()
+	go func() {
+		err := ops.RepairPrivilegedService(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		a.postUI(func(uc *ui.Context) {
+			if err != nil {
+				a.daemonError.Set(err.Error())
+				return
+			}
+			a.showToast(a.trPeek("已触发特权服务修复"))
+			if uc != nil {
+				a.refresh(uc)
+			}
+		})
+	}()
+}
+
+func (a *app) triggerRetryFromTray() {
+	a.postUI(func(c *ui.Context) {
+		a.runCommand(c, client.MethodRetry)
+	})
+}
+
+func (a *app) triggerSettingsFromTray() {
+	a.postUI(func(*ui.Context) {
+		a.openSettingsWindow()
+	})
+}
+
+func (a *app) triggerAutoStartFromTray(enabled bool) {
+	if a.settings != nil {
+		a.settings.toggleAutoStart(enabled)
+	}
+}
+
+func (a *app) triggerDonateFromTray() {
+	a.openDonateURL()
 }
