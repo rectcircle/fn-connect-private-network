@@ -61,7 +61,7 @@ func trayVariantForStatus(st model.ClientStatus, daemonReachable, busy bool) str
 }
 
 // loadTrayIcons loads Status-<variant>.png from the repository's assets/branding
-// directory (or ../Resources inside a packaged macOS .app bundle).
+// directory, packaged app resources, or the embedded fallback resources.
 func loadTrayIcons(repoRoot string) map[string][]byte {
 	variants := []string{
 		trayVariantConnected,
@@ -74,9 +74,14 @@ func loadTrayIcons(repoRoot string) map[string][]byte {
 		searchDirs = append(searchDirs, filepath.Join(repoRoot, "assets", "branding"))
 	}
 	if exe, err := os.Executable(); err == nil {
-		searchDirs = append(searchDirs, filepath.Join(filepath.Dir(exe), "..", "Resources"))
+		exeDir := filepath.Dir(exe)
+		searchDirs = append(searchDirs,
+			filepath.Join(exeDir, "..", "Resources"),
+			filepath.Join(exeDir, "resources"),
+		)
 	}
 
+	embedded := loadEmbeddedTrayIcons()
 	icons := make(map[string][]byte, len(variants))
 	for _, variant := range variants {
 		// Prefer @2x Retina template PNGs when available, falling back to 1x.
@@ -96,6 +101,9 @@ func loadTrayIcons(repoRoot string) map[string][]byte {
 			if loaded {
 				break
 			}
+		}
+		if len(icons[variant]) == 0 && len(embedded[variant]) > 0 {
+			icons[variant] = embedded[variant]
 		}
 	}
 	return icons
@@ -193,7 +201,7 @@ func (c *mygoTrayController) buildMenu(st trayState) *mygo.Menu {
 		},
 		{
 			ID:       "admin",
-			Label:    c.tr("打开管理后台"),
+			Label:    c.tr("管理后台"),
 			Disabled: !st.AdminEnabled || st.PrimaryBusy,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if c.actions.onOpenAdmin != nil {

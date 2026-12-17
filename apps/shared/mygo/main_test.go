@@ -253,6 +253,7 @@ func TestStatusSubscriptionAndActions(t *testing.T) {
 	}
 
 	a := newApp(catalog, daemon)
+	a.setLocale("en")
 	a.watchRetryDelay = 10 * time.Millisecond
 	tt := ui.NewTester(a.view, 520, 480)
 	defer a.stop()
@@ -382,7 +383,7 @@ func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
 	// Fill FNID and run detect-access-code
 	a.fnID.Set("home-nas")
 	tt.Frame()
-	if err := tt.Click("检测访问码"); err != nil {
+	if err := tt.Click("自动检测"); err != nil {
 		t.Fatalf("click detect access code: %v", err)
 	}
 	waitUntil(t, tt, "access code detected", func() bool {
@@ -923,7 +924,7 @@ func TestAdminProxyWebViewFlow(t *testing.T) {
 		})
 
 		// Click "打开管理后台" in main window
-		if err := tt.Click("打开管理后台"); err != nil {
+		if err := tt.Click("管理后台"); err != nil {
 			t.Fatalf("click open admin: %v", err)
 		}
 		waitUntil(t, tt, "admin window opened", func() bool {
@@ -983,11 +984,11 @@ func TestAdminProxyWebViewFlow(t *testing.T) {
 			return a.statusLoaded.Peek()
 		})
 
-		if err := tt.Click("打开管理后台"); err != nil {
+		if err := tt.Click("管理后台"); err != nil {
 			t.Fatalf("click open admin: %v", err)
 		}
 		waitUntil(t, tt, "login shown on auth expired", func() bool {
-			return !a.busy.Peek() && a.showLogin.Peek() && tt.HasText("管理后台登录已过期，请重新登录 FnCPN。当前隧道连接不受影响。")
+			return !a.busy.Peek() && a.showLogin.Peek() && tt.HasText("管理后台登录已过期")
 		})
 		if adminWin.IsOpen() {
 			t.Fatalf("admin window must not open on auth error")
@@ -1011,7 +1012,7 @@ func TestAdminProxyWebViewFlow(t *testing.T) {
 			return a.statusLoaded.Peek()
 		})
 
-		if err := tt.Click("打开管理后台"); err != nil {
+		if err := tt.Click("管理后台"); err != nil {
 			t.Fatalf("click open admin: %v", err)
 		}
 		waitUntil(t, tt, "invalid url error banner", func() bool {
@@ -1022,4 +1023,131 @@ func TestAdminProxyWebViewFlow(t *testing.T) {
 		}
 		assertCleanTester(t, tt)
 	})
+}
+
+
+func TestLocalizationSwitchChineseAndEnglish(t *testing.T) {
+	daemon := newFakeDaemon(model.ClientStatus{
+		State: model.ClientDirect,
+		Path:  "ipv6",
+	})
+	tray := &fakeTray{}
+
+	a := newApp(nil, daemon)
+	a.setTray(tray)
+
+	tt := ui.NewTester(a.view, 520, 500)
+	defer a.stop()
+
+	waitUntil(t, tt, "chinese connected status", func() bool {
+		return tt.HasText("已连接 · IPv6 直连") && tt.HasText("断开连接") && tt.HasText("管理后台")
+	})
+
+	// Switch to English dynamically (simulating system locale change).
+	a.setLocale("en-US")
+	tt.Frame()
+	waitUntil(t, tt, "english connected status", func() bool {
+		return tt.HasText("Connected · Direct IPv6") &&
+			tt.HasText("Disconnect") &&
+			tt.HasText("Administration") &&
+			tt.HasText("Check again")
+	})
+	if st, ok := tray.latest(); !ok || st.PrimaryLabel != "Disconnect" || st.StatusLabel != "Connected · Direct IPv6" {
+		t.Fatalf("tray did not switch to English: %+v", st)
+	}
+
+	// Switch back to Simplified Chinese.
+	a.setLocale("zh-Hans-CN")
+	tt.Frame()
+	waitUntil(t, tt, "chinese restored", func() bool {
+		return tt.HasText("已连接 · IPv6 直连") && tt.HasText("断开连接") && tt.HasText("重新检测")
+	})
+	if st, ok := tray.latest(); !ok || st.PrimaryLabel != "断开连接" {
+		t.Fatalf("tray did not switch back to Chinese: %+v", st)
+	}
+	assertCleanTester(t, tt)
+}
+
+func TestDarkAndLightThemeFollowing(t *testing.T) {
+	daemon := newFakeDaemon(model.ClientStatus{
+		State: model.ClientDirect,
+		Path:  "ipv6",
+	})
+
+	pixelLuma := func(tt *ui.Tester) float64 {
+		img := tt.Image()
+		c := img.RGBAAt(2, 2)
+		return 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
+	}
+
+	// 1. Light default vs explicit Dark initial option.
+	aLight := newApp(nil, daemon)
+	ttLight := ui.NewTester(aLight.view, 520, 500)
+	defer aLight.stop()
+	waitUntil(t, ttLight, "light frame ready", func() bool { return aLight.statusLoaded.Peek() })
+	lightLuma := pixelLuma(ttLight)
+
+	aDark := newApp(nil, daemon)
+	ttDark := ui.NewTesterWith(aDark.view, 520, 500, ui.TesterOptions{Dark: true})
+	defer aDark.stop()
+	waitUntil(t, ttDark, "dark frame ready", func() bool { return aDark.statusLoaded.Peek() })
+	darkLuma := pixelLuma(ttDark)
+
+	if lightLuma <= darkLuma+50 {
+		t.Fatalf("expected light theme background luminance (%.1f) significantly higher than dark theme (%.1f)", lightLuma, darkLuma)
+	}
+
+	// 2. Runtime system appearance toggle on a single live view.
+	ttLight.SetDark(true)
+	ttLight.Frame()
+	toggledDarkLuma := pixelLuma(ttLight)
+	if toggledDarkLuma >= lightLuma-50 {
+		t.Fatalf("SetDark(true) did not darken background: before=%.1f after=%.1f", lightLuma, toggledDarkLuma)
+	}
+
+	ttLight.SetDark(false)
+	ttLight.Frame()
+	toggledLightLuma := pixelLuma(ttLight)
+	if toggledLightLuma <= toggledDarkLuma+50 {
+		t.Fatalf("SetDark(false) did not restore light background: dark=%.1f light=%.1f", toggledDarkLuma, toggledLightLuma)
+	}
+
+	assertCleanTester(t, ttLight)
+	assertCleanTester(t, ttDark)
+}
+
+func TestEmbeddedResourcesAndWindowsPipePath(t *testing.T) {
+	// Embedded catalog must match localization/messages.json.
+	embeddedCatalog, err := loadEmbeddedCatalog()
+	if err != nil {
+		t.Fatalf("loadEmbeddedCatalog: %v", err)
+	}
+	repoCatalog, err := loadLocalizationCatalog(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatalf("loadLocalizationCatalog: %v", err)
+	}
+	if len(embeddedCatalog) != len(repoCatalog) {
+		t.Fatalf("embedded catalog size %d != repo catalog size %d", len(embeddedCatalog), len(repoCatalog))
+	}
+
+	// Embedded tray icons must load all 4 variants even without repoRoot.
+	icons := loadTrayIcons("")
+	for _, variant := range []string{trayVariantConnected, trayVariantWorking, trayVariantAttention, trayVariantOffline} {
+		if len(icons[variant]) == 0 {
+			t.Fatalf("embedded tray icon missing for variant %q", variant)
+		}
+	}
+
+	// Locale normalization.
+	if got := normalizeLocale("en_US.UTF-8"); got != "en" {
+		t.Fatalf("normalizeLocale(en_US.UTF-8) = %q, want en", got)
+	}
+	if got := normalizeLocale("zh-Hans-CN"); got != "zh-Hans" {
+		t.Fatalf("normalizeLocale(zh-Hans-CN) = %q, want zh-Hans", got)
+	}
+
+	// Windows Named Pipe path matches apps/windows/main.cpp & internal/command/defaults_windows.go.
+	if got, want := windowsClientPipePath(17), `\\.\pipe\FnCPN.Client.v1.17`; got != want {
+		t.Fatalf("windowsClientPipePath(17) = %q, want %q", got, want)
+	}
 }

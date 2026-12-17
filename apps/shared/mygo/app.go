@@ -35,6 +35,7 @@ type app struct {
 	detectGen       uint64
 
 	// Main status & diagnostics state.
+	lang            *ui.Signal[string]
 	status          *ui.Signal[model.ClientStatus]
 	diagnostics     *ui.Signal[model.ClientDiagnostics]
 	statusLoaded    *ui.Signal[bool]
@@ -65,10 +66,14 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 	if backend == nil {
 		backend = newIPCDaemonClient("")
 	}
+	if catalog == nil {
+		catalog, _ = loadEmbeddedCatalog()
+	}
 	return &app{
 		backend:         backend,
 		catalog:         catalog,
 		watchRetryDelay: 2 * time.Second,
+		lang:            ui.NewSignal("zh-Hans"),
 		status:          ui.NewSignalFunc(model.ClientStatus{}, clientStatusEqual),
 		diagnostics:     ui.NewSignalFunc(model.ClientDiagnostics{}, clientDiagnosticsEqual),
 		statusLoaded:    ui.NewSignal(false),
@@ -119,13 +124,33 @@ func (a *app) setAdminWindow(admin adminWindowController) {
 	a.mu.Unlock()
 }
 
-func (a *app) tr(zh string) string {
-	if a.catalog != nil {
+func (a *app) setLocale(tag string) {
+	a.lang.Set(normalizeLocale(tag))
+}
+
+func (a *app) translateFor(lang, zh string) string {
+	if lang == "en" && a.catalog != nil {
 		if en, ok := a.catalog[zh]; ok && en != "" {
 			return en
 		}
 	}
 	return zh
+}
+
+// tr translates zh reactively inside UI bindings by subscribing to a.lang.
+func (a *app) tr(zh string) string {
+	return a.translateFor(a.lang.Get(), zh)
+}
+
+// trPeek translates zh without tracking a.lang, safe in background goroutines,
+// event handlers, and non-reactive callbacks.
+func (a *app) trPeek(zh string) string {
+	return a.translateFor(a.lang.Peek(), zh)
+}
+
+// trFn returns a reactive string getter for ui.Text / ui.Button labels.
+func (a *app) trFn(zh string) func() string {
+	return func() string { return a.tr(zh) }
 }
 
 func (a *app) start(c *ui.Context) {
@@ -284,7 +309,7 @@ func (a *app) openAdmin(c *ui.Context) {
 			requireLogin := failure != nil && (failure.Code == model.ErrorAuthRequired ||
 				failure.Code == model.ErrorPermissionDenied ||
 				client.RequiresAdditionalCredential(err))
-			errMsg := describeError(err, a.tr)
+			errMsg := describeError(err, a.trPeek)
 			c.Post(func() {
 				if ctx.Err() != nil {
 					return
@@ -293,7 +318,7 @@ func (a *app) openAdmin(c *ui.Context) {
 				a.showMainWindow()
 				if requireLogin {
 					a.openLogin(c, false)
-					a.loginMessage.Set(a.tr("管理后台登录已过期，请重新登录 FnCPN。当前隧道连接不受影响。"))
+					a.loginMessage.Set(a.trPeek("管理后台登录已过期"))
 				} else {
 					a.daemonError.Set(errMsg)
 				}
@@ -327,7 +352,7 @@ func (a *app) openAdmin(c *ui.Context) {
 			a.busy.Set(false)
 			if adminWin == nil {
 				a.showMainWindow()
-				a.daemonError.Set(a.tr("管理后台窗口不可用"))
+				a.daemonError.Set(a.trPeek("管理后台暂不可用"))
 				return
 			}
 			if openErr := adminWin.Open(parsed.String()); openErr != nil {
@@ -455,7 +480,7 @@ func (a *app) watchLoop(ctx context.Context, c *ui.Context) {
 			continue
 		}
 		generation = 0
-		errMsg := describeError(err, a.tr)
+		errMsg := describeError(err, a.trPeek)
 		c.Post(func() {
 			if ctx.Err() != nil {
 				return
@@ -494,7 +519,7 @@ func (a *app) refreshAsync(ctx context.Context, c *ui.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		errMsg := describeError(err, a.tr)
+		errMsg := describeError(err, a.trPeek)
 		c.Post(func() {
 			if ctx.Err() != nil {
 				return
@@ -589,7 +614,7 @@ func (a *app) runCommand(c *ui.Context, method string) {
 			return
 		}
 		if err != nil {
-			errMsg := describeError(err, a.tr)
+			errMsg := describeError(err, a.trPeek)
 			c.Post(func() {
 				if ctx.Err() != nil {
 					return
@@ -655,7 +680,7 @@ func (a *app) openLogin(c *ui.Context, clearFields bool) {
 func (a *app) detectAccessCodeAction(c *ui.Context) {
 	rawFNID := strings.TrimSpace(a.fnID.Peek())
 	if rawFNID == "" {
-		a.loginMessage.Set(a.tr("请输入 FN Connect ID"))
+		a.loginMessage.Set(a.trPeek("请输入 FN Connect ID、用户名和密码。"))
 		return
 	}
 	a.mu.Lock()
@@ -684,14 +709,14 @@ func (a *app) detectAccessCodeAction(c *ui.Context) {
 			}
 			a.detectingAccessCode.Set(false)
 			if err != nil {
-				a.loginMessage.Set(describeError(err, a.tr))
+				a.loginMessage.Set(describeError(err, a.trPeek))
 				return
 			}
 			a.needAccessCode.Set(required)
 			if required {
-				a.loginMessage.Set(a.tr("该 NAS 开启了访问码，请输入访问码"))
+				a.loginMessage.Set(a.trPeek("该 NAS 开启了访问码，请输入访问码"))
 			} else {
-				a.loginMessage.Set(a.tr("无需访问码"))
+				a.loginMessage.Set(a.trPeek("未检测到"))
 			}
 		})
 	}()
@@ -710,11 +735,11 @@ func (a *app) submitLogin(c *ui.Context) {
 		TrustDevice: a.trustDevice.Peek(),
 	}
 	if input.FNID == "" {
-		a.loginMessage.Set(a.tr("请输入 FN Connect ID"))
+		a.loginMessage.Set(a.trPeek("请输入 FN Connect ID、用户名和密码。"))
 		return
 	}
 	if !a.authFlow.hasPending() && (input.Username == "" || input.Password == "") {
-		a.loginMessage.Set(a.tr("请输入用户名和密码"))
+		a.loginMessage.Set(a.trPeek("请输入 FN Connect ID、用户名和密码。"))
 		return
 	}
 
@@ -733,7 +758,7 @@ func (a *app) submitLogin(c *ui.Context) {
 			return
 		}
 		if err != nil {
-			msg, needAccess, needOTP := classifyAuthFactor(err, a.tr)
+			msg, needAccess, needOTP := classifyAuthFactor(err, a.trPeek)
 			c.Post(func() {
 				if ctx.Err() != nil {
 					return

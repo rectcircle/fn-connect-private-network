@@ -3,8 +3,7 @@ package main
 import (
 	"context"
 	"os"
-	"path/filepath"
-	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/rectcircle/fn-connect-private-network/internal/client"
@@ -18,7 +17,7 @@ type daemonClient interface {
 }
 
 // ipcDaemonClient connects to the existing local FnCPN client daemon over the
-// unmodified Unix Socket IPC protocol.
+// unmodified IPC protocol (Unix domain socket on macOS/Linux, Named Pipe on Windows).
 type ipcDaemonClient struct {
 	socketPath string
 }
@@ -34,14 +33,13 @@ func defaultSocketPath() string {
 	if env := os.Getenv("FNCPN_CLIENT_SOCKET"); env != "" {
 		return env
 	}
-	home, _ := os.UserHomeDir()
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(home, "Library", "Application Support", "FnCPN", "run", "client.sock")
-	}
-	if runtimeDir := os.Getenv("XDG_RUNTIME_DIR"); runtimeDir != "" {
-		return filepath.Join(runtimeDir, "fncpn", "client.sock")
-	}
-	return filepath.Join(os.TempDir(), "fncpn-client.sock")
+	return defaultPlatformSocketPath()
+}
+
+// windowsClientPipePath formats the per-session Windows Named Pipe endpoint
+// matching apps/windows/main.cpp and internal/command/defaults_windows.go.
+func windowsClientPipePath(session uint32) string {
+	return `\\.\pipe\FnCPN.Client.v1.` + strconv.FormatUint(uint64(session), 10)
 }
 
 func (c *ipcDaemonClient) Call(ctx context.Context, method string, params, result any) error {

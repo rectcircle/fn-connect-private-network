@@ -14,15 +14,30 @@ import (
 )
 
 func loadLocalizationCatalog(repoRoot string) (map[string]string, error) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot, "localization", "messages.json"))
-	if err != nil {
-		return nil, err
+	if repoRoot != "" {
+		if raw, err := os.ReadFile(filepath.Join(repoRoot, "localization", "messages.json")); err == nil {
+			var catalog map[string]string
+			if err := json.Unmarshal(raw, &catalog); err == nil {
+				return catalog, nil
+			}
+		}
 	}
-	var catalog map[string]string
-	if err := json.Unmarshal(raw, &catalog); err != nil {
-		return nil, err
+	return loadEmbeddedCatalog()
+}
+
+func detectInitialLocale(systemLocale string) string {
+	if env := os.Getenv("FNCPN_LANG"); env != "" {
+		return normalizeLocale(env)
 	}
-	return catalog, nil
+	if systemLocale != "" {
+		return normalizeLocale(systemLocale)
+	}
+	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if env := os.Getenv(key); env != "" {
+			return normalizeLocale(env)
+		}
+	}
+	return "zh-Hans"
 }
 
 func brandingIconPath(repoRoot string) string {
@@ -84,8 +99,9 @@ func (a *app) view() {
 	a.start(c)
 	ui.OnCleanup(a.stop)
 
-	// Sync external menu bar tray whenever status, reachability, busy, or window visibility changes.
+	// Sync external menu bar tray whenever status, reachability, busy, window visibility, or locale changes.
 	ui.Effect(func() {
+		_ = a.lang.Get()
 		st := a.status.Get()
 		reachable := a.daemonReachable.Get()
 		busy := a.busy.Get()
@@ -107,7 +123,7 @@ func (a *app) view() {
 				ui.Text(version.Current).Style(mutedStyle)
 			})
 			ui.Show(func() bool { return !a.showLogin.Get() }, func() {
-				ui.Button(a.tr("重新登录")).
+				ui.Button(a.trFn("重新登录")).
 					Disabled(func() bool { return a.busy.Get() }).
 					OnClick(func() { a.openLogin(c, false) })
 			})
@@ -120,11 +136,11 @@ func (a *app) view() {
 			})
 		})
 
-		// Admin placeholder notice (Task 0.3)
+		// Admin notice banner (if any)
 		ui.Show(func() bool { return a.adminNotice.Get() != "" }, func() {
 			ui.Row().Style(infoBannerStyle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 				ui.Text(a.adminNotice).Style(mutedStyle)
-				ui.Button(a.tr("关闭")).OnClick(func() { a.adminNotice.Set("") })
+				ui.Button(a.trFn("关闭")).OnClick(func() { a.adminNotice.Set("") })
 			})
 		})
 
@@ -151,7 +167,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 			ui.Text(func() string {
 				diag := a.diagnostics.Get()
 				if diag.FNID == "" && diag.Username == "" {
-					return a.tr("尚未配置账号")
+					return a.tr("尚未设置")
 				}
 				if diag.Username != "" && diag.FNID != "" {
 					return diag.Username + " @ " + diag.FNID
@@ -163,22 +179,22 @@ func (a *app) mainPanelView(c *ui.Context) {
 			}).Style(mutedStyle)
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				kvRow(a.tr("网络链路"), func() string { return a.pathLabel(a.status.Get().Path) })
-				kvRow(a.tr("隧道地址"), func() string {
+				kvRow(a.trFn("网络链路"), func() string { return a.pathLabel(a.status.Get().Path) })
+				kvRow(a.trFn("隧道地址"), func() string {
 					if v := a.diagnostics.Get().ClientAddress; v != "" {
 						return v
 					}
 					return "—"
 				})
-				kvRow("NAS IP", func() string {
+				kvRow(func() string { return "NAS IP" }, func() string {
 					if v := a.diagnostics.Get().NASAddress; v != "" {
 						return v
 					}
 					return "—"
 				})
-				kvRow(a.tr("网络接口"), func() string { return formatInterface(a.status.Get()) })
-				kvRow(a.tr("最近握手"), func() string { return formatHandshake(a.status.Get()) })
-				kvRow("DNS", func() string { return formatDNS(a.status.Get()) })
+				kvRow(a.trFn("网络接口"), func() string { return formatInterface(a.status.Get()) })
+				kvRow(a.trFn("最近握手"), func() string { return formatHandshake(a.status.Get()) })
+				kvRow(func() string { return "DNS" }, func() string { return formatDNS(a.status.Get()) })
 			})
 
 			ui.Show(func() bool { return a.status.Get().LastError != nil }, func() {
@@ -201,15 +217,15 @@ func (a *app) mainPanelView(c *ui.Context) {
 				a.primaryAction(c)
 			})
 
-			ui.Button(a.tr("重新检测")).
+			ui.Button(a.trFn("重新检测")).
 				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
 				OnClick(func() { a.runCommand(c, client.MethodRetry) })
 
-			ui.Button(a.tr("刷新")).
+			ui.Button(a.trFn("刷新")).
 				Disabled(func() bool { return a.busy.Get() }).
 				OnClick(func() { a.refresh(c) })
 
-			ui.Button(a.tr("打开管理后台")).
+			ui.Button(a.trFn("管理后台")).
 				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
 				OnClick(func() { a.openAdmin(c) })
 		})
@@ -218,7 +234,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 
 func (a *app) loginPanelView(c *ui.Context) {
 	ui.Column().Style(cardStyle).Children(func() {
-		ui.Text(a.tr("登录并连接")).Style(sectionTitle)
+		ui.Text(a.trFn("登录并连接")).Style(sectionTitle)
 
 		ui.Show(func() bool { return a.loginMessage.Get() != "" }, func() {
 			ui.Text(a.loginMessage).Style(dangerStyle)
@@ -228,42 +244,42 @@ func (a *app) loginPanelView(c *ui.Context) {
 			ui.Text("FN Connect ID").Style(kvLabelStyle)
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.TextInput(a.fnID).
-					Placeholder(a.tr("例如 home-nas")).
+					Placeholder(a.trPeek("例如 home-nas")).
 					Label("FN Connect ID").
 					Style(s.Grow(1))
-				ui.Button(a.tr("检测访问码")).
+				ui.Button(a.trFn("自动检测")).
 					Disabled(func() bool { return a.busy.Get() || a.detectingAccessCode.Get() }).
 					OnClick(func() { a.detectAccessCodeAction(c) })
 			})
 		})
 
 		ui.Column().Style(fieldColStyle).Children(func() {
-			ui.Text(a.tr("用户名")).Style(kvLabelStyle)
+			ui.Text(a.trFn("用户名")).Style(kvLabelStyle)
 			ui.TextInput(a.username).
-				Placeholder(a.tr("fnOS 用户名")).
-				Label(a.tr("用户名")).
+				Placeholder(a.trPeek("fnOS 用户名")).
+				Label(a.trPeek("用户名")).
 				Style(inputFill)
 		})
 
 		ui.Column().Style(fieldColStyle).Children(func() {
-			ui.Text(a.tr("密码")).Style(kvLabelStyle)
+			ui.Text(a.trFn("密码")).Style(kvLabelStyle)
 			ui.TextInput(a.password).
 				Password(true).
-				Placeholder(a.tr("fnOS 密码")).
+				Placeholder(a.trPeek("fnOS 密码")).
 				OnSubmit(func() { a.submitLogin(c) }).
-				Label(a.tr("密码")).
+				Label(a.trPeek("密码")).
 				Style(inputFill)
 		})
 
 		// Conditional Access Code input
 		ui.Show(func() bool { return a.needAccessCode.Get() }, func() {
 			ui.Column().Style(fieldColStyle).Children(func() {
-				ui.Text(a.tr("访问码")).Style(kvLabelStyle)
+				ui.Text(a.trFn("访问码")).Style(kvLabelStyle)
 				ui.TextInput(a.accessCode).
 					Password(true).
-					Placeholder(a.tr("fnOS 访问码")).
+					Placeholder(a.trPeek("fnOS 访问码")).
 					OnSubmit(func() { a.submitLogin(c) }).
-					Label(a.tr("访问码")).
+					Label(a.trPeek("访问码")).
 					Style(inputFill)
 			})
 		})
@@ -272,30 +288,30 @@ func (a *app) loginPanelView(c *ui.Context) {
 		ui.Show(func() bool { return a.needTwofa.Get() }, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 				ui.Column().Style(fieldColStyle).Children(func() {
-					ui.Text(a.tr("验证码")).Style(kvLabelStyle)
+					ui.Text(a.trFn("验证码")).Style(kvLabelStyle)
 					ui.TextInput(a.twofaCode).
-						Placeholder(a.tr("6 位 OTP")).
+						Placeholder(a.trPeek("6 位 OTP")).
 						OnSubmit(func() { a.submitLogin(c) }).
-						Label(a.tr("验证码")).
+						Label(a.trPeek("验证码")).
 						Style(inputFill)
 				})
-				ui.Checkbox(a.trustDevice, a.tr("信任此设备"))
+				ui.Checkbox(a.trustDevice, a.trPeek("信任此设备"))
 			})
 		})
 
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.PrimaryButton(a.tr("登录并连接")).
+			ui.PrimaryButton(a.trFn("登录并连接")).
 				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
 				OnClick(func() { a.submitLogin(c) })
 
-			ui.Button(a.tr("取消")).
+			ui.Button(a.trFn("取消")).
 				Disabled(func() bool { return a.busy.Get() }).
 				OnClick(func() { a.cancelLogin(c) })
 		})
 	})
 }
 
-func kvRow(label string, value func() string) {
+func kvRow(label func() string, value func() string) {
 	ui.Row().Style(kvRowStyle).Children(func() {
 		ui.Text(label).Style(kvLabelStyle)
 		ui.Text(value).Style(kvValueStyle)
@@ -304,18 +320,25 @@ func kvRow(label string, value func() string) {
 
 func main() {
 	repoRoot := filepath.Join("..", "..", "..")
-	// Default to Chinese UI; set FNCPN_LANG=en to load localization/messages.json.
-	var catalog map[string]string
-	if os.Getenv("FNCPN_LANG") == "en" {
-		catalog, _ = loadLocalizationCatalog(repoRoot)
-	}
+	catalog, _ := loadLocalizationCatalog(repoRoot)
 	socketPath := defaultSocketPath()
 	a := newApp(catalog, newIPCDaemonClient(socketPath))
+	a.setLocale(detectInitialLocale(mygo.App.Locale()))
 	a.setDaemonLifecycle(newPlatformDaemonLifecycle(socketPath))
 
 	host := newMyGoWindowHost(nil)
 	a.setWindowHost(host)
-	a.setAdminWindow(newMyGoAdminWindow(a.tr, a.handleAdminClosed))
+	a.setAdminWindow(newMyGoAdminWindow(a.trPeek, a.handleAdminClosed))
+
+	// Follow system locale changes dynamically.
+	mygo.App.OnLocaleChanged(func(locale string) {
+		if os.Getenv("FNCPN_LANG") != "" {
+			return
+		}
+		a.postUI(func(*ui.Context) {
+			a.setLocale(locale)
+		})
+	})
 
 	// Keep the app alive in the menu bar when the main window is hidden/closed.
 	mygo.App.OnWindowAllClosed(func() {})
@@ -332,7 +355,7 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
-		tray, err := newMyGoTrayController(repoRoot, a.tr, trayActions{
+		tray, err := newMyGoTrayController(repoRoot, a.trPeek, trayActions{
 			onShowWindow:    a.showMainWindow,
 			onPrimaryAction: a.triggerPrimaryFromTray,
 			onOpenLogin:     a.triggerLoginFromTray,

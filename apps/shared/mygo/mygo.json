@@ -1,8 +1,12 @@
 {
   "name": "FnCPN",
-  "identifier": "com.example.fncpn",
-  "version": "0.1.0",
+  "identifier": "cn.rectcircle.fncpn.mygo",
+  "version": "1.2.0",
   "out": "build",
+  "icon": "resources/icon.png",
+  "macos": {
+    "minimumSystemVersion": "13.0"
+  },
   "ios": { "minimumSystemVersion": "17.0" },
   "android": { "minSdk": 26 }
 }
