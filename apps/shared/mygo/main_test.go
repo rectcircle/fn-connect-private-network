@@ -1,15 +1,211 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/rectcircle/fn-connect-private-network/internal/client"
+	"github.com/rectcircle/fn-connect-private-network/internal/ipc"
+	"github.com/rectcircle/fn-connect-private-network/internal/model"
 )
 
-func TestRepoReuseAndView(t *testing.T) {
+type recordedCall struct {
+	method string
+	params any
+}
+
+type fakeDaemon struct {
+	mu           sync.Mutex
+	status       model.ClientStatus
+	diagnostics  model.ClientDiagnostics
+	generation   uint64
+	calls        []recordedCall
+	watchCh      chan client.StatusWatchResult
+	unavailable  bool
+	accessCode   bool
+	authHandler  func(client.NativeAuthorization) error
+	nextReqSeq   int
+}
+
+func newFakeDaemon(initial model.ClientStatus) *fakeDaemon {
+	return &fakeDaemon{
+		status:  initial,
+		watchCh: make(chan client.StatusWatchResult, 16),
+	}
+}
+
+func (f *fakeDaemon) pushStatus(st model.ClientStatus) {
+	f.mu.Lock()
+	f.status = st
+	f.diagnostics.Status = st
+	f.generation++
+	gen := f.generation
+	f.mu.Unlock()
+	f.watchCh <- client.StatusWatchResult{
+		Changed:    true,
+		Generation: gen,
+		Status:     st,
+	}
+}
+
+func (f *fakeDaemon) callCount(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c.method == method {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fakeDaemon) recordedCalls() []recordedCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]recordedCall, len(f.calls))
+	copy(out, f.calls)
+	return out
+}
+
+func (f *fakeDaemon) Call(ctx context.Context, method string, params, result any) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, recordedCall{method: method, params: params})
+	unavail := f.unavailable
+	f.mu.Unlock()
+
+	if unavail {
+		err := model.NewError(model.ErrorUnavailable, "daemon is unavailable", true)
+		err.Operation = "ipc." + method
+		return err
+	}
+
+	switch method {
+	case client.MethodStatus:
+		f.mu.Lock()
+		st := f.status
+		f.mu.Unlock()
+		return assignJSON(result, st)
+	case client.MethodDiagnose:
+		f.mu.Lock()
+		diag := f.diagnostics
+		diag.Status = f.status
+		f.mu.Unlock()
+		return assignJSON(result, diag)
+	case client.MethodWatchStatus:
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev := <-f.watchCh:
+			return assignJSON(result, ev)
+		}
+	case client.MethodConnect:
+		f.mu.Lock()
+		f.status = model.ClientStatus{State: model.ClientDirect, Path: "ipv6", Interface: "utun7", MTU: 1380}
+		st := f.status
+		f.mu.Unlock()
+		return assignJSON(result, st)
+	case client.MethodDisconnect:
+		f.mu.Lock()
+		f.status = model.ClientStatus{State: model.ClientPaused}
+		st := f.status
+		f.mu.Unlock()
+		return assignJSON(result, st)
+	case client.MethodRetry:
+		f.mu.Lock()
+		f.status = model.ClientStatus{State: model.ClientProbing}
+		st := f.status
+		f.mu.Unlock()
+		return assignJSON(result, st)
+	case client.MethodContinueRemote:
+		f.mu.Lock()
+		f.status = model.ClientStatus{State: model.ClientRelay, Path: "fn-connect"}
+		st := f.status
+		f.mu.Unlock()
+		return assignJSON(result, st)
+	case client.MethodDetectAccessCode:
+		f.mu.Lock()
+		req := f.accessCode
+		f.mu.Unlock()
+		return assignJSON(result, client.AccessCodeStatus{Required: req})
+	case client.MethodAuthorizationBegin:
+		f.mu.Lock()
+		f.nextReqSeq++
+		reqID := "req-" + string(rune('0'+f.nextReqSeq))
+		f.mu.Unlock()
+		return assignJSON(result, client.AuthorizationResult{RequestID: reqID, State: "pending"})
+	case client.MethodAuthorizeNative:
+		var input client.NativeAuthorization
+		if err := assignJSON(&input, params); err != nil {
+			return err
+		}
+		f.mu.Lock()
+		handler := f.authHandler
+		f.mu.Unlock()
+		if handler != nil {
+			if err := handler(input); err != nil {
+				return err
+			}
+		}
+		f.mu.Lock()
+		f.status = model.ClientStatus{State: model.ClientLocal, Path: "local"}
+		f.diagnostics.FNID = input.FNID
+		f.diagnostics.Username = input.Username
+		f.mu.Unlock()
+		return nil
+	case client.MethodAuthorizationCancel:
+		return nil
+	default:
+		return model.NewError(model.ErrorInvalidArgument, "unsupported method: "+method, false)
+	}
+}
+
+func assignJSON(dst, src any) error {
+	if dst == nil {
+		return nil
+	}
+	raw, err := json.Marshal(src)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func waitUntil(t *testing.T, tt *ui.Tester, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s; current texts: %q", desc, tt.Texts())
+}
+
+func assertCleanTester(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside any binding: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects found: %v", se)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("signals written inside owned scope: %v", ow)
+	}
+}
+
+func TestRepoReuse(t *testing.T) {
 	repoRoot := filepath.Join("..", "..", "..")
 
 	catalog, err := loadLocalizationCatalog(repoRoot)
@@ -27,25 +223,340 @@ func TestRepoReuseAndView(t *testing.T) {
 	if iconInfo.Size() == 0 {
 		t.Fatalf("assets/branding/AppIcon.png is empty")
 	}
+}
 
-	a := newApp(catalog)
-	tt := ui.NewTester(a.view, 480, 360)
-	if !tt.HasText("FnCPN (MyGo PoC)") || !tt.HasText("Not connected") {
-		t.Fatalf("unexpected initial texts: %q", tt.Texts())
+func TestStatusSubscriptionAndActions(t *testing.T) {
+	repoRoot := filepath.Join("..", "..", "..")
+	catalog, err := loadLocalizationCatalog(repoRoot)
+	if err != nil {
+		t.Fatalf("load catalog: %v", err)
 	}
+
+	daemon := newFakeDaemon(model.ClientStatus{State: model.ClientPaused})
+	daemon.diagnostics = model.ClientDiagnostics{
+		FNID:          "home-nas",
+		Username:      "alice",
+		ClientAddress: "100.64.0.2",
+		NASAddress:    "100.64.0.1",
+	}
+
+	a := newApp(catalog, daemon)
+	a.watchRetryDelay = 10 * time.Millisecond
+	tt := ui.NewTester(a.view, 520, 480)
+	defer a.stop()
+
+	waitUntil(t, tt, "initial paused status", func() bool {
+		return tt.HasText("Disconnected") && tt.HasText("alice @ home-nas")
+	})
+
+	// Click Connect -> transitions to DIRECT (IPv6)
 	if err := tt.Click("Connect"); err != nil {
-		t.Fatal(err)
+		t.Fatalf("click Connect: %v", err)
 	}
-	if a.method.Peek() != client.MethodConnect {
-		t.Fatalf("expected method %q, got %q", client.MethodConnect, a.method.Peek())
+	waitUntil(t, tt, "connected direct status", func() bool {
+		return tt.HasText("Disconnect") && a.status.Peek().State == model.ClientDirect
+	})
+	if daemon.callCount(client.MethodConnect) != 1 {
+		t.Fatalf("expected 1 connect call, got %d", daemon.callCount(client.MethodConnect))
 	}
+
+	// Push watch-client-status update -> Cloudflare relay
+	daemon.pushStatus(model.ClientStatus{
+		State:     model.ClientRelay,
+		Path:      "cloudflare",
+		Interface: "utun9",
+		MTU:       1280,
+		DNS:       model.DNSStatus{State: "ready", Suffix: "nas.internal"},
+	})
+	waitUntil(t, tt, "cloudflare watch update", func() bool {
+		return a.status.Peek().Path == "cloudflare" && tt.HasText("utun9 · MTU 1280")
+	})
+
+	// Click Check again (retry)
+	if err := tt.Click("Check again"); err != nil {
+		t.Fatalf("click Check again: %v", err)
+	}
+	waitUntil(t, tt, "retry probing status", func() bool {
+		return daemon.callCount(client.MethodRetry) == 1 && a.status.Peek().State == model.ClientProbing
+	})
+
+	// Push LocalNetworkWaiting -> Continue remote button
+	daemon.pushStatus(model.ClientStatus{
+		State:               model.ClientProbing,
+		LocalNetworkWaiting: true,
+	})
+	waitUntil(t, tt, "continue remote label", func() bool {
+		return a.status.Peek().LocalNetworkWaiting && tt.HasText(a.tr("继续远程连接"))
+	})
+	if err := tt.Click(a.tr("继续远程连接")); err != nil {
+		t.Fatalf("click continue-remote: %v", err)
+	}
+	waitUntil(t, tt, "relay status after continue-remote", func() bool {
+		return daemon.callCount(client.MethodContinueRemote) == 1 && a.status.Peek().State == model.ClientRelay
+	})
+
+	// Click Disconnect -> back to PAUSED
 	if err := tt.Click("Disconnect"); err != nil {
-		t.Fatal(err)
+		t.Fatalf("click Disconnect: %v", err)
 	}
-	if a.method.Peek() != client.MethodDisconnect {
-		t.Fatalf("expected method %q, got %q", client.MethodDisconnect, a.method.Peek())
+	waitUntil(t, tt, "paused status after disconnect", func() bool {
+		return daemon.callCount(client.MethodDisconnect) == 1 && tt.HasText("Connect")
+	})
+
+	assertCleanTester(t, tt)
+}
+
+func TestDaemonUnavailableAndRecovery(t *testing.T) {
+	daemon := newFakeDaemon(model.ClientStatus{State: model.ClientPaused})
+	daemon.unavailable = true
+
+	a := newApp(nil, daemon)
+	a.watchRetryDelay = 15 * time.Millisecond
+	tt := ui.NewTester(a.view, 520, 480)
+	defer a.stop()
+
+	waitUntil(t, tt, "daemon unavailable banner", func() bool {
+		return !a.daemonReachable.Peek() && tt.HasText("客户端服务不可用")
+	})
+
+	// Bring daemon back online and push status through watch loop
+	daemon.mu.Lock()
+	daemon.unavailable = false
+	daemon.mu.Unlock()
+	daemon.pushStatus(model.ClientStatus{State: model.ClientLocal, Path: "local"})
+
+	waitUntil(t, tt, "daemon recovery", func() bool {
+		return a.daemonReachable.Peek() && tt.HasText("已连接 · 局域网")
+	})
+
+	assertCleanTester(t, tt)
+}
+
+func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
+	daemon := newFakeDaemon(model.ClientStatus{State: model.ClientUnconfigured})
+	daemon.accessCode = true
+
+	var attempts []client.NativeAuthorization
+	daemon.authHandler = func(in client.NativeAuthorization) error {
+		attempts = append(attempts, in)
+		if in.AccessCode == "" {
+			err := model.NewError(model.ErrorFailedPrecondition, "access code required", false)
+			err.RemoteCode = "ACCESS_CODE_REQUIRED"
+			return err
+		}
+		if in.TwofaCode == "" {
+			err := model.NewError(model.ErrorFailedPrecondition, "two-factor required", false)
+			err.RemoteCode = "TWO_FACTOR_REQUIRED"
+			return err
+		}
+		if in.TwofaCode != "123456" {
+			err := model.NewError(model.ErrorFailedPrecondition, "invalid otp", false)
+			err.RemoteCode = "TWO_FACTOR_CODE_INVALID"
+			return err
+		}
+		return nil
 	}
-	if u := tt.Untracked(); len(u) > 0 {
-		t.Errorf("signals read outside any binding: %v", u)
+
+	a := newApp(nil, daemon)
+	a.watchRetryDelay = 15 * time.Millisecond
+	tt := ui.NewTester(a.view, 520, 620)
+	defer a.stop()
+
+	// UNCONFIGURED automatically opens native login form
+	waitUntil(t, tt, "auto open login view", func() bool {
+		return a.showLogin.Peek() && tt.HasText("登录并连接")
+	})
+
+	// Fill FNID and run detect-access-code
+	a.fnID.Set("home-nas")
+	tt.Frame()
+	if err := tt.Click("检测访问码"); err != nil {
+		t.Fatalf("click detect access code: %v", err)
+	}
+	waitUntil(t, tt, "access code detected", func() bool {
+		return a.needAccessCode.Peek() && tt.HasText("该 NAS 开启了访问码，请输入访问码")
+	})
+
+	// Submit username + password without access code -> ACCESS_CODE_REQUIRED keeps pending requestId
+	a.username.Set("alice")
+	a.password.Set("secret-pass")
+	tt.Frame()
+	if err := tt.Click("登录并连接"); err != nil {
+		t.Fatalf("click submit 1: %v", err)
+	}
+	waitUntil(t, tt, "first attempt challenge", func() bool {
+		return !a.busy.Peek() && len(attempts) == 1 && a.needAccessCode.Peek()
+	})
+	if a.password.Peek() != "" {
+		t.Fatalf("password should be cleared after submit")
+	}
+
+	// Submit with access code -> TWO_FACTOR_REQUIRED reveals OTP field & reuses same requestId
+	a.accessCode.Set("gate-pass")
+	tt.Frame()
+	if err := tt.Click("登录并连接"); err != nil {
+		t.Fatalf("click submit 2: %v", err)
+	}
+	waitUntil(t, tt, "second attempt 2fa challenge", func() bool {
+		return !a.busy.Peek() && len(attempts) == 2 && a.needTwofa.Peek() && tt.HasText("该账号需要两步验证，请输入 OTP")
+	})
+	if attempts[1].RequestID != attempts[0].RequestID {
+		t.Fatalf("expected reused requestId %q, got %q", attempts[0].RequestID, attempts[1].RequestID)
+	}
+	if attempts[1].Password != "secret-pass" {
+		t.Fatalf("expected cached password to be reused on second factor")
+	}
+
+	// Submit with OTP + trustDevice -> succeeds and returns to main status view
+	a.twofaCode.Set("123456")
+	a.trustDevice.Set(true)
+	tt.Frame()
+	if err := tt.Click("登录并连接"); err != nil {
+		t.Fatalf("click submit 3: %v", err)
+	}
+	waitUntil(t, tt, "login success returns to main panel", func() bool {
+		return !a.busy.Peek() && !a.showLogin.Peek() && tt.HasText("已连接 · 局域网")
+	})
+	if attempts[2].RequestID != attempts[0].RequestID {
+		t.Fatalf("expected reused requestId %q on 2FA submit, got %q", attempts[0].RequestID, attempts[2].RequestID)
+	}
+	if !attempts[2].TrustDevice {
+		t.Fatalf("expected trustDevice=true on 2FA submit")
+	}
+	if daemon.callCount(client.MethodAuthorizationBegin) != 1 {
+		t.Fatalf("expected exactly 1 authorization-begin call, got %d", daemon.callCount(client.MethodAuthorizationBegin))
+	}
+
+	// Open login manually and cancel -> calls authorization-cancel if pending and returns to main
+	if err := tt.Click("重新登录"); err != nil {
+		t.Fatalf("click reopen login: %v", err)
+	}
+	waitUntil(t, tt, "manual login opened", func() bool {
+		return a.showLogin.Peek()
+	})
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("click cancel: %v", err)
+	}
+	waitUntil(t, tt, "manual login closed", func() bool {
+		return !a.showLogin.Peek()
+	})
+
+	assertCleanTester(t, tt)
+}
+
+type stubRuntime struct {
+	mu     sync.Mutex
+	status model.ClientStatus
+}
+
+func (s *stubRuntime) Status() model.ClientStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status
+}
+func (s *stubRuntime) Diagnose(context.Context) model.ClientDiagnostics {
+	return model.ClientDiagnostics{Status: s.Status(), FNID: "ipc-nas", Username: "tester"}
+}
+func (s *stubRuntime) AdminProxyURL(context.Context) (string, error) { return "", errors.New("unused") }
+func (s *stubRuntime) Authorize(context.Context, string, []client.Cookie) error { return nil }
+func (s *stubRuntime) AuthorizeNative(context.Context, client.NativeCredentials) error { return nil }
+func (s *stubRuntime) Connect(context.Context) error {
+	s.mu.Lock()
+	s.status = model.ClientStatus{State: model.ClientDirect, Path: "ipv6"}
+	s.mu.Unlock()
+	return nil
+}
+func (s *stubRuntime) Disconnect(context.Context) error {
+	s.mu.Lock()
+	s.status = model.ClientStatus{State: model.ClientPaused}
+	s.mu.Unlock()
+	return nil
+}
+func (s *stubRuntime) Retry(context.Context) error  { return nil }
+func (s *stubRuntime) Logout(context.Context) error { return nil }
+func (s *stubRuntime) Forget(context.Context) error { return nil }
+
+func TestRealUnixSocketIPCRoundtrip(t *testing.T) {
+	socketPath := fmt.Sprintf("/tmp/fncpn-mygo-ipc-%d.sock", os.Getpid())
+	_ = os.Remove(socketPath)
+	t.Cleanup(func() { _ = os.Remove(socketPath) })
+	rt := &stubRuntime{status: model.ClientStatus{State: model.ClientPaused}}
+	svc := client.NewWithRuntime(rt)
+
+	srv := &ipc.Server{
+		SocketPath: socketPath,
+		Mode:       0o600,
+		Handler:    svc,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ctx)
+	}()
+
+	// Wait for socket file to appear
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(socketPath); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	c := newIPCDaemonClient(socketPath)
+	var st model.ClientStatus
+	if err := c.Call(ctx, client.MethodStatus, nil, &st); err != nil {
+		t.Fatalf("MethodStatus over unix socket: %v", err)
+	}
+	if st.State != model.ClientPaused {
+		t.Fatalf("expected PAUSED, got %q", st.State)
+	}
+
+	if err := c.Call(ctx, client.MethodConnect, nil, &st); err != nil {
+		t.Fatalf("MethodConnect over unix socket: %v", err)
+	}
+	if st.State != model.ClientDirect {
+		t.Fatalf("expected DIRECT after connect, got %q", st.State)
+	}
+
+	var diag model.ClientDiagnostics
+	if err := c.Call(ctx, client.MethodDiagnose, nil, &diag); err != nil {
+		t.Fatalf("MethodDiagnose over unix socket: %v", err)
+	}
+	if diag.FNID != "ipc-nas" || diag.Username != "tester" {
+		t.Fatalf("unexpected diagnostics: %+v", diag)
+	}
+
+	cancel()
+	select {
+	case <-errCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("ipc server did not stop on cancel")
 	}
 }
+
+func TestLiveDaemonStatusReadOnly(t *testing.T) {
+	if os.Getenv("FNCPN_LIVE_PROBE") != "1" {
+		t.Skip("set FNCPN_LIVE_PROBE=1 to probe local running daemon (read-only)")
+	}
+	c := newIPCDaemonClient("")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var st model.ClientStatus
+	if err := c.Call(ctx, client.MethodStatus, nil, &st); err != nil {
+		t.Fatalf("live MethodStatus (%s): %v", c.socketPath, err)
+	}
+	t.Logf("live daemon status: state=%s path=%s iface=%s mtu=%d dns=%s",
+		st.State, st.Path, st.Interface, st.MTU, st.DNS.State)
+
+	var watch client.StatusWatchResult
+	if err := c.Call(ctx, client.MethodWatchStatus, client.StatusWatchRequest{After: 0}, &watch); err != nil {
+		t.Fatalf("live MethodWatchStatus(after=0): %v", err)
+	}
+	t.Logf("live daemon watch: generation=%d changed=%v state=%s",
+		watch.Generation, watch.Changed, watch.Status.State)
+}
+

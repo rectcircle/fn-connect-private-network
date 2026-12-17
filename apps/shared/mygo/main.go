@@ -10,34 +10,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/rectcircle/fn-connect-private-network/internal/client"
-	"github.com/rectcircle/fn-connect-private-network/internal/model"
+	"github.com/rectcircle/fn-connect-private-network/internal/version"
 )
-
-// app holds the minimal MyGo Phase 0 skeleton state, verifying that this
-// standalone module can reuse internal/client, internal/model, localization/,
-// and assets/branding without modifying the root module or internal/.
-type app struct {
-	status  *ui.Signal[model.ClientStatus]
-	method  *ui.Signal[string]
-	catalog map[string]string
-}
-
-func newApp(catalog map[string]string) *app {
-	return &app{
-		status:  ui.NewSignal(model.ClientStatus{}),
-		method:  ui.NewSignal(client.MethodStatus),
-		catalog: catalog,
-	}
-}
-
-func (a *app) tr(zh string) string {
-	if a.catalog != nil {
-		if en, ok := a.catalog[zh]; ok && en != "" {
-			return en
-		}
-	}
-	return zh
-}
 
 func loadLocalizationCatalog(repoRoot string) (map[string]string, error) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot, "localization", "messages.json"))
@@ -56,42 +30,257 @@ func brandingIconPath(repoRoot string) string {
 }
 
 var (
-	page  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24))
-	title = s.Of(s.FontSize(24), s.FontWeight(s.Bold))
-	muted = s.TextColor(s.Palette.TextMuted)
+	pageStyle = s.Of(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Padding(20),
+		s.Gap(14),
+		s.Background(s.Palette.Background),
+	)
+	headerStyle = s.Of(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+	)
+	cardStyle = s.Of(
+		s.Width(s.Fill),
+		s.Padding(16),
+		s.Gap(10),
+		s.Radius(10),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+	)
+	errorBannerStyle = s.Of(
+		s.Width(s.Fill),
+		s.Padding(10, 12),
+		s.Radius(8),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Danger),
+	)
+	titleStyle    = s.Of(s.FontSize(20), s.FontWeight(s.Bold))
+	statusStyle   = s.Of(s.FontSize(18), s.FontWeight(s.Bold))
+	sectionTitle  = s.Of(s.FontSize(15), s.FontWeight(s.Semibold))
+	mutedStyle    = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	dangerStyle   = s.Of(s.FontSize(12), s.TextColor(s.Palette.Danger))
+	kvRowStyle    = s.Of(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8))
+	kvLabelStyle  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	kvValueStyle  = s.Of(s.FontSize(13))
+	fieldColStyle = s.Of(s.Width(s.Fill), s.Gap(4))
+	inputFill     = s.Of(s.Width(s.Fill))
 )
 
 func (a *app) view() {
-	ui.Column().Style(page).Children(func() {
-		ui.Text("FnCPN (MyGo PoC)").Style(title)
-		ui.Text(func() string {
-			st := a.status.Get()
-			if st.State != "" {
-				return string(st.State)
-			}
-			return a.tr("尚未连接")
-		}).Style(muted)
-		ui.Row().Style(s.Gap(10)).Children(func() {
-			ui.PrimaryButton(a.tr("连接")).OnClick(func() {
-				a.method.Set(client.MethodConnect)
+	c := ui.Current()
+	a.start(c)
+	ui.OnCleanup(a.stop)
+
+	ui.Column().Style(pageStyle).Children(func() {
+		// Header bar
+		ui.Row().Style(headerStyle).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text("FnCPN").Style(titleStyle)
+				ui.Text(version.Current).Style(mutedStyle)
 			})
-			ui.Button(a.tr("断开连接")).OnClick(func() {
-				a.method.Set(client.MethodDisconnect)
+			ui.Show(func() bool { return !a.showLogin.Get() }, func() {
+				ui.Button(a.tr("重新登录")).
+					Disabled(func() bool { return a.busy.Get() }).
+					OnClick(func() { a.openLogin(c, false) })
 			})
+		})
+
+		// Daemon error banner (if any)
+		ui.Show(func() bool { return a.daemonError.Get() != "" }, func() {
+			ui.Column().Style(errorBannerStyle).Children(func() {
+				ui.Text(a.daemonError).Style(dangerStyle)
+			})
+		})
+
+		// Main status panel
+		ui.Show(func() bool { return !a.showLogin.Get() }, func() {
+			a.mainPanelView(c)
+		})
+
+		// Native login panel (FNID + credentials + access code / 2FA challenge)
+		ui.Show(func() bool { return a.showLogin.Get() }, func() {
+			a.loginPanelView(c)
 		})
 	})
 }
 
+func (a *app) mainPanelView(c *ui.Context) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		// Status summary card
+		ui.Column().Style(cardStyle).Children(func() {
+			ui.Text(func() string {
+				return a.statusTitle(a.status.Get())
+			}).Style(statusStyle)
+
+			ui.Text(func() string {
+				diag := a.diagnostics.Get()
+				if diag.FNID == "" && diag.Username == "" {
+					return a.tr("尚未配置账号")
+				}
+				if diag.Username != "" && diag.FNID != "" {
+					return diag.Username + " @ " + diag.FNID
+				}
+				if diag.FNID != "" {
+					return diag.FNID
+				}
+				return diag.Username
+			}).Style(mutedStyle)
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				kvRow(a.tr("网络链路"), func() string { return a.pathLabel(a.status.Get().Path) })
+				kvRow(a.tr("隧道地址"), func() string {
+					if v := a.diagnostics.Get().ClientAddress; v != "" {
+						return v
+					}
+					return "—"
+				})
+				kvRow("NAS IP", func() string {
+					if v := a.diagnostics.Get().NASAddress; v != "" {
+						return v
+					}
+					return "—"
+				})
+				kvRow(a.tr("网络接口"), func() string { return formatInterface(a.status.Get()) })
+				kvRow(a.tr("最近握手"), func() string { return formatHandshake(a.status.Get()) })
+				kvRow("DNS", func() string { return formatDNS(a.status.Get()) })
+			})
+
+			ui.Show(func() bool { return a.status.Get().LastError != nil }, func() {
+				ui.Text(func() string {
+					if err := a.status.Get().LastError; err != nil {
+						return describeError(err, a.tr)
+					}
+					return ""
+				}).Style(dangerStyle)
+			})
+		})
+
+		// Action buttons row
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.PrimaryButton(func() string {
+				return a.primaryActionLabel(a.status.Get())
+			}).Disabled(func() bool {
+				return a.busy.Get() || !a.daemonReachable.Get()
+			}).OnClick(func() {
+				a.primaryAction(c)
+			})
+
+			ui.Button(a.tr("重新检测")).
+				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
+				OnClick(func() { a.runCommand(c, client.MethodRetry) })
+
+			ui.Button(a.tr("刷新")).
+				Disabled(func() bool { return a.busy.Get() }).
+				OnClick(func() { a.refresh(c) })
+		})
+	})
+}
+
+func (a *app) loginPanelView(c *ui.Context) {
+	ui.Column().Style(cardStyle).Children(func() {
+		ui.Text(a.tr("登录并连接")).Style(sectionTitle)
+
+		ui.Show(func() bool { return a.loginMessage.Get() != "" }, func() {
+			ui.Text(a.loginMessage).Style(dangerStyle)
+		})
+
+		ui.Column().Style(fieldColStyle).Children(func() {
+			ui.Text("FN Connect ID").Style(kvLabelStyle)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.TextInput(a.fnID).
+					Placeholder(a.tr("例如 home-nas")).
+					Label("FN Connect ID").
+					Style(s.Grow(1))
+				ui.Button(a.tr("检测访问码")).
+					Disabled(func() bool { return a.busy.Get() || a.detectingAccessCode.Get() }).
+					OnClick(func() { a.detectAccessCodeAction(c) })
+			})
+		})
+
+		ui.Column().Style(fieldColStyle).Children(func() {
+			ui.Text(a.tr("用户名")).Style(kvLabelStyle)
+			ui.TextInput(a.username).
+				Placeholder(a.tr("fnOS 用户名")).
+				Label(a.tr("用户名")).
+				Style(inputFill)
+		})
+
+		ui.Column().Style(fieldColStyle).Children(func() {
+			ui.Text(a.tr("密码")).Style(kvLabelStyle)
+			ui.TextInput(a.password).
+				Password(true).
+				Placeholder(a.tr("fnOS 密码")).
+				OnSubmit(func() { a.submitLogin(c) }).
+				Label(a.tr("密码")).
+				Style(inputFill)
+		})
+
+		// Conditional Access Code input
+		ui.Show(func() bool { return a.needAccessCode.Get() }, func() {
+			ui.Column().Style(fieldColStyle).Children(func() {
+				ui.Text(a.tr("访问码")).Style(kvLabelStyle)
+				ui.TextInput(a.accessCode).
+					Password(true).
+					Placeholder(a.tr("fnOS 访问码")).
+					OnSubmit(func() { a.submitLogin(c) }).
+					Label(a.tr("访问码")).
+					Style(inputFill)
+			})
+		})
+
+		// Conditional 2FA OTP + Trust Device
+		ui.Show(func() bool { return a.needTwofa.Get() }, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Column().Style(fieldColStyle).Children(func() {
+					ui.Text(a.tr("验证码")).Style(kvLabelStyle)
+					ui.TextInput(a.twofaCode).
+						Placeholder(a.tr("6 位 OTP")).
+						OnSubmit(func() { a.submitLogin(c) }).
+						Label(a.tr("验证码")).
+						Style(inputFill)
+				})
+				ui.Checkbox(a.trustDevice, a.tr("信任此设备"))
+			})
+		})
+
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.PrimaryButton(a.tr("登录并连接")).
+				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
+				OnClick(func() { a.submitLogin(c) })
+
+			ui.Button(a.tr("取消")).
+				Disabled(func() bool { return a.busy.Get() }).
+				OnClick(func() { a.cancelLogin(c) })
+		})
+	})
+}
+
+func kvRow(label string, value func() string) {
+	ui.Row().Style(kvRowStyle).Children(func() {
+		ui.Text(label).Style(kvLabelStyle)
+		ui.Text(value).Style(kvValueStyle)
+	})
+}
+
 func main() {
-	catalog, _ := loadLocalizationCatalog(filepath.Join("..", "..", ".."))
-	a := newApp(catalog)
+	// Default to Chinese UI; set FNCPN_LANG=en to load localization/messages.json.
+	var catalog map[string]string
+	if os.Getenv("FNCPN_LANG") == "en" {
+		catalog, _ = loadLocalizationCatalog(filepath.Join("..", "..", ".."))
+	}
+	a := newApp(catalog, newIPCDaemonClient(""))
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:     "FnCPN",
-			Width:     480,
-			Height:    360,
-			MinWidth:  320,
-			MinHeight: 280,
+			Width:     520,
+			Height:    480,
+			MinWidth:  380,
+			MinHeight: 360,
 			StateKey:  "main",
 			Content:   ui.View(a.view),
 		})

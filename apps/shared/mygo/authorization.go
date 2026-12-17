@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"sync"
+
+	"github.com/rectcircle/fn-connect-private-network/internal/client"
+	"github.com/rectcircle/fn-connect-private-network/internal/model"
+)
+
+// authorizationFlow tracks a single pending native authorization request so
+// additional factors (access code / 2FA OTP) reuse the same requestId instead
+// of starting a new login session. Mirrors apps/shared/fyne/authorization.go.
+type authorizationFlow struct {
+	mu          sync.Mutex
+	id          string
+	fnID        string
+	credentials client.NativeAuthorization
+}
+
+func (f *authorizationFlow) submit(ctx context.Context, backend daemonClient, input client.NativeAuthorization) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	fnID, err := client.NormalizeFNID(input.FNID)
+	if err != nil {
+		return err
+	}
+	if f.id != "" && f.fnID != fnID {
+		if err := backend.Call(ctx, client.MethodAuthorizationCancel, client.AuthorizationCancelRequest{RequestID: f.id}, nil); err != nil {
+			return err
+		}
+		f.id = ""
+		f.fnID = ""
+		f.credentials = client.NativeAuthorization{}
+	}
+	if f.id == "" {
+		var pending client.AuthorizationResult
+		if err := backend.Call(ctx, client.MethodAuthorizationBegin, client.AuthorizationRequest{FNID: fnID}, &pending); err != nil {
+			return err
+		}
+		if pending.RequestID == "" {
+			return model.NewError(model.ErrorProtocol, "authorization request ID is empty", false)
+		}
+		f.id = pending.RequestID
+		f.fnID = fnID
+	}
+
+	input.RequestID = f.id
+	input.FNID = fnID
+	input.Username = strings.TrimSpace(input.Username)
+	input.TwofaCode = strings.TrimSpace(input.TwofaCode)
+	if input.Username == "" {
+		input.Username = f.credentials.Username
+	}
+	if input.Password == "" {
+		input.Password = f.credentials.Password
+	}
+	if input.AccessCode == "" {
+		input.AccessCode = f.credentials.AccessCode
+	}
+
+	err = backend.Call(ctx, client.MethodAuthorizeNative, input, nil)
+	if client.RequiresAdditionalCredential(err) {
+		input.TwofaCode = ""
+		f.credentials = input
+		return err
+	}
+	f.id = ""
+	f.fnID = ""
+	f.credentials = client.NativeAuthorization{}
+	return err
+}
+
+func (f *authorizationFlow) cancel(ctx context.Context, backend daemonClient) error {
+	f.mu.Lock()
+	id := f.id
+	f.id = ""
+	f.fnID = ""
+	f.credentials = client.NativeAuthorization{}
+	f.mu.Unlock()
+
+	if id == "" || backend == nil {
+		return nil
+	}
+	return backend.Call(ctx, client.MethodAuthorizationCancel, client.AuthorizationCancelRequest{RequestID: id}, nil)
+}
+
+func (f *authorizationFlow) hasPending() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.id != ""
+}
+
+func detectAccessCode(ctx context.Context, backend daemonClient, rawFNID string) (bool, error) {
+	fnID, err := client.NormalizeFNID(rawFNID)
+	if err != nil {
+		return false, err
+	}
+	var status client.AccessCodeStatus
+	if err := backend.Call(ctx, client.MethodDetectAccessCode, client.AccessCodeRequest{FNID: fnID}, &status); err != nil {
+		return false, err
+	}
+	return status.Required, nil
+}
+
+// classifyAuthFactor mirrors apps/shared/wails/frontend/src/presentation.js
+// factorMessages and maps daemon RemoteCode to UI hints.
+func classifyAuthFactor(err error, tr func(string) string) (message string, needAccessCode bool, needTwofa bool) {
+	if err == nil {
+		return "", false, false
+	}
+	failure := model.AsError(err)
+	if failure == nil {
+		return err.Error(), false, false
+	}
+	switch failure.RemoteCode {
+	case "ACCESS_CODE_REQUIRED":
+		return tr("该 NAS 开启了访问码，请输入访问码"), true, false
+	case "ACCESS_CODE_INVALID":
+		return tr("访问码不正确，请重试"), true, false
+	case "ACCESS_CODE_RATE_LIMITED":
+		return tr("访问码尝试次数过多，请稍后重试"), true, false
+	case "TWO_FACTOR_REQUIRED":
+		return tr("该账号需要两步验证，请输入 OTP"), false, true
+	case "TWO_FACTOR_CODE_INVALID":
+		return tr("OTP 不正确，请重试"), false, true
+	case "TWO_FACTOR_SETUP_REQUIRED":
+		return tr("该账号要求两步验证，请先在 fnOS 网页端完成绑定"), false, true
+	}
+	if failure.Operation == "native_session.connect" && (failure.Code == model.ErrorUnavailable || failure.Code == model.ErrorTimeout) {
+		return tr("服务不可用。请检查网络连接、NAS 上的 FN Connect 是否已启用，以及 FN Connect ID 是否正确。"), false, false
+	}
+	return describeError(err, tr), false, false
+}
+
+func describeError(err error, tr func(string) string) string {
+	if err == nil {
+		return ""
+	}
+	failure := model.AsError(err)
+	if failure == nil {
+		return err.Error()
+	}
+	if failure.Code == model.ErrorUnavailable && strings.HasPrefix(failure.Operation, "ipc.") {
+		return tr("客户端服务不可用")
+	}
+	if failure.Detail != "" && failure.Message != "" {
+		return failure.Message + " (" + failure.Detail + ")"
+	}
+	if failure.Message != "" {
+		return failure.Message
+	}
+	return string(failure.Code)
+}

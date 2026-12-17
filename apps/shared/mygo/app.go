@@ -1,0 +1,640 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/rectcircle/fn-connect-private-network/internal/client"
+	"github.com/rectcircle/fn-connect-private-network/internal/model"
+)
+
+type app struct {
+	backend         daemonClient
+	catalog         map[string]string
+	watchRetryDelay time.Duration
+
+	mu        sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	started   bool
+	readMu    sync.Mutex
+	authFlow  authorizationFlow
+	detectGen uint64
+
+	// Main status & diagnostics state.
+	status          *ui.Signal[model.ClientStatus]
+	diagnostics     *ui.Signal[model.ClientDiagnostics]
+	statusLoaded    *ui.Signal[bool]
+	daemonReachable *ui.Signal[bool]
+	daemonError     *ui.Signal[string]
+	busy            *ui.Signal[bool]
+	lastAction      *ui.Signal[string]
+
+	// Native login & challenge state.
+	showLogin           *ui.Signal[bool]
+	manualLogin         *ui.Signal[bool]
+	loginRequired       *ui.Signal[bool]
+	fnID                *ui.Signal[string]
+	username            *ui.Signal[string]
+	password            *ui.Signal[string]
+	accessCode          *ui.Signal[string]
+	twofaCode           *ui.Signal[string]
+	trustDevice         *ui.Signal[bool]
+	needAccessCode      *ui.Signal[bool]
+	needTwofa           *ui.Signal[bool]
+	loginMessage        *ui.Signal[string]
+	detectingAccessCode *ui.Signal[bool]
+}
+
+func newApp(catalog map[string]string, backend daemonClient) *app {
+	if backend == nil {
+		backend = newIPCDaemonClient("")
+	}
+	return &app{
+		backend:         backend,
+		catalog:         catalog,
+		watchRetryDelay: 2 * time.Second,
+		status:          ui.NewSignalFunc(model.ClientStatus{}, clientStatusEqual),
+		diagnostics:     ui.NewSignalFunc(model.ClientDiagnostics{}, clientDiagnosticsEqual),
+		statusLoaded:    ui.NewSignal(false),
+		daemonReachable: ui.NewSignal(true),
+		daemonError:     ui.NewSignal(""),
+		busy:            ui.NewSignal(false),
+		lastAction:      ui.NewSignal(""),
+
+		showLogin:           ui.NewSignal(false),
+		manualLogin:         ui.NewSignal(false),
+		loginRequired:       ui.NewSignal(false),
+		fnID:                ui.NewSignal(""),
+		username:            ui.NewSignal(""),
+		password:            ui.NewSignal(""),
+		accessCode:          ui.NewSignal(""),
+		twofaCode:           ui.NewSignal(""),
+		trustDevice:         ui.NewSignal(false),
+		needAccessCode:      ui.NewSignal(false),
+		needTwofa:           ui.NewSignal(false),
+		loginMessage:        ui.NewSignal(""),
+		detectingAccessCode: ui.NewSignal(false),
+	}
+}
+
+func (a *app) tr(zh string) string {
+	if a.catalog != nil {
+		if en, ok := a.catalog[zh]; ok && en != "" {
+			return en
+		}
+	}
+	return zh
+}
+
+func (a *app) start(c *ui.Context) {
+	a.mu.Lock()
+	if a.started {
+		a.mu.Unlock()
+		return
+	}
+	a.ctx, a.cancel = context.WithCancel(context.Background())
+	a.started = true
+	ctx := a.ctx
+	a.mu.Unlock()
+
+	go a.refreshAsync(ctx, c)
+	go a.watchLoop(ctx, c)
+}
+
+func (a *app) stop() {
+	a.mu.Lock()
+	cancel := a.cancel
+	a.started = false
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if a.authFlow.hasPending() {
+		go func() {
+			ctx, stop := context.WithTimeout(context.Background(), time.Second)
+			defer stop()
+			_ = a.authFlow.cancel(ctx, a.backend)
+		}()
+	}
+}
+
+func (a *app) baseContext() context.Context {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (a *app) watchLoop(ctx context.Context, c *ui.Context) {
+	var generation uint64
+	for ctx.Err() == nil {
+		var result client.StatusWatchResult
+		err := a.backend.Call(ctx, client.MethodWatchStatus, client.StatusWatchRequest{After: generation}, &result)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			generation = result.Generation
+			st := result.Status
+			c.Post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				a.applyStatus(st)
+			})
+			a.readDiagnosticsAsync(ctx, c)
+			continue
+		}
+		generation = 0
+		errMsg := describeError(err, a.tr)
+		c.Post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.daemonReachable.Set(false)
+			a.daemonError.Set(errMsg)
+		})
+		delay := a.watchRetryDelay
+		if delay <= 0 {
+			delay = 2 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (a *app) refresh(c *ui.Context) {
+	ctx := a.baseContext()
+	go a.refreshAsync(ctx, c)
+}
+
+func (a *app) refreshAsync(ctx context.Context, c *ui.Context) {
+	if !a.readMu.TryLock() {
+		return
+	}
+	defer a.readMu.Unlock()
+
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	var status model.ClientStatus
+	if err := a.backend.Call(callCtx, client.MethodStatus, nil, &status); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		errMsg := describeError(err, a.tr)
+		c.Post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.daemonReachable.Set(false)
+			a.daemonError.Set(errMsg)
+		})
+		return
+	}
+
+	var report model.ClientDiagnostics
+	hasReport := a.backend.Call(callCtx, client.MethodDiagnose, nil, &report) == nil
+	if hasReport && report.Status.State != "" {
+		status = report.Status
+	}
+
+	c.Post(func() {
+		if ctx.Err() != nil {
+			return
+		}
+		a.applyStatus(status)
+		if hasReport {
+			a.diagnostics.Set(report)
+		}
+	})
+}
+
+func (a *app) readDiagnosticsAsync(ctx context.Context, c *ui.Context) {
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var report model.ClientDiagnostics
+	if err := a.backend.Call(callCtx, client.MethodDiagnose, nil, &report); err != nil {
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	c.Post(func() {
+		if ctx.Err() != nil {
+			return
+		}
+		a.diagnostics.Set(report)
+	})
+}
+
+// applyStatus updates UI signals from a daemon status snapshot on the main thread.
+func (a *app) applyStatus(st model.ClientStatus) {
+	a.status.Set(st)
+	a.statusLoaded.Set(true)
+	a.daemonReachable.Set(true)
+	a.daemonError.Set("")
+
+	if needsLoginState(st.State) {
+		a.loginRequired.Set(true)
+		if !a.showLogin.Peek() {
+			a.prefillLoginFromDiagnostics(false)
+			a.showLogin.Set(true)
+		}
+	} else if a.showLogin.Peek() && !a.manualLogin.Peek() && !a.loginRequired.Peek() && st.State != model.ClientAuthorizing {
+		a.showLogin.Set(false)
+	}
+}
+
+func (a *app) prefillLoginFromDiagnostics(clear bool) {
+	if clear {
+		a.fnID.Set("")
+		a.username.Set("")
+		return
+	}
+	diag := a.diagnostics.Peek()
+	if a.fnID.Peek() == "" && diag.FNID != "" {
+		a.fnID.Set(diag.FNID)
+	}
+	if a.username.Peek() == "" && diag.Username != "" {
+		a.username.Set(diag.Username)
+	}
+}
+
+func (a *app) runCommand(c *ui.Context, method string) {
+	if a.busy.Peek() {
+		return
+	}
+	a.busy.Set(true)
+	a.lastAction.Set(method)
+	a.daemonError.Set("")
+	ctx := a.baseContext()
+
+	go func() {
+		var status model.ClientStatus
+		err := a.backend.Call(ctx, method, nil, &status)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			errMsg := describeError(err, a.tr)
+			c.Post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				a.busy.Set(false)
+				a.daemonError.Set(errMsg)
+			})
+			return
+		}
+		c.Post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.busy.Set(false)
+			if status.State != "" {
+				a.applyStatus(status)
+			}
+		})
+		a.refreshAsync(ctx, c)
+	}()
+}
+
+func (a *app) primaryAction(c *ui.Context) {
+	st := a.status.Peek()
+	if st.LocalNetworkWaiting {
+		a.runCommand(c, client.MethodContinueRemote)
+		return
+	}
+	if isConnectedState(st.State) {
+		a.runCommand(c, client.MethodDisconnect)
+		return
+	}
+	if needsLoginState(st.State) {
+		a.openLogin(c, false)
+		return
+	}
+	a.runCommand(c, client.MethodConnect)
+}
+
+func (a *app) openLogin(c *ui.Context, clearFields bool) {
+	if a.busy.Peek() {
+		return
+	}
+	a.manualLogin.Set(!a.loginRequired.Peek() && !needsLoginState(a.status.Peek().State))
+	a.prefillLoginFromDiagnostics(clearFields)
+	a.password.Set("")
+	a.accessCode.Set("")
+	a.twofaCode.Set("")
+	a.trustDevice.Set(false)
+	a.needAccessCode.Set(false)
+	a.needTwofa.Set(false)
+	a.loginMessage.Set("")
+	a.showLogin.Set(true)
+
+	if a.authFlow.hasPending() {
+		ctx := a.baseContext()
+		go func() {
+			_ = a.authFlow.cancel(ctx, a.backend)
+		}()
+	}
+}
+
+func (a *app) detectAccessCodeAction(c *ui.Context) {
+	rawFNID := strings.TrimSpace(a.fnID.Peek())
+	if rawFNID == "" {
+		a.loginMessage.Set(a.tr("请输入 FN Connect ID"))
+		return
+	}
+	a.mu.Lock()
+	a.detectGen++
+	gen := a.detectGen
+	a.mu.Unlock()
+
+	a.detectingAccessCode.Set(true)
+	a.loginMessage.Set("")
+	ctx := a.baseContext()
+
+	go func() {
+		required, err := detectAccessCode(ctx, a.backend, rawFNID)
+		if ctx.Err() != nil {
+			return
+		}
+		a.mu.Lock()
+		stale := gen != a.detectGen
+		a.mu.Unlock()
+		if stale {
+			return
+		}
+		c.Post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.detectingAccessCode.Set(false)
+			if err != nil {
+				a.loginMessage.Set(describeError(err, a.tr))
+				return
+			}
+			a.needAccessCode.Set(required)
+			if required {
+				a.loginMessage.Set(a.tr("该 NAS 开启了访问码，请输入访问码"))
+			} else {
+				a.loginMessage.Set(a.tr("无需访问码"))
+			}
+		})
+	}()
+}
+
+func (a *app) submitLogin(c *ui.Context) {
+	if a.busy.Peek() {
+		return
+	}
+	input := client.NativeAuthorization{
+		FNID:        strings.TrimSpace(a.fnID.Peek()),
+		Username:    strings.TrimSpace(a.username.Peek()),
+		Password:    a.password.Peek(),
+		AccessCode:  a.accessCode.Peek(),
+		TwofaCode:   strings.TrimSpace(a.twofaCode.Peek()),
+		TrustDevice: a.trustDevice.Peek(),
+	}
+	if input.FNID == "" {
+		a.loginMessage.Set(a.tr("请输入 FN Connect ID"))
+		return
+	}
+	if !a.authFlow.hasPending() && (input.Username == "" || input.Password == "") {
+		a.loginMessage.Set(a.tr("请输入用户名和密码"))
+		return
+	}
+
+	// Clear sensitive fields on submission, matching apps/shared/fyne/view.go.
+	a.password.Set("")
+	a.accessCode.Set("")
+	a.twofaCode.Set("")
+	a.busy.Set(true)
+	a.loginMessage.Set("")
+	a.lastAction.Set(client.MethodAuthorizeNative)
+	ctx := a.baseContext()
+
+	go func() {
+		err := a.authFlow.submit(ctx, a.backend, input)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			msg, needAccess, needOTP := classifyAuthFactor(err, a.tr)
+			c.Post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				a.busy.Set(false)
+				if needAccess {
+					a.needAccessCode.Set(true)
+				}
+				if needOTP {
+					a.needTwofa.Set(true)
+				}
+				a.loginMessage.Set(msg)
+			})
+			return
+		}
+		c.Post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.busy.Set(false)
+			a.loginRequired.Set(false)
+			a.manualLogin.Set(false)
+			a.needAccessCode.Set(false)
+			a.needTwofa.Set(false)
+			a.loginMessage.Set("")
+			a.showLogin.Set(false)
+		})
+		a.refreshAsync(ctx, c)
+	}()
+}
+
+func (a *app) cancelLogin(c *ui.Context) {
+	if a.busy.Peek() {
+		return
+	}
+	a.needAccessCode.Set(false)
+	a.needTwofa.Set(false)
+	a.loginMessage.Set("")
+	a.password.Set("")
+	a.accessCode.Set("")
+	a.twofaCode.Set("")
+
+	if a.authFlow.hasPending() {
+		ctx := a.baseContext()
+		go func() {
+			_ = a.authFlow.cancel(ctx, a.backend)
+		}()
+	}
+	if !a.loginRequired.Peek() && !needsLoginState(a.status.Peek().State) {
+		a.manualLogin.Set(false)
+		a.showLogin.Set(false)
+	}
+}
+
+func isConnectedState(state model.ClientState) bool {
+	switch state {
+	case model.ClientLocal, model.ClientDirect, model.ClientRelay, model.ClientReconnecting, model.ClientProbing:
+		return true
+	default:
+		return false
+	}
+}
+
+func needsLoginState(state model.ClientState) bool {
+	return state == model.ClientUnconfigured || state == model.ClientAuthRequired
+}
+
+func (a *app) statusTitle(st model.ClientStatus) string {
+	if !a.daemonReachable.Get() {
+		return a.tr("客户端服务不可用")
+	}
+	switch st.State {
+	case "":
+		return a.tr("尚未连接")
+	case model.ClientUnconfigured:
+		return a.tr("尚未设置")
+	case model.ClientAuthRequired:
+		return a.tr("需要登录")
+	case model.ClientAuthorizing:
+		return a.tr("正在授权")
+	case model.ClientProbing:
+		return a.tr("正在检测")
+	case model.ClientPaused:
+		return a.tr("已断开连接")
+	case model.ClientLocal:
+		return a.tr("已连接 · 局域网")
+	case model.ClientDirect:
+		return a.tr("已连接 · IPv6 直连")
+	case model.ClientRelay:
+		if st.Path == "cloudflare" {
+			return a.tr("Cloudflare 隧道")
+		}
+		return a.tr("已连接 · FN Connect 中继")
+	case model.ClientReconnecting:
+		return a.tr("正在恢复连接")
+	case model.ClientServerUnavailable:
+		return a.tr("服务端不可用")
+	case model.ClientError:
+		return a.tr("连接异常")
+	default:
+		return string(st.State)
+	}
+}
+
+func (a *app) primaryActionLabel(st model.ClientStatus) string {
+	if st.LocalNetworkWaiting {
+		return a.tr("继续远程连接")
+	}
+	if isConnectedState(st.State) {
+		return a.tr("断开连接")
+	}
+	if needsLoginState(st.State) {
+		return a.tr("重新登录")
+	}
+	return a.tr("连接")
+}
+
+func (a *app) pathLabel(path string) string {
+	switch path {
+	case "ipv6":
+		return a.tr("IPv6 直连")
+	case "fn-connect":
+		return a.tr("FN Connect 中继")
+	case "cloudflare":
+		return a.tr("Cloudflare 隧道")
+	case "local":
+		return a.tr("局域网直达")
+	case "":
+		return "—"
+	default:
+		return path
+	}
+}
+
+func formatInterface(st model.ClientStatus) string {
+	if st.Interface == "" {
+		return "—"
+	}
+	if st.MTU > 0 {
+		return fmt.Sprintf("%s · MTU %d", st.Interface, st.MTU)
+	}
+	return st.Interface
+}
+
+func formatHandshake(st model.ClientStatus) string {
+	if st.LastHandshake == nil {
+		return "—"
+	}
+	return st.LastHandshake.Local().Format("15:04:05")
+}
+
+func formatDNS(st model.ClientStatus) string {
+	if st.DNS.State == "" && st.DNS.Suffix == "" {
+		return "—"
+	}
+	if st.DNS.Suffix != "" {
+		return st.DNS.State + " · " + st.DNS.Suffix
+	}
+	return st.DNS.State
+}
+
+func clientStatusEqual(a, b model.ClientStatus) bool {
+	if a.State != b.State ||
+		a.Path != b.Path ||
+		a.Interface != b.Interface ||
+		a.MTU != b.MTU ||
+		a.LocalNetworkWaiting != b.LocalNetworkWaiting ||
+		a.LocalNetworkAccess != b.LocalNetworkAccess ||
+		a.DNS.State != b.DNS.State ||
+		a.DNS.Suffix != b.DNS.Suffix {
+		return false
+	}
+	if !timePtrEqual(a.LastHandshake, b.LastHandshake) {
+		return false
+	}
+	if !modelErrorEqual(a.LastError, b.LastError) || !modelErrorEqual(a.DNS.LastError, b.DNS.LastError) {
+		return false
+	}
+	return true
+}
+
+func clientDiagnosticsEqual(a, b model.ClientDiagnostics) bool {
+	return a.FNID == b.FNID &&
+		a.Username == b.Username &&
+		a.ClientAddress == b.ClientAddress &&
+		a.NASAddress == b.NASAddress &&
+		a.PrivilegedAvailable == b.PrivilegedAvailable &&
+		a.PrivilegedActive == b.PrivilegedActive &&
+		a.Direct.EqualTo(b.Direct) &&
+		clientStatusEqual(a.Status, b.Status)
+}
+
+func timePtrEqual(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+func modelErrorEqual(a, b *model.Error) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Code == b.Code && a.Message == b.Message && a.Detail == b.Detail && a.RemoteCode == b.RemoteCode
+}
