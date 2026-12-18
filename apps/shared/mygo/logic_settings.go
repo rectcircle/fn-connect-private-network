@@ -247,36 +247,149 @@ func entryModeLabel(mode string, tr func(string) string) string {
 	}
 }
 
+// Speedtest 18-stage localization & stage-specific metric helpers
+// (aligned with apps/macos/FnCPNApp.swift SpeedTestCanvas).
+
+const defaultSpeedTestWindowMS = 8000.0
+
+func speedTestStageLabel(stage string, tr func(string) string) string {
+	key := ""
+	switch strings.TrimSpace(stage) {
+	case "", "idle":
+		key = "选择链路开始测速"
+	case "preparing":
+		key = "准备测试"
+	case "checking":
+		key = "检查链路条件"
+	case "failed":
+		key = "测试失败"
+	case "queued":
+		key = "等待连接任务"
+	case "connecting":
+		key = "正在建立真实链路"
+	case "verifying":
+		key = "正在验证 NAS"
+	case "latency":
+		key = "正在测试延迟"
+	case "download":
+		key = "正在测试下载"
+	case "upload":
+		key = "正在测试上传"
+	case "upload-warmup":
+		key = "正在预热上传"
+	case "upload-waiting":
+		key = "等待 NAS 接收数据"
+	case "upload-confirming":
+		key = "等待 NAS 完成确认"
+	case "upload-complete":
+		key = "上传完成"
+	case "restoring":
+		key = "正在恢复正常选路"
+	case "completed", "complete":
+		key = "测速完成"
+	case "canceled":
+		key = "测速已取消"
+	case "canceling":
+		key = "正在取消"
+	default:
+		return stage
+	}
+	if tr != nil {
+		return tr(key)
+	}
+	return key
+}
+
+func speedTestStageMetric(st client.SpeedTestStatus) string {
+	switch strings.TrimSpace(st.Stage) {
+	case "latency":
+		return fmt.Sprintf("%.1f ms", st.RTTMS)
+	case "download", "upload", "upload-complete":
+		return fmt.Sprintf("%.2f Mbps", st.Mbps)
+	case "upload-warmup", "upload-waiting", "upload-confirming":
+		return ""
+	default:
+		return ""
+	}
+}
+
+func isSameSpeedTestStageFamily(oldStage, newStage string) bool {
+	if oldStage == newStage {
+		return true
+	}
+	return strings.HasPrefix(oldStage, "upload") && strings.HasPrefix(newStage, "upload")
+}
+
 // Throughput point history for real-time speedtest canvas rendering.
 
 type throughputPoint struct {
-	Elapsed float64
-	Mbps    float64
+	ElapsedMS float64
+	Mbps      float64
 }
 
 type throughputBuffer struct {
-	mu     sync.Mutex
-	points []throughputPoint
+	mu        sync.Mutex
+	points    []throughputPoint
+	lastSeq   uint64
+	hasSeq    bool
+	lastLink  string
+	lastStage string
 }
 
 func (b *throughputBuffer) reset() {
 	b.mu.Lock()
 	b.points = nil
+	b.lastSeq = 0
+	b.hasSeq = false
+	b.lastLink = ""
+	b.lastStage = ""
 	b.mu.Unlock()
 }
 
-func (b *throughputBuffer) append(elapsedSec, mbps float64) []throughputPoint {
+// record updates the sliding-window throughput buffer from a live SpeedTestStatus
+// frame: resets on link or stage-family transitions (keeping upload* continuous),
+// deduplicates by Sequence, ignores non-throughput stages, and trims to
+// TargetSampleMS (default 8000ms) while retaining one anchor point at/before
+// cutoff for left-boundary linear interpolation.
+func (b *throughputBuffer) record(st client.SpeedTestStatus) []throughputPoint {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if elapsedSec < 0 {
-		elapsedSec = 0
+
+	if (b.lastStage != "" && !isSameSpeedTestStageFamily(b.lastStage, st.Stage)) ||
+		(b.lastLink != "" && b.lastLink != st.Link) {
+		b.points = nil
 	}
-	if mbps < 0 {
-		mbps = 0
+	b.lastLink = st.Link
+	b.lastStage = st.Stage
+
+	if st.Sequence > 0 && b.hasSeq && st.Sequence == b.lastSeq {
+		return slices.Clone(b.points)
 	}
-	b.points = append(b.points, throughputPoint{Elapsed: elapsedSec, Mbps: mbps})
-	if len(b.points) > 120 {
-		b.points = b.points[len(b.points)-120:]
+	if st.Sequence > 0 {
+		b.lastSeq = st.Sequence
+		b.hasSeq = true
+	}
+
+	if st.Stage == "download" || st.Stage == "upload" {
+		elapsed := float64(st.SampleElapsedMS)
+		if elapsed > 0 && (len(b.points) == 0 || elapsed > b.points[len(b.points)-1].ElapsedMS) {
+			mbps := st.Mbps
+			if mbps < 0 {
+				mbps = 0
+			}
+			b.points = append(b.points, throughputPoint{ElapsedMS: elapsed, Mbps: mbps})
+			window := float64(st.TargetSampleMS)
+			if window <= 0 {
+				window = defaultSpeedTestWindowMS
+			}
+			cutoff := elapsed - window
+			if cutoff < 0 {
+				cutoff = 0
+			}
+			for len(b.points) > 1 && b.points[1].ElapsedMS <= cutoff {
+				b.points = b.points[1:]
+			}
+		}
 	}
 	return slices.Clone(b.points)
 }
@@ -285,6 +398,41 @@ func (b *throughputBuffer) snapshot() []throughputPoint {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.points)
+}
+
+// windowThroughputPoints returns the sliding window origin, window duration,
+// and points with left-boundary linear interpolation applied when the leading
+// anchor point falls before origin.
+func windowThroughputPoints(pts []throughputPoint, targetSampleMS int64) (originMS, windowMS float64, out []throughputPoint) {
+	windowMS = float64(targetSampleMS)
+	if windowMS <= 0 {
+		windowMS = defaultSpeedTestWindowMS
+	}
+	if len(pts) == 0 {
+		return 0, windowMS, nil
+	}
+	lastElapsed := pts[len(pts)-1].ElapsedMS
+	originMS = lastElapsed - windowMS
+	if originMS < 0 {
+		originMS = 0
+	}
+	out = make([]throughputPoint, 0, len(pts))
+	for i, sample := range pts {
+		elapsed := sample.ElapsedMS
+		rate := sample.Mbps
+		if elapsed < originMS && i+1 < len(pts) {
+			next := pts[i+1]
+			if next.ElapsedMS > elapsed {
+				rate += (next.Mbps - rate) * (originMS - elapsed) / (next.ElapsedMS - elapsed)
+			}
+			elapsed = originMS
+		}
+		if elapsed < originMS {
+			elapsed = originMS
+		}
+		out = append(out, throughputPoint{ElapsedMS: elapsed, Mbps: rate})
+	}
+	return originMS, windowMS, out
 }
 
 // Formatting & diagnostics helpers.
@@ -375,6 +523,36 @@ func formatDiagnosticsJSON(diag model.ClientDiagnostics, opErr string) string {
 		return "{}"
 	}
 	return string(raw)
+}
+
+func formatDiagnosticsSummary(diag model.ClientDiagnostics, opErr string, tr func(string) string) string {
+	var lines []string
+	if diag.Direct.Endpoint != "" {
+		lines = append(lines, "UDP "+diag.Direct.Endpoint)
+	}
+	if diag.Direct.CandidateCount > 0 || diag.Direct.AttemptCount > 0 {
+		tpl := tr("IPv6 候选 {0}，已尝试 {1}")
+		tpl = strings.ReplaceAll(tpl, "{0}", fmt.Sprintf("%d", diag.Direct.CandidateCount))
+		tpl = strings.ReplaceAll(tpl, "{1}", fmt.Sprintf("%d", diag.Direct.AttemptCount))
+		lines = append(lines, tpl)
+	}
+	for _, detail := range diag.ConnectionDetails {
+		if clean := strings.TrimSpace(detail); clean != "" {
+			lines = append(lines, clean)
+		}
+	}
+	if opErr != "" {
+		lines = append(lines, opErr)
+	}
+	for _, e := range diag.Errors {
+		if msg := strings.TrimSpace(e.Message); msg != "" {
+			lines = append(lines, msg)
+		}
+	}
+	if len(lines) == 0 {
+		return tr("无异常")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func isVersionIncompatibleError(err *model.Error) bool {

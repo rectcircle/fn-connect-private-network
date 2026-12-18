@@ -345,16 +345,33 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 					})
 					ui.Text(func() string {
 						st := sc.speedStatus.Get()
-						return fmt.Sprintf("%s · %.1f Mbps · %.1f ms (%.0f%%)", speedTestLinkLabel(st.Link, a.tr), st.Mbps, st.RTTMS, st.Progress*100)
+						stageLabel := speedTestStageLabel(st.Stage, a.tr)
+						metric := speedTestStageMetric(st)
+						linkLabel := speedTestLinkLabel(st.Link, a.tr)
+						switch {
+						case linkLabel != "" && metric != "":
+							return fmt.Sprintf("%s · %s · %s", linkLabel, stageLabel, metric)
+						case linkLabel != "":
+							return fmt.Sprintf("%s · %s", linkLabel, stageLabel)
+						case metric != "":
+							return fmt.Sprintf("%s · %s", stageLabel, metric)
+						default:
+							return stageLabel
+						}
 					}).Style(styleCaption)
 				})
 			})
 
-			cv := ui.NewCanvas(480, 184)
-			sc.mu.Lock()
-			sc.speedCanvas = cv
-			sc.mu.Unlock()
-			ui.Image(cv.Bitmap()).Style(s.Width(s.Fill), s.Height(184))
+			canvasBox := ui.Box().
+				Style(s.Width(s.Fill), s.Height(184), s.Radius(12)).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					paintSpeedTestCanvas(p, r, sc.speedAnimSnapshot(), a.trPeek)
+				})
+			ui.Effect(func() {
+				_ = sc.speedStatus.Get()
+				_ = a.lang.Get()
+				canvasBox.Repaint()
+			})
 
 			// 4-column Results Table
 			ui.Show(func() bool { return len(sc.speedStatus.Get().Results) > 0 }, func() {

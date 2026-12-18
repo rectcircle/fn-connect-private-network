@@ -24,7 +24,13 @@ type settingsController struct {
 	optimizeCancel context.CancelFunc
 	speedCancel    context.CancelFunc
 	points         throughputBuffer
-	speedCanvas    *ui.Canvas
+	animEchoSent   uint64
+	animEchoRecv   uint64
+	animPingAt     time.Time
+	animPongAt     time.Time
+	animLink       string
+	animStage      string
+	animEpoch      time.Time
 
 	// Navigation & general settings
 	activeTab    *ui.Signal[string] // "general" or "network"
@@ -471,25 +477,28 @@ func (sc *settingsController) startOptimizeCloudflare(c *ui.Context, smart bool)
 	if sc.cfOptimizing.Peek() {
 		return
 	}
-	kind := "cloudflare"
-	if smart {
-		kind = "smart-cloudflare"
-	}
+	sc.cfError.Set("")
 	ctx := sc.app.baseContext()
 	go func() {
 		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		preview, err := fetchMeasurementPreview(callCtx, sc.app.backend, kind, "cloudflare")
+		preview, err := fetchMeasurementPreview(callCtx, sc.app.backend, "entry", "")
 		if ctx.Err() != nil {
 			return
 		}
-		if err == nil && preview.Review {
+		if err != nil {
+			sc.post(c, func() {
+				sc.cfError.Set(describeError(err, sc.app.trPeek))
+			})
+			return
+		}
+		if preview.Review || len(preview.Messages) > 0 || preview.Title != "" {
 			sc.post(c, func() {
 				title := preview.Title
 				if title == "" {
 					title = sc.app.trPeek("确认开始优选")
 				}
-				msg := strings.Join(preview.Messages, "\n")
+				msg := strings.Join(preview.Messages, "\n\n")
 				sc.openConfirm(title, msg, func() {
 					sc.runOptimizeCloudflare(c, smart)
 				})
@@ -567,31 +576,106 @@ func (sc *settingsController) startSpeedTest(c *ui.Context) {
 		return
 	}
 	target := speedTestTargetParam(sc.speedTargets.Peek())
+	sc.speedError.Set("")
 	ctx := sc.app.baseContext()
 	go func() {
 		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		preview, err := fetchMeasurementPreview(callCtx, sc.app.backend, "speedtest", target)
+		preview, err := fetchMeasurementPreview(callCtx, sc.app.backend, "link", target)
 		if ctx.Err() != nil {
 			return
 		}
-		if err == nil && preview.Review {
+		if err != nil {
+			sc.post(c, func() {
+				sc.speedError.Set(describeError(err, sc.app.trPeek))
+			})
+			return
+		}
+		runTarget := target
+		if strings.TrimSpace(preview.Link) != "" {
+			runTarget = preview.Link
+		}
+		if preview.Review || len(preview.Messages) > 0 || preview.Title != "" {
 			sc.post(c, func() {
 				title := preview.Title
 				if title == "" {
 					title = sc.app.trPeek("确认开始测速")
 				}
-				msg := strings.Join(preview.Messages, "\n")
+				msg := strings.Join(preview.Messages, "\n\n")
 				sc.openConfirm(title, msg, func() {
-					sc.runSpeedTest(c, target)
+					sc.runSpeedTest(c, runTarget)
 				})
 			})
 			return
 		}
 		sc.post(c, func() {
-			sc.runSpeedTest(c, target)
+			sc.runSpeedTest(c, runTarget)
 		})
 	}()
+}
+
+func (sc *settingsController) resetSpeedAnim() {
+	sc.points.reset()
+	sc.mu.Lock()
+	sc.animEchoSent = 0
+	sc.animEchoRecv = 0
+	sc.animPingAt = time.Time{}
+	sc.animPongAt = time.Time{}
+	sc.animLink = ""
+	sc.animStage = ""
+	sc.animEpoch = time.Now()
+	sc.mu.Unlock()
+}
+
+func (sc *settingsController) recordSpeedStatus(st client.SpeedTestStatus, now time.Time) {
+	sc.points.record(st)
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sc.animEpoch.IsZero() {
+		sc.animEpoch = now
+	}
+	if (sc.animStage != "" && !isSameSpeedTestStageFamily(sc.animStage, st.Stage)) ||
+		(sc.animLink != "" && sc.animLink != st.Link) {
+		sc.animEchoSent = 0
+		sc.animEchoRecv = 0
+		sc.animPingAt = time.Time{}
+		sc.animPongAt = time.Time{}
+	}
+	sc.animLink = st.Link
+	sc.animStage = st.Stage
+
+	if st.EchoSent != sc.animEchoSent {
+		sc.animEchoSent = st.EchoSent
+		if sc.animPongAt.IsZero() || now.Sub(sc.animPongAt) >= 600*time.Millisecond {
+			sc.animPingAt = now
+		}
+	}
+	if st.EchoReceived != sc.animEchoRecv {
+		sc.animEchoRecv = st.EchoReceived
+		pongAt := now
+		if !sc.animPingAt.IsZero() {
+			minPong := sc.animPingAt.Add(250 * time.Millisecond)
+			if minPong.After(pongAt) {
+				pongAt = minPong
+			}
+		}
+		sc.animPongAt = pongAt
+	}
+}
+
+func (sc *settingsController) speedAnimSnapshot() speedTestAnimSnapshot {
+	sc.mu.Lock()
+	snap := speedTestAnimSnapshot{
+		status:       sc.speedStatus.Peek(),
+		points:       sc.points.snapshot(),
+		echoSent:     sc.animEchoSent,
+		echoReceived: sc.animEchoRecv,
+		pingAt:       sc.animPingAt,
+		pongAt:       sc.animPongAt,
+		epoch:        sc.animEpoch,
+	}
+	sc.mu.Unlock()
+	return snap
 }
 
 func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
@@ -604,10 +688,9 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 		sc.speedCancel()
 	}
 	sc.speedCancel = cancel
-	cv := sc.speedCanvas
 	sc.mu.Unlock()
 
-	sc.points.reset()
+	sc.resetSpeedAnim()
 	sc.speedRunning.Set(true)
 	sc.speedError.Set("")
 
@@ -619,25 +702,44 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 			cancel()
 		}()
 		last, err := streamSpeedTest(spdCtx, sc.app.backend, target, func(st client.SpeedTestStatus) {
-			pts := sc.points.append(float64(st.SampleElapsedMS)/1000.0, st.Mbps)
+			sc.recordSpeedStatus(st, time.Now())
 			sc.post(c, func() {
 				sc.speedStatus.Set(st)
-				paintSpeedTestCanvas(cv, st, pts)
 			})
 		})
 		sc.post(c, func() {
 			sc.speedRunning.Set(false)
-			if last.Stage != "" || last.Outcome != "" || len(last.Results) > 0 {
-				sc.speedStatus.Set(last)
-				paintSpeedTestCanvas(cv, last, sc.points.snapshot())
-			}
-			if err != nil && !errors.Is(err, context.Canceled) {
-				sc.speedError.Set(describeError(err, sc.app.trPeek))
-			} else if errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) {
+				finalSt := last
+				if finalSt.Stage == "" && finalSt.Link == "" {
+					finalSt = sc.speedStatus.Peek()
+				}
+				finalSt.Active = false
+				finalSt.Stage = "canceled"
+				finalSt.Topology.Flow = ""
+				sc.recordSpeedStatus(finalSt, time.Now())
+				sc.speedStatus.Set(finalSt)
 				sc.app.showToast(sc.app.trPeek("已取消测速"))
-			} else {
-				sc.app.showToast(sc.app.trPeek("测速完成"))
+				return
 			}
+			if err != nil {
+				finalSt := last
+				if finalSt.Stage == "" && finalSt.Link == "" {
+					finalSt = sc.speedStatus.Peek()
+				}
+				finalSt.Active = false
+				finalSt.Stage = "failed"
+				finalSt.Topology.Flow = ""
+				sc.recordSpeedStatus(finalSt, time.Now())
+				sc.speedStatus.Set(finalSt)
+				sc.speedError.Set(describeError(err, sc.app.trPeek))
+				return
+			}
+			if last.Stage != "" || last.Outcome != "" || len(last.Results) > 0 {
+				sc.recordSpeedStatus(last, time.Now())
+				sc.speedStatus.Set(last)
+			}
+			sc.app.showToast(sc.app.trPeek("测速完成"))
 		})
 	}()
 }

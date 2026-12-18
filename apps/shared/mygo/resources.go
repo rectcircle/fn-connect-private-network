@@ -6,8 +6,17 @@ import (
 	"strings"
 )
 
-//go:embed resources/en.json resources/Status-*.png
+//go:embed resources/en.json resources/Status-*.png resources/icon.png
 var embeddedResources embed.FS
+
+// loadEmbeddedAppIcon returns the embedded FnCPN app icon PNG bytes.
+func loadEmbeddedAppIcon() []byte {
+	data, err := embeddedResources.ReadFile("resources/icon.png")
+	if err != nil {
+		return nil
+	}
+	return data
+}
 
 // loadEmbeddedCatalog returns the English localization catalog synced from
 // localization/messages.json by scripts/sync-localizations.py.

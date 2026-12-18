@@ -167,7 +167,181 @@ var (
 	stylePrimaryBtn   = s.Of(s.MinWidth(112), s.Radius(radiusButton), s.FontSize(13), s.FontWeight(s.Medium))
 	styleSecondaryBtn = s.Of(s.MinWidth(72), s.Radius(radiusButton), s.FontSize(13))
 	styleCompactBtn   = s.Of(s.Radius(radiusButton), s.FontSize(12))
+
+	// Option A · Native Craft tokens (docs/ui-style-proposals/option-a-native.html).
+	colorNativeBG         = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1E1E20"))
+	colorNativeSubBG      = s.LightDark(s.Hex("#F6F7F9"), s.Hex("#262629"))
+	colorNativeBtnBG      = s.LightDark(s.Hex("#F1F3F6"), s.Hex("#2E2E32"))
+	colorNativeBtnBorder  = s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(255, 255, 255, 0.10))
+	colorNativeText       = s.LightDark(s.Hex("#1D1D1F"), s.Hex("#F5F5F7"))
+	colorNativeMuted      = s.LightDark(s.Hex("#6E6E73"), s.Hex("#98989D"))
+	colorNativeSubtle     = s.LightDark(s.Hex("#86868B"), s.Hex("#7C7C82"))
+	colorNativeDivider    = s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(255, 255, 255, 0.09))
+	colorNativeSuccess    = s.LightDark(s.Hex("#24B43D"), s.Hex("#30D158"))
+	colorNativeSuccessBg  = s.LightDark(s.RGBA(36, 180, 61, 0.16), s.RGBA(48, 209, 88, 0.22))
+	colorNativeWarning    = s.LightDark(s.Hex("#D97706"), s.Hex("#FF9F0A"))
+	colorNativeWarningBg  = s.LightDark(s.RGBA(217, 119, 6, 0.16), s.RGBA(255, 159, 10, 0.22))
+	colorNativeDanger     = s.LightDark(s.Hex("#DC2626"), s.Hex("#FF453A"))
+	colorNativeDangerBg   = s.LightDark(s.RGBA(220, 38, 38, 0.14), s.RGBA(255, 69, 58, 0.20))
+	colorNativeAccent     = s.LightDark(s.Hex("#007AFF"), s.Hex("#0A84FF"))
+	colorNativeAccentSoft = s.LightDark(s.RGBA(0, 122, 255, 0.12), s.RGBA(10, 132, 255, 0.18))
+	colorNativeAccentRing = s.LightDark(s.RGBA(0, 122, 255, 0.45), s.RGBA(10, 132, 255, 0.55))
+	colorNativeMutedBg    = s.LightDark(s.RGBA(110, 110, 115, 0.14), s.RGBA(152, 152, 157, 0.18))
+	colorNativeMonoBG     = s.LightDark(s.Hex("#F7F8FA"), s.Hex("#161618"))
+	colorNativeMonoBorder = s.LightDark(s.Hex("#E2E5EB"), s.RGBA(255, 255, 255, 0.10))
+	colorNativeMonoText   = s.LightDark(s.Hex("#1F2329"), s.Hex("#D1D5DB"))
+
+	// Option A · Main Window layout & typography styles (zero redundant card nesting).
+	styleNativeShell = s.Of(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(colorNativeBG),
+	)
+	styleNativeBody = s.Of(
+		s.Width(s.Fill),
+		s.Grow(1),
+		s.Padding(20, 24, 14, 24),
+		s.Gap(14),
+	)
+	styleNativeBrandName = s.Of(
+		s.FontSize(21),
+		s.FontWeight(s.Bold),
+		s.TextColor(colorNativeText),
+	)
+	styleNativeBrandVer = s.Of(
+		s.FontSize(13),
+		s.TextColor(colorNativeSubtle),
+	)
+	styleNativeIdentity = s.Of(
+		s.FontSize(15),
+		s.FontWeight(s.Semibold),
+		s.TextColor(colorNativeText),
+	)
+	styleNativeStatusTitle = s.Of(
+		s.FontSize(24),
+		s.FontWeight(s.Bold),
+	)
+	styleNativeKVRow = s.Of(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(spaceSM),
+	)
+	styleNativeKVKey = s.Of(
+		s.Width(104),
+		s.FontSize(12),
+		s.TextColor(colorNativeMuted),
+	)
+	styleNativeKVVal = s.Of(
+		s.FontSize(13),
+		s.TextColor(colorNativeText),
+	)
+	styleNativeKVValMono = s.Of(
+		s.FontSize(12),
+		s.TextColor(colorNativeText),
+	)
+	styleNativeActionBtn = s.Of(
+		s.Height(30),
+		s.Padding(0, 12),
+		s.Radius(radiusButton),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(colorNativeBtnBG),
+		s.TextColor(colorNativeText),
+		s.BorderWidth(1),
+		s.BorderColor(colorNativeBtnBorder),
+	)
+	styleNativeAccentOutlineBtn = s.Of(
+		s.Height(30),
+		s.Padding(0, 12),
+		s.Radius(radiusButton),
+		s.FontSize(12),
+		s.FontWeight(s.Semibold),
+		s.Background(colorNativeAccentSoft),
+		s.TextColor(colorNativeAccent),
+		s.BorderWidth(1),
+		s.BorderColor(colorNativeAccentRing),
+	)
+	styleNativeInlineBtn = s.Of(
+		s.Height(22),
+		s.Padding(0, 8),
+		s.Radius(5),
+		s.FontSize(11),
+		s.Background(colorNativeBtnBG),
+		s.TextColor(colorNativeMuted),
+		s.BorderWidth(1),
+		s.BorderColor(colorNativeBtnBorder),
+	)
+	styleNativeDiagLabel = s.Of(
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.TextColor(colorNativeMuted),
+	)
+	styleNativeDiagBox = s.Of(
+		s.Width(s.Fill),
+		s.Padding(10, 12),
+		s.Radius(radiusButton),
+		s.Background(colorNativeMonoBG),
+		s.BorderWidth(1),
+		s.BorderColor(colorNativeMonoBorder),
+	)
+	styleNativeDiagText = s.Of(
+		s.FontSize(11),
+		s.TextColor(colorNativeMonoText),
+	)
+	styleNativeFooter = s.Of(
+		s.Width(s.Fill),
+		s.Padding(12, 24, 14, 24),
+		s.Wrap(true),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.GapX(spaceSM),
+		s.GapY(6),
+		s.Background(colorNativeBG),
+		s.BorderWidth(1, 0, 0, 0),
+		s.BorderColor(colorNativeDivider),
+	)
+	styleNativeFooterBtn = s.Of(
+		s.Height(28),
+		s.Padding(0, 9),
+		s.Radius(radiusButton),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(colorNativeBtnBG),
+		s.TextColor(colorNativeText),
+		s.BorderWidth(1),
+		s.BorderColor(colorNativeBtnBorder),
+	)
 )
+
+func nativeToneColor(t semanticTone) s.Color {
+	switch t {
+	case toneSuccess:
+		return colorNativeSuccess
+	case toneWarning:
+		return colorNativeWarning
+	case toneDanger:
+		return colorNativeDanger
+	case toneAccent:
+		return colorNativeAccent
+	default:
+		return colorNativeMuted
+	}
+}
+
+func nativeToneSoftBg(t semanticTone) s.Color {
+	switch t {
+	case toneSuccess:
+		return colorNativeSuccessBg
+	case toneWarning:
+		return colorNativeWarningBg
+	case toneDanger:
+		return colorNativeDangerBg
+	case toneAccent:
+		return colorNativeAccentSoft
+	default:
+		return colorNativeMutedBg
+	}
+}
 
 func styleBannerFor(t semanticTone) s.Attr {
 	return s.Of(

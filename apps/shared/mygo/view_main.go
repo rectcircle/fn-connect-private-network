@@ -33,25 +33,13 @@ func (a *app) view() {
 		}
 	})
 
-	ui.Column().Style(styleWindowShell).Children(func() {
-		// 1. Header Bar
-		ui.Row().Style(styleHeaderBar).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-				ui.Text("FnCPN").Style(stylePageTitle)
-				ui.Badge(version.Current)
-			})
-			ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
-					ui.Button(a.trFn("设置")).
-						Style(styleCompactBtn).
-						OnClick(func() { a.openSettingsWindow() })
-				})
-			})
-		})
-
-		// 2. Scrollable Body
+	ui.Column().Style(styleNativeShell).Children(func() {
+		// 1. Flat Scrollable Main Body (Option A · Native Craft, zero redundant card nesting)
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(styleMainScroll).Children(func() {
+			ui.Column().Style(styleNativeBody).Children(func() {
+				// Brand Header: 38×38 App Icon + FnCPN + v1.2.0
+				uiNativeBrandHeader(version.Current)
+
 				// Toast banner
 				ui.Show(func() bool { return a.toastMessage.Get() != "" }, func() {
 					uiBanner(toneSuccess, a.toastMessage, func() {
@@ -100,28 +88,41 @@ func (a *app) view() {
 			})
 		})
 
-		// 3. Footer Bar
-		ui.Row().Style(styleFooterBar).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+		// 2. Footer Utility Bar (Option A: left = Change NAS / Admin; right = Copy / Open Logs / Refresh / Quit)
+		ui.Row().Style(styleNativeFooter).Children(func() {
+			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
 					ui.Button(a.trFn("更换 NAS")).
-						Style(styleCompactBtn).
+						Style(styleNativeFooterBtn).
 						Disabled(func() bool { return a.busy.Get() }).
 						OnClick(func() { a.changeServer(c) })
 				})
 				ui.Show(func() bool { return !a.showLogin.Get() && a.diagnostics.Get().Administrator }, func() {
 					ui.Button(a.trFn("管理后台")).
-						Style(styleCompactBtn).
+						Style(styleNativeFooterBtn).
 						Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
 						OnClick(func() { a.openAdmin(c) })
 				})
-				ui.Button(a.trFn("打开日志")).
-					Style(styleCompactBtn).
-					OnClick(func() { a.openLogsDir() })
 			})
-			ui.Button(a.trFn("退出")).
-				Style(styleCompactBtn).
-				OnClick(func() { a.quit() })
+			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
+					ui.Button(a.trFn("复制诊断")).
+						Style(styleNativeFooterBtn).
+						OnClick(func() { a.copyDiagnostics() })
+				})
+				ui.Button(a.trFn("打开日志")).
+					Style(styleNativeFooterBtn).
+					OnClick(func() { a.openLogsDir() })
+				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
+					ui.Button(a.trFn("刷新")).
+						Style(styleNativeFooterBtn).
+						Disabled(func() bool { return a.busy.Get() }).
+						OnClick(func() { a.refresh(c) })
+				})
+				ui.Button(a.trFn("退出")).
+					Style(styleNativeFooterBtn).
+					OnClick(func() { a.quit() })
+			})
 		})
 
 		// Admin Auth Expired Confirmation Dialog
@@ -148,18 +149,9 @@ func (a *app) view() {
 }
 
 func (a *app) mainPanelView(c *ui.Context) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(spaceMD)).Children(func() {
-		// Hero Status Card
-		uiCard(func() {
-			uiStatusBadge(
-				func() semanticTone { return statusSemanticTone(a.status.Get(), a.daemonReachable.Get()) },
-				func() string { return a.statusTitle(a.status.Get()) },
-				func() bool {
-					st := a.status.Get().State
-					return a.busy.Get() || st == model.ClientProbing || st == model.ClientAuthorizing || st == model.ClientReconnecting
-				},
-			)
-
+	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+		// Identity & Semantic Status Hero
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			ui.Text(func() string {
 				diag := a.diagnostics.Get()
 				if diag.FNID == "" && diag.Username == "" {
@@ -172,7 +164,16 @@ func (a *app) mainPanelView(c *ui.Context) {
 					return diag.FNID
 				}
 				return diag.Username
-			}).Style(styleCaption)
+			}).Style(styleNativeIdentity)
+
+			uiNativeStatusHero(
+				func() semanticTone { return statusSemanticTone(a.status.Get(), a.daemonReachable.Get()) },
+				func() string { return a.statusTitle(a.status.Get()) },
+				func() bool {
+					st := a.status.Get().State
+					return a.busy.Get() || st == model.ClientProbing || st == model.ClientAuthorizing || st == model.ClientReconnecting
+				},
+			)
 
 			ui.Show(func() bool { return a.status.Get().LastError != nil && !isVersionIncompatibleError(a.status.Get().LastError) }, func() {
 				ui.Text(func() string {
@@ -182,91 +183,98 @@ func (a *app) mainPanelView(c *ui.Context) {
 					return ""
 				}).Style(styleDangerTxt)
 			})
+		})
 
-			ui.Row().Style(s.Gap(spaceSM), s.Align(s.Center)).Children(func() {
-				ui.PrimaryButton(func() string {
-					return a.primaryActionLabel(a.status.Get())
-				}).
-					Style(stylePrimaryBtn).
-					Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
-					OnClick(func() { a.primaryAction(c) })
-
-				ui.Button(a.trFn("重新检测")).
-					Style(styleSecondaryBtn).
-					Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
-					OnClick(func() { a.runCommand(c, client.MethodRetry) })
-
+		// Core Network Parameters: Left-Aligned Fixed-Column (104px) KV List
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			uiNativeKVRow(a.trFn("网络链路"), func() string { return a.pathLabel(a.status.Get().Path) }, false)
+			uiNativeKVRow(a.trFn("隧道地址"), func() string {
+				if v := a.diagnostics.Get().ClientAddress; v != "" {
+					return v
+				}
+				return "—"
+			}, true)
+			uiNativeKVRow(a.trFn("网络接口"), func() string { return formatInterface(a.status.Get()) }, true)
+			uiNativeKVRow(a.trFn("最近握手"), func() string { return formatHandshake(a.status.Get()) }, true)
+			uiNativeKVRow(func() string { return "DNS" }, func() string { return formatDNS(a.status.Get()) }, true, func() {
+				ui.Show(func() bool { return a.status.Get().DNS.Suffix != "" }, func() {
+					ui.Button(a.trFn("复制")).
+						Style(styleNativeInlineBtn).
+						OnClick(func() { a.copyDNSSuffix() })
+				})
+			})
+			uiNativeKVRow(a.trFn("特权服务"), func() string { return formatPrivilegedStatus(a.diagnostics.Get(), a.tr) }, false, func() {
+				ui.Show(func() bool {
+					d := a.diagnostics.Get()
+					return runtime.GOOS == "windows" && !d.PrivilegedActive
+				}, func() {
+					ui.Button(a.trFn("修复服务")).
+						Style(styleNativeInlineBtn).
+						OnClick(func() { a.repairPrivilegedService(c) })
+				})
+			})
+			uiNativeKVRow(a.trFn("直连检测"), func() string { return formatDirectSummary(a.diagnostics.Get().Direct, a.tr) }, false)
+			uiNativeKVRow(func() string { return "NAS IP" }, func() string {
+				if v := a.diagnostics.Get().NASAddress; v != "" {
+					return v
+				}
+				return "—"
+			}, true, func() {
 				ui.Show(func() bool {
 					return isConnectedState(a.status.Get().State) && a.diagnostics.Get().NASAddress != ""
 				}, func() {
 					ui.Button(a.trFn("打开 NAS")).
-						Style(styleSecondaryBtn).
+						Style(styleNativeInlineBtn).
 						OnClick(func() { a.openNASInBrowser() })
 				})
 			})
 		})
 
-		// Connection Details Card (8 KV rows)
-		uiCard(func() {
-			uiSectionHeader(a.trFn("连接详情"), func() {
-				ui.Button(a.trFn("刷新")).
-					Style(styleCompactBtn).
-					Disabled(func() bool { return a.busy.Get() }).
-					OnClick(func() { a.refresh(c) })
-			})
+		// Primary Action Strip (Disconnect/Connect + Re-login + Re-check + Accent-Outline Settings)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+			ui.Button(func() string {
+				return a.primaryActionLabel(a.status.Get())
+			}).
+				Style(styleNativeActionBtn, s.Grow(1)).
+				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
+				OnClick(func() { a.primaryAction(c) })
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				uiKVRow(a.trFn("网络链路"), func() string { return a.pathLabel(a.status.Get().Path) }, false)
-				uiKVRow(a.trFn("直连检测"), func() string { return formatDirectSummary(a.diagnostics.Get().Direct, a.tr) }, false)
-				uiKVRow(a.trFn("隧道地址"), func() string {
-					if v := a.diagnostics.Get().ClientAddress; v != "" {
-						return v
-					}
-					return "—"
-				}, true)
-				uiKVRow(func() string { return "NAS IP" }, func() string {
-					if v := a.diagnostics.Get().NASAddress; v != "" {
-						return v
-					}
-					return "—"
-				}, true)
-				uiKVRow(a.trFn("网络接口"), func() string { return formatInterface(a.status.Get()) }, true)
-				uiKVRow(a.trFn("最近握手"), func() string { return formatHandshake(a.status.Get()) }, true)
-				uiKVRow(func() string { return "DNS" }, func() string { return formatDNS(a.status.Get()) }, true, func() {
-					ui.Show(func() bool { return a.status.Get().DNS.Suffix != "" }, func() {
-						ui.Button(a.trFn("复制")).
-							Style(styleCompactBtn).
-							OnClick(func() { a.copyDNSSuffix() })
-					})
-				})
-				uiKVRow(a.trFn("特权服务"), func() string { return formatPrivilegedStatus(a.diagnostics.Get(), a.tr) }, false, func() {
-					ui.Show(func() bool {
-						d := a.diagnostics.Get()
-						return runtime.GOOS == "windows" && !d.PrivilegedActive
-					}, func() {
-						ui.Button(a.trFn("修复服务")).
-							Style(styleCompactBtn).
-							OnClick(func() { a.repairPrivilegedService(c) })
-					})
-				})
-			})
+			ui.Button(a.trFn("重新登录")).
+				Style(styleNativeActionBtn).
+				Disabled(func() bool { return a.busy.Get() }).
+				OnClick(func() { a.openLogin(c, false) })
+
+			ui.Button(a.trFn("重新检测")).
+				Style(styleNativeActionBtn).
+				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
+				OnClick(func() { a.runCommand(c, client.MethodRetry) })
+
+			ui.Button(a.trFn("设置")).
+				Style(styleNativeAccentOutlineBtn).
+				OnClick(func() { a.openSettingsWindow() })
 		})
 
-		// Diagnostics Collapsible Card
-		uiCard(func() {
-			ui.Collapsible(a.trPeek("诊断详情"), a.diagnosticsExpanded, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(spaceSM)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-						ui.Button(a.trFn("复制诊断信息")).
-							Style(styleCompactBtn).
-							OnClick(func() { a.copyDiagnostics() })
-					})
-					ui.Column().Style(styleMonoBox).Children(func() {
-						ui.Text(func() string {
-							return formatDiagnosticsJSON(a.diagnostics.Get(), a.daemonError.Get())
-						}).Style(styleMono)
-					})
-				})
+		// Recessed Diagnostics Section (Concise summary by default + expandable full JSON)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(a.trFn("诊断详情")).Style(styleNativeDiagLabel)
+				ui.Button(func() string {
+					if a.diagnosticsExpanded.Get() {
+						return a.tr("关闭")
+					}
+					return a.tr("详细信息")
+				}).
+					Style(styleNativeInlineBtn).
+					OnClick(func() { a.diagnosticsExpanded.Set(!a.diagnosticsExpanded.Peek()) })
+			})
+
+			ui.Column().Style(styleNativeDiagBox).Children(func() {
+				ui.Text(func() string {
+					if a.diagnosticsExpanded.Get() {
+						return formatDiagnosticsJSON(a.diagnostics.Get(), a.daemonError.Get())
+					}
+					return formatDiagnosticsSummary(a.diagnostics.Get(), a.daemonError.Get(), a.tr)
+				}).Style(styleNativeDiagText)
 			})
 		})
 	})

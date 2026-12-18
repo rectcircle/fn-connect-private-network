@@ -201,12 +201,18 @@ func (b *phase1Backend) Call(ctx context.Context, method string, params, result 
 		})
 	case methodMeasurementPreview:
 		b.record(method, params)
+		var req client.MeasurementPreviewRequest
+		_ = assignJSON(&req, params)
+		if req.Kind != "entry" && req.Kind != "link" {
+			return errors.New("未知的测速项目")
+		}
 		b.p1Mu.Lock()
 		review := b.measureReview
 		b.p1Mu.Unlock()
 		return assignJSON(result, client.MeasurementPreview{
 			Title:    "确认测速",
 			Messages: []string{"测速将消耗少量流量"},
+			Link:     req.Link,
 			Review:   review,
 		})
 	default:
@@ -451,8 +457,12 @@ func TestPhase1SettingsIPCStreamingAndCancel(t *testing.T) {
 		return b.callCount(methodPrepareEntryApplication) > 0 && !a.settings.cfBusy.Peek()
 	})
 
-	// Smart optimize streaming happy path.
+	// Smart optimize streaming happy path (measurement-preview confirmation -> stream).
 	a.settings.startOptimizeCloudflare(nil, true)
+	waitUntil(t, tt, "smart optimize confirm dialog opened", func() bool {
+		return a.settings.confirmOpen.Peek() && tt.HasText("确认测速")
+	})
+	a.settings.runConfirm()
 	waitUntil(t, tt, "smart optimize completed", func() bool {
 		return b.callCount(methodMeasurementPreview) > 0 &&
 			b.callCount(methodOptimizeSmartCloudflare) > 0 &&
@@ -466,6 +476,10 @@ func TestPhase1SettingsIPCStreamingAndCancel(t *testing.T) {
 	b.streamCanceled = false
 	b.p1Mu.Unlock()
 	a.settings.startSpeedTest(nil)
+	waitUntil(t, tt, "speedtest confirm dialog opened", func() bool {
+		return a.settings.confirmOpen.Peek()
+	})
+	a.settings.runConfirm()
 	waitUntil(t, tt, "speedtest streaming active", func() bool {
 		return a.settings.speedRunning.Peek() && a.settings.speedStatus.Peek().Stage == "download"
 	})
@@ -482,12 +496,20 @@ func TestPhase1SettingsIPCStreamingAndCancel(t *testing.T) {
 	b.streamBlock = nil
 	b.p1Mu.Unlock()
 	a.settings.startSpeedTest(nil)
+	waitUntil(t, tt, "speedtest confirm dialog opened (second run)", func() bool {
+		return a.settings.confirmOpen.Peek()
+	})
+	a.settings.runConfirm()
 	waitUntil(t, tt, "speedtest completed with results", func() bool {
 		return !a.settings.speedRunning.Peek() && len(a.settings.speedStatus.Peek().Results) == 1 && tt.HasText("125.6 Mbps")
 	})
 
 	// Standard optimize streaming path too.
 	a.settings.startOptimizeCloudflare(nil, false)
+	waitUntil(t, tt, "standard optimize confirm dialog opened", func() bool {
+		return a.settings.confirmOpen.Peek()
+	})
+	a.settings.runConfirm()
 	waitUntil(t, tt, "standard optimize completed", func() bool {
 		return b.callCount(methodOptimizeCloudflareEntry) > 0 && !a.settings.cfOptimizing.Peek()
 	})
