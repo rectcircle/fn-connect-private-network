@@ -108,6 +108,9 @@ func TestOptionAMainWindowStatesLightAndDark(t *testing.T) {
 		DNS:           model.DNSStatus{State: "就绪", Suffix: "home-nas.fncpn"},
 	})
 	waitUntil(t, tt, "connected Option A main window rendered", func() bool {
+		_, hasCopyDiag := tt.Find("复制诊断")
+		_, hasOpenLogs := tt.Find("打开日志")
+		_, hasRefresh := tt.Find("刷新")
 		return tt.HasText("已连接 · IPv6 直连") &&
 			tt.HasText("10.253.203.3/32") &&
 			tt.HasText("192.168.71.2") &&
@@ -117,9 +120,9 @@ func TestOptionAMainWindowStatesLightAndDark(t *testing.T) {
 			tt.HasText("设置") &&
 			tt.HasText("更换 NAS") &&
 			tt.HasText("管理后台") &&
-			tt.HasText("复制诊断") &&
-			tt.HasText("打开日志") &&
-			tt.HasText("刷新") &&
+			hasCopyDiag &&
+			hasOpenLogs &&
+			hasRefresh &&
 			tt.HasText("退出")
 	})
 	for _, label := range []string{"网络链路", "隧道地址", "网络接口", "最近握手", "DNS", "特权服务", "直连检测", "NAS IP", "诊断详情"} {
@@ -412,31 +415,17 @@ func TestOptionAFooterToolbarNoOverflowChineseAndEnglish(t *testing.T) {
 		labels []string
 	}{
 		{
-			name:   "zh-560x620",
+			name:   "zh-560x620-fixed",
 			locale: "zh-Hans",
 			width:  mainWindowWidth,
 			height: mainWindowHeight,
 			labels: []string{"更换 NAS", "管理后台", "复制诊断", "打开日志", "刷新", "退出"},
 		},
 		{
-			name:   "zh-480x520-min",
-			locale: "zh-Hans",
-			width:  mainWindowMinWidth,
-			height: mainWindowMinHeight,
-			labels: []string{"更换 NAS", "管理后台", "复制诊断", "打开日志", "刷新", "退出"},
-		},
-		{
-			name:   "en-560x620",
+			name:   "en-560x620-fixed",
 			locale: "en",
 			width:  mainWindowWidth,
 			height: mainWindowHeight,
-			labels: []string{"Change NAS", "Administration", "Copy diagnostics", "Open logs", "Refresh", "Quit"},
-		},
-		{
-			name:   "en-480x520-min",
-			locale: "en",
-			width:  mainWindowMinWidth,
-			height: mainWindowMinHeight,
 			labels: []string{"Change NAS", "Administration", "Copy diagnostics", "Open logs", "Refresh", "Quit"},
 		},
 	}
@@ -472,7 +461,7 @@ func TestOptionAFooterToolbarNoOverflowChineseAndEnglish(t *testing.T) {
 					return false
 				}
 				for _, lbl := range tc.labels {
-					if !tt.HasText(lbl) {
+					if _, ok := tt.Find(lbl); !ok {
 						return false
 					}
 				}

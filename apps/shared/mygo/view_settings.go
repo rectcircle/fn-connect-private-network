@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -41,8 +42,8 @@ func (a *app) settingsView() {
 	ui.Row().Style(styleWindowShell).Children(func() {
 		// Left Sidebar Navigation
 		ui.Sidebar(sc.activeTab, func() {
-			ui.SidebarItem("general", nil, a.trPeek("通用"))
-			ui.SidebarItem("network", nil, a.trPeek("网络链路"))
+			ui.SidebarItem("general", iconGear, a.trPeek("通用")).Style(styleClickable)
+			ui.SidebarItem("network", iconNetwork, a.trPeek("网络链路")).Style(styleClickable)
 		}).Style(styleSidebar)
 
 		// Right Scrollable Content
@@ -89,15 +90,24 @@ func (a *app) settingsGeneralTab(c *ui.Context) {
 					ui.Text(a.trFn("开机自动启动")).Style(styleBody)
 					ui.Text(a.trFn("登录系统后自动在后台启动 FnCPN")).Style(styleCaption)
 				})
-				ui.Switch(sc.autoStart, "").OnChange(func() {
+				ui.Switch(sc.autoStart, "").Style(styleClickable).OnChange(func() {
 					sc.toggleAutoStart(sc.autoStart.Peek())
 				})
 			})
 		})
 
-		// About card
+		// About card (48×48 AppIcon + FnCPN + icon-only copy commit + external links)
 		uiCard(func() {
 			uiSectionHeader(a.trFn("关于 FnCPN"))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(14)).Children(func() {
+				if bmp := embeddedAppIconBitmap(); bmp != nil {
+					ui.Image(bmp).Style(s.Width(48), s.Height(48), s.Radius(11))
+				}
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text("FnCPN").Style(styleDisplay)
+					ui.Text("v" + version.Current).Style(styleCaption)
+				})
+			})
 			uiKVRow(a.trFn("版本"), func() string { return version.Current }, true)
 			uiKVRow(func() string { return "Commit" }, func() string {
 				if version.Revision != "" {
@@ -105,14 +115,20 @@ func (a *app) settingsGeneralTab(c *ui.Context) {
 				}
 				return "dev"
 			}, true, func() {
-				ui.Button(a.trFn("复制")).Style(styleCompactBtn).OnClick(func() {
-					a.copyCommitInfo()
-				})
+				uiIconButton(
+					iconCopy,
+					a.trFn("复制"),
+					a.trFn("复制"),
+					styleNativeInlineIconBtn,
+					13,
+					nil,
+					func() { a.copyCommitInfo() },
+				)
 			})
 			ui.Row().Style(s.Gap(spaceSM), s.Align(s.Center)).Children(func() {
-				ui.Button(a.trFn("官网")).Style(styleCompactBtn).OnClick(func() { a.openWebsiteURL() })
-				ui.Button(a.trFn("开源仓库")).Style(styleCompactBtn).OnClick(func() { a.openRepoURL() })
-				ui.Button(a.trFn("捐赠支持")).Style(styleCompactBtn).OnClick(func() { a.openDonateURL() })
+				uiLabeledIconButton(iconExternalLink, a.trFn("官网"), a.trFn("官网"), false, nil, func() { a.openWebsiteURL() }, styleCompactBtn)
+				uiLabeledIconButton(iconExternalLink, a.trFn("开源仓库"), a.trFn("开源仓库"), false, nil, func() { a.openRepoURL() }, styleCompactBtn)
+				uiLabeledIconButton(iconExternalLink, a.trFn("捐赠支持"), a.trFn("捐赠支持"), false, nil, func() { a.openDonateURL() }, styleCompactBtn)
 			})
 		})
 	})
@@ -121,9 +137,16 @@ func (a *app) settingsGeneralTab(c *ui.Context) {
 func (a *app) settingsNetworkTab(c *ui.Context) {
 	sc := a.settings
 	ui.Column().Style(s.Width(s.Fill), s.Gap(spaceMD)).Children(func() {
-		// 1. Link Priority Card (D2: switch + move up / move down + restore defaults)
+		// 1. Enabled Links and Priority Card (locked LAN row + drag-to-reorder remote links + switches + move up/down + restore defaults)
 		uiCard(func() {
-			uiSectionHeader(a.trFn("链路优先级"), func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(spaceSM)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
+					ui.Text(a.trFn("开关与优先级")).Style(styleSection)
+					uiHelpIconButton(
+						func() string { return a.tr("开关与优先级") },
+						a.trFn("打开或关闭开关可启用或禁用对应链路；拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。"),
+					)
+				})
 				ui.Button(a.trFn("恢复默认")).
 					Style(styleCompactBtn).
 					Disabled(func() bool { return sc.linkBusy.Get() }).
@@ -135,48 +158,84 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				ui.Text(sc.linkError).Style(styleDangerTxt)
 			})
 
-			ui.For(sc.links, func(item client.LinkPreference) string { return item.Link }, func(item client.LinkPreference) {
-				linkKey := item.Link
-				enabledSig := ui.NewSignal(item.Enabled)
-				lastEnabled := item.Enabled
-				ui.Effect(func() {
-					cur := enabledSig.Get()
-					if cur != lastEnabled {
-						lastEnabled = cur
-						v := cur
-						c.Post(func() { sc.setLinkEnabled(c, linkKey, v) })
-					}
+			// Row 0: Local network is always first, enabled, and cannot be dragged or disabled.
+			localAlwaysOn := ui.NewSignal(true)
+			ui.Row().Style(styleLinkRowLocked).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+					ui.Icon(iconGrip).Style(s.FontSize(13), s.TextColor(colorNativeSubtle))
+					ui.Text(func() string {
+						return a.tr("局域网") + a.tr(" · 始终优先")
+					}).Style(styleCaption)
 				})
-				findIdx := func() int {
-					for i, l := range sc.links.Get() {
-						if l.Link == linkKey {
-							return i
-						}
-					}
-					return -1
-				}
-				ui.Row().Style(styleKVRow).Children(func() {
+				ui.Switch(localAlwaysOn, "").Disabled(true)
+			})
+
+			// Rows 1..N: Remote links support drag-and-drop priority reordering, switch toggling, and move up/down buttons.
+			ui.List(sc.links, func(item client.LinkPreference) string { return item.Link }, func(item client.LinkPreference, r ui.ListRow) {
+				linkKey := item.Link
+				enabledSig := sc.linkEnabledSig(linkKey, item.Enabled)
+				ui.Row().Style(s.Width(s.Fill), s.Height(42), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(spaceSM)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-						ui.Switch(enabledSig, "")
-						ui.Text(func() string { return speedTestLinkLabel(linkKey, a.tr) }).Style(styleBody)
+						ui.Icon(iconGrip).Style(s.FontSize(13), s.TextColor(colorNativeMuted))
+						ui.Text(func() string {
+							label := speedTestLinkLabel(linkKey, a.tr)
+							if a.status.Get().Path == linkKey {
+								return label + a.tr(" · 当前使用")
+							}
+							if !enabledSig.Get() {
+								return label + a.tr(" · 已禁用")
+							}
+							return label
+						}).Style(styleBody, s.TextColor(func() s.Color {
+							if !enabledSig.Get() {
+								return colorNativeMuted
+							}
+							return colorNativeText
+						}))
 					})
 					ui.Row().Style(s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
 						ui.Button(a.trFn("上移")).
 							Style(styleCompactBtn).
-							Disabled(func() bool { return sc.linkBusy.Get() || findIdx() <= 0 }).
-							OnClick(func() { sc.moveLink(c, findIdx(), -1) })
+							Disabled(func() bool { return sc.linkBusy.Get() || r.Index() <= 0 }).
+							OnClick(func() { sc.moveLink(c, r.Index(), -1) })
 						ui.Button(a.trFn("下移")).
 							Style(styleCompactBtn).
-							Disabled(func() bool { i := findIdx(); return sc.linkBusy.Get() || i < 0 || i >= len(sc.links.Get())-1 }).
-							OnClick(func() { sc.moveLink(c, findIdx(), 1) })
+							Disabled(func() bool { i := r.Index(); return sc.linkBusy.Get() || i < 0 || i >= len(sc.links.Get())-1 }).
+							OnClick(func() { sc.moveLink(c, r.Index(), 1) })
+						ui.Switch(enabledSig, "").
+							Style(styleClickable).
+							Disabled(func() bool { return sc.linkBusy.Get() }).
+							OnChange(func() {
+								sc.setLinkEnabled(c, linkKey, enabledSig.Peek())
+							})
 					})
 				})
-			})
+			}).
+				RowHeight(42).
+				MoveAnimation(ui.Animation{Duration: 180 * time.Millisecond}).
+				RowStyle(styleLinkRowDraggable).
+				Reorder(func(rows []int, to int) {
+					sc.reorderLinks(c, rows, to)
+				}).
+				Label(a.trFn("链路优先级")).
+				Style(s.Width(s.Fill), s.Height(func() float32 {
+					n := len(sc.links.Get())
+					if n < 1 {
+						n = 1
+					}
+					return float32(n * 42)
+				}))
 		})
 
 		// 2. Cloudflare Entry & Smart Selection Card
 		uiCard(func() {
-			uiSectionHeader(a.trFn("Cloudflare 入口与优选"))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
+				ui.Text(a.trFn("Cloudflare 入口与优选")).Style(styleSection)
+				uiHelpIconButton(
+					func() string { return a.tr("Cloudflare 入口与优选") },
+					a.trFn("选择本设备连接当前 NAS 时使用的 Cloudflare 入口 IP。可由客户端自动选择，也可手动指定。仅在使用 Cloudflare 隧道时生效。"),
+				)
+			})
 
 			ui.Show(func() bool { return sc.cfError.Get() != "" }, func() {
 				ui.Text(sc.cfError).Style(styleDangerTxt)
@@ -199,7 +258,7 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 			uiFormField(a.trFn("入口策略"), func() {
 				ui.SelectNamed(sc.entryMode, entrySelectionModes, func(mode string) string {
 					return entryModeLabel(mode, a.trPeek)
-				})
+				}).Style(styleClickable)
 			})
 
 			// Optimize actions
@@ -242,7 +301,7 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 			ui.Show(func() bool { return sc.entryMode.Get() == "manual" }, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(spaceSM)).Children(func() {
 					uiFormField(a.trFn("地址族"), func() {
-						ui.Select(sc.cfAddrFamily, []string{"ipv4", "ipv6"})
+						ui.Select(sc.cfAddrFamily, []string{"ipv4", "ipv6"}).Style(styleClickable)
 					})
 					ui.Row().Style(s.Width(s.Fill), s.Gap(spaceSM)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Gap(spaceXS)).Children(func() {
@@ -319,7 +378,7 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 										c.Post(func() { sc.toggleSpeedTarget(k) })
 									}
 								})
-								ui.Checkbox(chk, speedTestLinkLabel(k, a.trPeek))
+								ui.Checkbox(chk, speedTestLinkLabel(k, a.trPeek)).Style(styleClickable)
 							}
 						})
 					},

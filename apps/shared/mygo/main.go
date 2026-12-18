@@ -62,13 +62,41 @@ func brandingIconPath(repoRoot string) string {
 const (
 	mainWindowWidth         = 560
 	mainWindowHeight        = 620
-	mainWindowMinWidth      = 480
-	mainWindowMinHeight     = 520
 	settingsWindowWidth     = 860
 	settingsWindowHeight    = 640
-	settingsWindowMinWidth  = 720
-	settingsWindowMinHeight = 540
+	settingsWindowMinWidth  = 780
+	settingsWindowMinHeight = 580
 )
+
+func mainWindowOptions(launchBackground bool, stateKey string, content mygo.Content) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:           "FnCPN",
+		Width:           mainWindowWidth,
+		Height:          mainWindowHeight,
+		MinWidth:        mainWindowWidth,
+		MinHeight:       mainWindowHeight,
+		MaxWidth:        mainWindowWidth,
+		MaxHeight:       mainWindowHeight,
+		DisableResize:     true,
+		DisableMaximize:   true,
+		DisableFullScreen: true,
+		Hidden:            launchBackground,
+		StateKey:        stateKey,
+		Content:         content,
+	}
+}
+
+func settingsWindowOptions(title, stateKey string, content mygo.Content) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:     title,
+		Width:     settingsWindowWidth,
+		Height:    settingsWindowHeight,
+		MinWidth:  settingsWindowMinWidth,
+		MinHeight: settingsWindowMinHeight,
+		StateKey:  stateKey,
+		Content:   content,
+	}
+}
 
 type mygoSettingsHost struct {
 	mu  sync.Mutex
@@ -91,15 +119,14 @@ func (h *mygoSettingsHost) Open() {
 	if os.Getenv("FNCPN_CLIENT_SOCKET") != "" {
 		stateKey = ""
 	}
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     h.a.trPeek("设置") + " · FnCPN",
-		Width:     settingsWindowWidth,
-		Height:    settingsWindowHeight,
-		MinWidth:  settingsWindowMinWidth,
-		MinHeight: settingsWindowMinHeight,
-		StateKey:  stateKey,
-		Content:   ui.View(h.a.settingsView),
-	})
+	win := mygo.NewWindow(settingsWindowOptions(
+		h.a.trPeek("设置")+" · FnCPN",
+		stateKey,
+		ui.View(h.a.settingsView),
+	))
+	if icon := loadEmbeddedAppIcon(); len(icon) > 0 {
+		_ = win.SetIcon(icon)
+	}
 	h.mu.Lock()
 	h.win = win
 	h.mu.Unlock()
@@ -143,6 +170,18 @@ func buildAppMenu(a *app) *mygo.Menu {
 						a.quit()
 					},
 				},
+			},
+		},
+		{
+			Label: a.trPeek("编辑"),
+			Submenu: []*mygo.MenuItem{
+				{Role: mygo.RoleUndo},
+				{Role: mygo.RoleRedo},
+				{Type: mygo.MenuItemSeparator},
+				{Role: mygo.RoleCut, Label: a.trPeek("剪切")},
+				{Role: mygo.RoleCopy, Label: a.trPeek("复制")},
+				{Role: mygo.RolePaste, Label: a.trPeek("粘贴")},
+				{Role: mygo.RoleSelectAll, Label: a.trPeek("全选")},
 			},
 		},
 	})
@@ -222,16 +261,10 @@ func main() {
 		if os.Getenv("FNCPN_CLIENT_SOCKET") != "" {
 			stateKey = ""
 		}
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     "FnCPN",
-			Width:     mainWindowWidth,
-			Height:    mainWindowHeight,
-			MinWidth:  mainWindowMinWidth,
-			MinHeight: mainWindowMinHeight,
-			Hidden:    launchBackground,
-			StateKey:  stateKey,
-			Content:   ui.View(a.view),
-		})
+		win := mygo.NewWindow(mainWindowOptions(launchBackground, stateKey, ui.View(a.view)))
+		if icon := loadEmbeddedAppIcon(); len(icon) > 0 {
+			_ = win.SetIcon(icon)
+		}
 		host.setWindow(win)
 		if launchBackground {
 			host.SetActivationPolicy(mygo.ActivationPolicyAccessory)

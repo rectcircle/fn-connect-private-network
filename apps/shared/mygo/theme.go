@@ -163,33 +163,45 @@ var (
 		s.BorderColor(s.Palette.Border),
 	)
 
+	// Interactive cursor policy: pointing hand when enabled, default arrow when disabled
+	// (aligned with legacy HandCursorButton / SettingsButton / SettingsSwitch / Win32 IDC_HAND).
+	styleClickable = s.Of(
+		s.Cursor(s.CursorPointer),
+		s.Disabled(s.Cursor(s.CursorDefault)),
+	)
+
 	// Buttons (i18n overflow-safe min widths, §7).
-	stylePrimaryBtn   = s.Of(s.MinWidth(112), s.Radius(radiusButton), s.FontSize(13), s.FontWeight(s.Medium))
-	styleSecondaryBtn = s.Of(s.MinWidth(72), s.Radius(radiusButton), s.FontSize(13))
-	styleCompactBtn   = s.Of(s.Radius(radiusButton), s.FontSize(12))
+	stylePrimaryBtn   = s.Of(s.MinWidth(112), s.Radius(radiusButton), s.FontSize(13), s.FontWeight(s.Medium), styleClickable)
+	styleSecondaryBtn = s.Of(s.MinWidth(72), s.Radius(radiusButton), s.FontSize(13), styleClickable)
+	styleCompactBtn   = s.Of(s.Radius(radiusButton), s.FontSize(12), styleClickable)
 
 	// Option A · Native Craft tokens (docs/ui-style-proposals/option-a-native.html).
-	colorNativeBG         = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1E1E20"))
-	colorNativeSubBG      = s.LightDark(s.Hex("#F6F7F9"), s.Hex("#262629"))
-	colorNativeBtnBG      = s.LightDark(s.Hex("#F1F3F6"), s.Hex("#2E2E32"))
-	colorNativeBtnBorder  = s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(255, 255, 255, 0.10))
-	colorNativeText       = s.LightDark(s.Hex("#1D1D1F"), s.Hex("#F5F5F7"))
-	colorNativeMuted      = s.LightDark(s.Hex("#6E6E73"), s.Hex("#98989D"))
-	colorNativeSubtle     = s.LightDark(s.Hex("#86868B"), s.Hex("#7C7C82"))
-	colorNativeDivider    = s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(255, 255, 255, 0.09))
-	colorNativeSuccess    = s.LightDark(s.Hex("#24B43D"), s.Hex("#30D158"))
-	colorNativeSuccessBg  = s.LightDark(s.RGBA(36, 180, 61, 0.16), s.RGBA(48, 209, 88, 0.22))
-	colorNativeWarning    = s.LightDark(s.Hex("#D97706"), s.Hex("#FF9F0A"))
-	colorNativeWarningBg  = s.LightDark(s.RGBA(217, 119, 6, 0.16), s.RGBA(255, 159, 10, 0.22))
-	colorNativeDanger     = s.LightDark(s.Hex("#DC2626"), s.Hex("#FF453A"))
-	colorNativeDangerBg   = s.LightDark(s.RGBA(220, 38, 38, 0.14), s.RGBA(255, 69, 58, 0.20))
-	colorNativeAccent     = s.LightDark(s.Hex("#007AFF"), s.Hex("#0A84FF"))
-	colorNativeAccentSoft = s.LightDark(s.RGBA(0, 122, 255, 0.12), s.RGBA(10, 132, 255, 0.18))
-	colorNativeAccentRing = s.LightDark(s.RGBA(0, 122, 255, 0.45), s.RGBA(10, 132, 255, 0.55))
-	colorNativeMutedBg    = s.LightDark(s.RGBA(110, 110, 115, 0.14), s.RGBA(152, 152, 157, 0.18))
-	colorNativeMonoBG     = s.LightDark(s.Hex("#F7F8FA"), s.Hex("#161618"))
-	colorNativeMonoBorder = s.LightDark(s.Hex("#E2E5EB"), s.RGBA(255, 255, 255, 0.10))
-	colorNativeMonoText   = s.LightDark(s.Hex("#1F2329"), s.Hex("#D1D5DB"))
+	colorNativeBG            = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1E1E20"))
+	colorNativeSubBG         = s.LightDark(s.Hex("#F6F7F9"), s.Hex("#262629"))
+	colorNativeBtnBG         = s.LightDark(s.Hex("#F1F3F6"), s.Hex("#2E2E32"))
+	colorNativeBtnHoverBG    = s.LightDark(s.Hex("#E5E8EE"), s.Hex("#3A3A3F"))
+	colorNativeBtnPressedBG  = s.LightDark(s.Hex("#D9DDE6"), s.Hex("#46464C"))
+	colorNativeBtnBorder     = s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(255, 255, 255, 0.10))
+	colorNativeText          = s.LightDark(s.Hex("#1D1D1F"), s.Hex("#F5F5F7"))
+	colorNativeMuted         = s.LightDark(s.Hex("#6E6E73"), s.Hex("#98989D"))
+	colorNativeSubtle        = s.LightDark(s.Hex("#86868B"), s.Hex("#7C7C82"))
+	colorNativeDivider       = s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(255, 255, 255, 0.09))
+	colorNativeSuccess       = s.LightDark(s.Hex("#24B43D"), s.Hex("#30D158"))
+	colorNativeSuccessBg     = s.LightDark(s.RGBA(36, 180, 61, 0.16), s.RGBA(48, 209, 88, 0.22))
+	colorNativeWarning       = s.LightDark(s.Hex("#D97706"), s.Hex("#FF9F0A"))
+	colorNativeWarningBg     = s.LightDark(s.RGBA(217, 119, 6, 0.16), s.RGBA(255, 159, 10, 0.22))
+	colorNativeDanger        = s.LightDark(s.Hex("#DC2626"), s.Hex("#FF453A"))
+	colorNativeDangerBg      = s.LightDark(s.RGBA(220, 38, 38, 0.14), s.RGBA(255, 69, 58, 0.20))
+	colorNativeAccent        = s.LightDark(s.Hex("#007AFF"), s.Hex("#0A84FF"))
+	colorNativeAccentSoft    = s.LightDark(s.RGBA(0, 122, 255, 0.12), s.RGBA(10, 132, 255, 0.18))
+	colorNativeAccentHoverBG = s.LightDark(s.RGBA(0, 122, 255, 0.20), s.RGBA(10, 132, 255, 0.28))
+	colorNativeAccentPressBG = s.LightDark(s.RGBA(0, 122, 255, 0.28), s.RGBA(10, 132, 255, 0.36))
+	colorNativeAccentRing    = s.LightDark(s.RGBA(0, 122, 255, 0.45), s.RGBA(10, 132, 255, 0.55))
+	colorNativeMutedBg       = s.LightDark(s.RGBA(110, 110, 115, 0.14), s.RGBA(152, 152, 157, 0.18))
+	colorNativeRowHoverBG    = s.LightDark(s.RGBA(0, 0, 0, 0.04), s.RGBA(255, 255, 255, 0.06))
+	colorNativeMonoBG        = s.LightDark(s.Hex("#F7F8FA"), s.Hex("#161618"))
+	colorNativeMonoBorder    = s.LightDark(s.Hex("#E2E5EB"), s.RGBA(255, 255, 255, 0.10))
+	colorNativeMonoText      = s.LightDark(s.Hex("#1F2329"), s.Hex("#D1D5DB"))
 
 	// Option A · Main Window layout & typography styles (zero redundant card nesting).
 	styleNativeShell = s.Of(
@@ -249,6 +261,9 @@ var (
 		s.TextColor(colorNativeText),
 		s.BorderWidth(1),
 		s.BorderColor(colorNativeBtnBorder),
+		s.Hover(s.Background(colorNativeBtnHoverBG)),
+		s.Pressed(s.Background(colorNativeBtnPressedBG)),
+		styleClickable,
 	)
 	styleNativeAccentOutlineBtn = s.Of(
 		s.Height(30),
@@ -260,6 +275,9 @@ var (
 		s.TextColor(colorNativeAccent),
 		s.BorderWidth(1),
 		s.BorderColor(colorNativeAccentRing),
+		s.Hover(s.Background(colorNativeAccentHoverBG)),
+		s.Pressed(s.Background(colorNativeAccentPressBG)),
+		styleClickable,
 	)
 	styleNativeInlineBtn = s.Of(
 		s.Height(22),
@@ -270,6 +288,32 @@ var (
 		s.TextColor(colorNativeMuted),
 		s.BorderWidth(1),
 		s.BorderColor(colorNativeBtnBorder),
+		s.Hover(s.Background(colorNativeBtnHoverBG), s.TextColor(colorNativeText)),
+		s.Pressed(s.Background(colorNativeBtnPressedBG)),
+		styleClickable,
+	)
+	styleNativeInlineIconBtn = s.Of(
+		s.Width(22),
+		s.Height(22),
+		s.Padding(0),
+		s.Radius(5),
+		s.Background(s.Transparent),
+		s.TextColor(colorNativeMuted),
+		s.BorderWidth(0),
+		s.Hover(s.Background(colorNativeBtnBG), s.TextColor(colorNativeText)),
+		s.Pressed(s.Background(colorNativeBtnPressedBG)),
+		styleClickable,
+	)
+	styleHelpIconBtn = s.Of(
+		s.Width(20),
+		s.Height(20),
+		s.Padding(0),
+		s.Radius(radiusPill),
+		s.Background(s.Transparent),
+		s.TextColor(colorNativeMuted),
+		s.BorderWidth(0),
+		s.Hover(s.Background(colorNativeBtnBG), s.TextColor(colorNativeText)),
+		styleClickable,
 	)
 	styleNativeDiagLabel = s.Of(
 		s.FontSize(12),
@@ -310,6 +354,39 @@ var (
 		s.TextColor(colorNativeText),
 		s.BorderWidth(1),
 		s.BorderColor(colorNativeBtnBorder),
+		s.Hover(s.Background(colorNativeBtnHoverBG)),
+		s.Pressed(s.Background(colorNativeBtnPressedBG)),
+		styleClickable,
+	)
+	styleNativeFooterIconBtn = s.Of(
+		s.Width(30),
+		s.Height(28),
+		s.Padding(0),
+		s.Radius(radiusButton),
+		s.Background(colorNativeBtnBG),
+		s.TextColor(colorNativeText),
+		s.BorderWidth(1),
+		s.BorderColor(colorNativeBtnBorder),
+		s.Hover(s.Background(colorNativeBtnHoverBG)),
+		s.Pressed(s.Background(colorNativeBtnPressedBG)),
+		styleClickable,
+	)
+	styleLinkRowLocked = s.Of(
+		s.Width(s.Fill),
+		s.Height(42),
+		s.Padding(0, 8),
+		s.Radius(radiusInput),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(spaceSM),
+		s.Cursor(s.CursorDefault),
+	)
+	styleLinkRowDraggable = s.Of(
+		s.Width(s.Fill),
+		s.Padding(0, 8),
+		s.Radius(radiusInput),
+		s.Hover(s.Background(colorNativeRowHoverBG)),
+		s.Cursor(s.CursorPointer),
 	)
 )
 

@@ -361,7 +361,8 @@ func TestPhase1MainWindowFeaturesAndGating(t *testing.T) {
 	defer a.stop()
 
 	waitUntil(t, tt, "main loaded with version banner", func() bool {
-		return a.statusLoaded.Peek() && tt.HasText("下载新版") && tt.HasText("打开 NAS")
+		_, hasOpenNAS := tt.Find("打开 NAS")
+		return a.statusLoaded.Peek() && tt.HasText("下载新版") && hasOpenNAS
 	})
 
 	// Non-admin must NOT see 管理后台 button or tray AdminEnabled.
@@ -625,4 +626,75 @@ func TestPhase1AutoStartTrayBidirectionalSync(t *testing.T) {
 		return ok && !ops.IsAutoStartEnabled() && !a.settings.autoStart.Peek() && !st.AutoStartEnabled && !menuChecked(st) && a.settings.settingsErr.Peek() != ""
 	})
 	ops.setAutoStartError(nil)
+}
+
+func TestWindowResizePolicies(t *testing.T) {
+	mainOpts := mainWindowOptions(false, "main", nil)
+	if !mainOpts.DisableResize || !mainOpts.DisableMaximize || !mainOpts.DisableFullScreen {
+		t.Fatalf("main window must disable resize/maximize/fullscreen, got %+v", mainOpts)
+	}
+	if mainOpts.Width != mainWindowWidth || mainOpts.Height != mainWindowHeight ||
+		mainOpts.MinWidth != mainWindowWidth || mainOpts.MaxWidth != mainWindowWidth ||
+		mainOpts.MinHeight != mainWindowHeight || mainOpts.MaxHeight != mainWindowHeight {
+		t.Fatalf("main window must lock fixed %dx%d size, got %+v", mainWindowWidth, mainWindowHeight, mainOpts)
+	}
+
+	settingsOpts := settingsWindowOptions("设置 · FnCPN", "settings", nil)
+	if settingsOpts.DisableResize {
+		t.Fatalf("settings window must remain resizable, got %+v", settingsOpts)
+	}
+	if settingsOpts.Width != settingsWindowWidth || settingsOpts.Height != settingsWindowHeight ||
+		settingsOpts.MinWidth != settingsWindowMinWidth || settingsOpts.MinHeight != settingsWindowMinHeight {
+		t.Fatalf("unexpected settings window bounds: %+v", settingsOpts)
+	}
+
+	adminOpts := adminWindowOptions("FnCPN 管理后台", "", nil)
+	if adminOpts.DisableResize {
+		t.Fatalf("admin window must remain resizable, got %+v", adminOpts)
+	}
+	if adminOpts.Width != 1000 || adminOpts.Height != 720 || adminOpts.MinWidth != 640 || adminOpts.MinHeight != 480 {
+		t.Fatalf("unexpected admin window bounds: %+v", adminOpts)
+	}
+}
+
+func TestLinkPriorityReorderAndSwitch(t *testing.T) {
+	b := newPhase1Backend(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
+	a := newApp(nil, b)
+	a.settings.activeTab.Set("network")
+
+	tt := ui.NewTester(a.settingsView, settingsWindowWidth, settingsWindowHeight)
+	defer a.settings.cancelStreams()
+
+	waitUntil(t, tt, "network settings loaded with locked LAN row", func() bool {
+		return b.callCount(client.MethodLinkSettings) > 0 &&
+			tt.HasText("局域网 · 始终优先") &&
+			tt.HasText("IPv6 直连")
+	})
+
+	// Drag-and-drop reorder: move index 2 (cloudflare) to index 0 (before ipv6).
+	a.settings.reorderLinks(nil, []int{2}, 0)
+	waitUntil(t, tt, "reordered link saved", func() bool {
+		links := a.settings.links.Peek()
+		return !a.settings.linkBusy.Peek() && len(links) == 3 && links[0].Link == "cloudflare" && b.callCount(client.MethodSetLinkSettings) >= 1
+	})
+
+	// Toggle switch off for cloudflare.
+	a.settings.setLinkEnabled(nil, "cloudflare", false)
+	waitUntil(t, tt, "switch disable saved", func() bool {
+		links := a.settings.links.Peek()
+		return !a.settings.linkBusy.Peek() && len(links) == 3 && links[0].Link == "cloudflare" && !links[0].Enabled && b.callCount(client.MethodSetLinkSettings) >= 2
+	})
+	tt.Frame()
+	if !tt.HasText("Cloudflare WSS/WG · 已禁用") {
+		t.Fatalf("expected disabled suffix on toggled link row")
+	}
+
+	// Restore default order & enabled state.
+	a.settings.resetLinks(nil)
+	waitUntil(t, tt, "reset links saved", func() bool {
+		links := a.settings.links.Peek()
+		return !a.settings.linkBusy.Peek() && len(links) == 3 && links[0].Link == "ipv6" && links[0].Enabled && links[2].Enabled
+	})
+
+	assertCleanTester(t, tt)
 }

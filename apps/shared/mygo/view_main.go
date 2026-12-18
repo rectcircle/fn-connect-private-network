@@ -88,40 +88,73 @@ func (a *app) view() {
 			})
 		})
 
-		// 2. Footer Utility Bar (Option A: left = Change NAS / Admin; right = Copy / Open Logs / Refresh / Quit)
+		// 2. Footer Utility Bar (Option A: left = Change NAS / Admin; right = icon-only Copy / Open Logs / Refresh + Quit)
 		ui.Row().Style(styleNativeFooter).Children(func() {
 			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
-					ui.Button(a.trFn("更换 NAS")).
-						Style(styleNativeFooterBtn).
-						Disabled(func() bool { return a.busy.Get() }).
-						OnClick(func() { a.changeServer(c) })
+					uiLabeledIconButton(
+						iconSwap,
+						a.trFn("更换 NAS"),
+						a.trFn("更换 NAS"),
+						false,
+						func() bool { return a.busy.Get() },
+						func() { a.changeServer(c) },
+						styleNativeFooterBtn,
+					)
 				})
 				ui.Show(func() bool { return !a.showLogin.Get() && a.diagnostics.Get().Administrator }, func() {
-					ui.Button(a.trFn("管理后台")).
-						Style(styleNativeFooterBtn).
-						Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
-						OnClick(func() { a.openAdmin(c) })
+					uiLabeledIconButton(
+						iconGlobe,
+						a.trFn("管理后台"),
+						a.trFn("在浏览器中打开管理后台"),
+						false,
+						func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
+						func() { a.openAdmin(c) },
+						styleNativeFooterBtn,
+					)
 				})
 			})
 			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
-					ui.Button(a.trFn("复制诊断")).
-						Style(styleNativeFooterBtn).
-						OnClick(func() { a.copyDiagnostics() })
+					uiIconButton(
+						iconCopy,
+						a.trFn("复制诊断"),
+						a.trFn("复制诊断信息"),
+						styleNativeFooterIconBtn,
+						14,
+						nil,
+						func() { a.copyDiagnostics() },
+					)
 				})
-				ui.Button(a.trFn("打开日志")).
-					Style(styleNativeFooterBtn).
-					OnClick(func() { a.openLogsDir() })
+				uiIconButton(
+					iconFolder,
+					a.trFn("打开日志"),
+					a.trFn("打开日志"),
+					styleNativeFooterIconBtn,
+					14,
+					nil,
+					func() { a.openLogsDir() },
+				)
 				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
-					ui.Button(a.trFn("刷新")).
-						Style(styleNativeFooterBtn).
-						Disabled(func() bool { return a.busy.Get() }).
-						OnClick(func() { a.refresh(c) })
+					uiIconButton(
+						iconRefresh,
+						a.trFn("刷新"),
+						a.trFn("刷新状态"),
+						styleNativeFooterIconBtn,
+						14,
+						func() bool { return a.busy.Get() },
+						func() { a.refresh(c) },
+					)
 				})
-				ui.Button(a.trFn("退出")).
-					Style(styleNativeFooterBtn).
-					OnClick(func() { a.quit() })
+				uiLabeledIconButton(
+					iconPower,
+					a.trFn("退出"),
+					a.trFn("停止连接并退出"),
+					false,
+					nil,
+					func() { a.quit() },
+					styleNativeFooterBtn,
+				)
 			})
 		})
 
@@ -198,9 +231,15 @@ func (a *app) mainPanelView(c *ui.Context) {
 			uiNativeKVRow(a.trFn("最近握手"), func() string { return formatHandshake(a.status.Get()) }, true)
 			uiNativeKVRow(func() string { return "DNS" }, func() string { return formatDNS(a.status.Get()) }, true, func() {
 				ui.Show(func() bool { return a.status.Get().DNS.Suffix != "" }, func() {
-					ui.Button(a.trFn("复制")).
-						Style(styleNativeInlineBtn).
-						OnClick(func() { a.copyDNSSuffix() })
+					uiIconButton(
+						iconCopy,
+						a.trFn("复制"),
+						a.trFn("复制 DNS 后缀"),
+						styleNativeInlineIconBtn,
+						13,
+						nil,
+						func() { a.copyDNSSuffix() },
+					)
 				})
 			})
 			uiNativeKVRow(a.trFn("特权服务"), func() string { return formatPrivilegedStatus(a.diagnostics.Get(), a.tr) }, false, func() {
@@ -223,35 +262,71 @@ func (a *app) mainPanelView(c *ui.Context) {
 				ui.Show(func() bool {
 					return isConnectedState(a.status.Get().State) && a.diagnostics.Get().NASAddress != ""
 				}, func() {
-					ui.Button(a.trFn("打开 NAS")).
-						Style(styleNativeInlineBtn).
-						OnClick(func() { a.openNASInBrowser() })
+					uiIconButton(
+						iconExternalLink,
+						a.trFn("打开 NAS"),
+						a.trFn("在浏览器中打开 NAS 管理页面"),
+						styleNativeInlineIconBtn,
+						13,
+						nil,
+						func() { a.openNASInBrowser() },
+					)
 				})
 			})
 		})
 
 		// Primary Action Strip (Disconnect/Connect + Re-login + Re-check + Accent-Outline Settings)
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-			ui.Button(func() string {
-				return a.primaryActionLabel(a.status.Get())
-			}).
-				Style(styleNativeActionBtn, s.Grow(1)).
-				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
-				OnClick(func() { a.primaryAction(c) })
+			uiLabeledIconButton(
+				func() *ui.SVG {
+					st := a.status.Get()
+					switch {
+					case needsLoginState(st.State):
+						return iconPersonKey
+					case isConnectedState(st.State):
+						return iconStop
+					default:
+						return iconBolt
+					}
+				},
+				func() string { return a.primaryActionLabel(a.status.Get()) },
+				func() string { return a.primaryActionLabel(a.status.Get()) },
+				false,
+				func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
+				func() { a.primaryAction(c) },
+				styleNativeActionBtn,
+				s.Grow(1),
+			)
 
-			ui.Button(a.trFn("重新登录")).
-				Style(styleNativeActionBtn).
-				Disabled(func() bool { return a.busy.Get() }).
-				OnClick(func() { a.openLogin(c, false) })
+			uiLabeledIconButton(
+				iconPersonKey,
+				a.trFn("重新登录"),
+				a.trFn("重新登录"),
+				false,
+				func() bool { return a.busy.Get() },
+				func() { a.openLogin(c, false) },
+				styleNativeActionBtn,
+			)
 
-			ui.Button(a.trFn("重新检测")).
-				Style(styleNativeActionBtn).
-				Disabled(func() bool { return a.busy.Get() || !a.daemonReachable.Get() }).
-				OnClick(func() { a.runCommand(c, client.MethodRetry) })
+			uiLabeledIconButton(
+				iconRefresh,
+				a.trFn("重新检测"),
+				a.trFn("重新检测"),
+				false,
+				func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
+				func() { a.runCommand(c, client.MethodRetry) },
+				styleNativeActionBtn,
+			)
 
-			ui.Button(a.trFn("设置")).
-				Style(styleNativeAccentOutlineBtn).
-				OnClick(func() { a.openSettingsWindow() })
+			uiLabeledIconButton(
+				iconGear,
+				a.trFn("设置"),
+				a.trFn("设置"),
+				false,
+				nil,
+				func() { a.openSettingsWindow() },
+				styleNativeAccentOutlineBtn,
+			)
 		})
 
 		// Recessed Diagnostics Section (Concise summary by default + expandable full JSON)

@@ -53,6 +53,22 @@ func newMyGoAdminWindow(tr func(string) string, onClosed func()) *mygoAdminWindo
 	}
 }
 
+func adminWindowOptions(title, targetURL string, session *mygo.Session) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:     title,
+		Width:     1000,
+		Height:    720,
+		MinWidth:  640,
+		MinHeight: 480,
+		StateKey:  "admin",
+		URL:       targetURL,
+		Page: mygo.PageOptions{
+			Session:   session,
+			Untrusted: true,
+		},
+	}
+}
+
 // Open opens (or reloads with a fresh ephemeral session) the dedicated admin
 // WebView window. Using NewEphemeralSession() + Untrusted: true guarantees:
 //  1. Session isolation: in-memory website data store (non-persistent on disk,
@@ -73,19 +89,10 @@ func (w *mygoAdminWindow) Open(targetURL string) error {
 	}
 
 	ephemeral := mygo.NewEphemeralSession()
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     w.tr("FnCPN 管理后台"),
-		Width:     1000,
-		Height:    720,
-		MinWidth:  640,
-		MinHeight: 480,
-		StateKey:  "admin",
-		URL:       targetURL,
-		Page: mygo.PageOptions{
-			Session:   ephemeral,
-			Untrusted: true,
-		},
-	})
+	win := mygo.NewWindow(adminWindowOptions(w.tr("FnCPN 管理后台"), targetURL, ephemeral))
+	if icon := loadEmbeddedAppIcon(); len(icon) > 0 {
+		_ = win.SetIcon(icon)
+	}
 
 	w.mu.Lock()
 	w.win = win

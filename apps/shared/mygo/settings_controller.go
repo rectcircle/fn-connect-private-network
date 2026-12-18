@@ -39,10 +39,11 @@ type settingsController struct {
 	autoStart    *ui.Signal[bool]
 
 	// Link priority settings
-	linkFNID  *ui.Signal[string]
-	links     *ui.Signal[[]client.LinkPreference]
-	linkBusy  *ui.Signal[bool]
-	linkError *ui.Signal[string]
+	linkFNID    *ui.Signal[string]
+	links       *ui.Signal[[]client.LinkPreference]
+	linkEnabled map[string]*ui.Signal[bool]
+	linkBusy    *ui.Signal[bool]
+	linkError   *ui.Signal[string]
 
 	// Cloudflare entry & smart selection
 	entryView       *ui.Signal[client.EntrySelectionView]
@@ -81,6 +82,7 @@ func newSettingsController(a *app) *settingsController {
 		autoStart:       ui.NewSignal(false),
 		linkFNID:        ui.NewSignal(""),
 		links:           ui.NewSignalFunc(client.DefaultLinkPreferences(), func(_, _ []client.LinkPreference) bool { return false }),
+		linkEnabled:     make(map[string]*ui.Signal[bool]),
 		linkBusy:        ui.NewSignal(false),
 		linkError:       ui.NewSignal(""),
 		entryView:       ui.NewSignalFunc(client.EntrySelectionView{}, func(_, _ client.EntrySelectionView) bool { return false }),
@@ -165,7 +167,7 @@ func (sc *settingsController) loadAll(c *ui.Context) {
 			if linkErr == nil {
 				sc.linkFNID.Set(linkCfg.FNID)
 				if len(linkCfg.Links) > 0 {
-					sc.links.Set(linkCfg.Links)
+					sc.applyLinks(linkCfg.Links)
 				}
 				sc.linkError.Set("")
 			} else {
@@ -231,6 +233,32 @@ func (sc *settingsController) toggleAutoStart(enabled bool) {
 
 // --- Link priority settings ---
 
+func (sc *settingsController) linkEnabledSig(link string, initial bool) *ui.Signal[bool] {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sig, ok := sc.linkEnabled[link]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(initial)
+	sc.linkEnabled[link] = sig
+	return sig
+}
+
+func (sc *settingsController) applyLinks(links []client.LinkPreference) {
+	sc.links.Set(links)
+	sc.mu.Lock()
+	sigs := make(map[string]*ui.Signal[bool], len(sc.linkEnabled))
+	for k, v := range sc.linkEnabled {
+		sigs[k] = v
+	}
+	sc.mu.Unlock()
+	for _, l := range links {
+		if sig, ok := sigs[l.Link]; ok && sig.Peek() != l.Enabled {
+			sig.Set(l.Enabled)
+		}
+	}
+}
+
 func (sc *settingsController) setLinkEnabled(c *ui.Context, link string, enabled bool) {
 	next := toggleLinkPreference(sc.links.Peek(), link, enabled)
 	sc.saveLinks(c, next)
@@ -239,6 +267,21 @@ func (sc *settingsController) setLinkEnabled(c *ui.Context, link string, enabled
 func (sc *settingsController) moveLink(c *ui.Context, index, delta int) {
 	next, ok := moveLinkPreference(sc.links.Peek(), index, delta)
 	if !ok {
+		return
+	}
+	sc.saveLinks(c, next)
+}
+
+func (sc *settingsController) reorderLinks(c *ui.Context, rows []int, to int) {
+	if sc.linkBusy.Peek() {
+		return
+	}
+	cur := sc.links.Peek()
+	if len(rows) == 0 || len(cur) < 2 {
+		return
+	}
+	next := ui.MoveItems(cur, rows, to)
+	if slices.Equal(cur, next) {
 		return
 	}
 	sc.saveLinks(c, next)
@@ -277,9 +320,9 @@ func (sc *settingsController) saveLinks(c *ui.Context, next []client.LinkPrefere
 			}
 			sc.linkFNID.Set(saved.FNID)
 			if len(saved.Links) > 0 {
-				sc.links.Set(saved.Links)
+				sc.applyLinks(saved.Links)
 			} else {
-				sc.links.Set(next)
+				sc.applyLinks(next)
 			}
 			sc.app.showToast(sc.app.trPeek("链路优先级已保存"))
 		})
