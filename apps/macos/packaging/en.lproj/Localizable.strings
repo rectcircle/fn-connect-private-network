@@ -851,6 +851,7 @@
 "开机自动启动" = "Launch at login";
 "开源仓库" = "Repository";
 "当前入口" = "Current entry";
+"当前已在使用所选入口" = "The selected entry is already in use";
 "手动优选" = "Manual optimize";
 "按顺序尝试建立连接，可禁用或调整链路优先级" = "Connections are attempted in order; disable or reorder links below";
 "捐赠支持" = "Donate";
@@ -859,6 +860,7 @@
 "更改入口地址可能会短暂重连当前隧道，是否继续？" = "Changing the entry address may briefly reconnect the tunnel. Continue?";
 "最近优选" = "Last optimized";
 "校验地址" = "Validate address";
+"测速结果反映这台设备到 Cloudflare 入口的速度，按下载 80%、上传 20% 评分。你也可以选择其他入口。" = "Speed results reflect this device to Cloudflare entries, scored 80% download and 20% upload. You can also choose another entry.";
 "测速详情" = "Speed test details";
 "版本不兼容，需要升级" = "Version incompatible, upgrade required";
 "特权服务未运行" = "Privileged service not running";

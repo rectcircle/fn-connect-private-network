@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/rectcircle/fn-connect-private-network/internal/client"
+	cf "github.com/rectcircle/fn-connect-private-network/internal/cloudflare"
 	"github.com/rectcircle/fn-connect-private-network/internal/version"
 )
 
@@ -18,24 +20,43 @@ func (a *app) settingsView() {
 	sc.loadAll(c)
 	ui.OnCleanup(sc.cancelStreams)
 
-	// Sync entry mode selector changes to daemon.
+	// Sync entry mode selector changes to daemon (ignoring programmatic snapshot renders).
 	lastMode := sc.entryMode.Peek()
 	ui.Effect(func() {
 		cur := sc.entryMode.Get()
 		if cur != lastMode {
 			lastMode = cur
+			if sc.cfRendering {
+				return
+			}
 			v := cur
 			c.Post(func() { sc.selectEntryMode(c, v) })
 		}
 	})
 
-	// Sync manual address family selector changes to address editor preview.
+	// Sync manual address family selector changes to address editor preview (reset prefix & suffix).
 	lastFamily := sc.cfAddrFamily.Peek()
 	ui.Effect(func() {
 		cur := sc.cfAddrFamily.Get()
 		if cur != lastFamily {
 			lastFamily = cur
-			c.Post(func() { sc.refreshAddressEditor(c) })
+			if sc.cfRendering {
+				return
+			}
+			c.Post(func() { sc.editAddress(c, true, false) })
+		}
+	})
+
+	// Sync manual address prefix selector changes to address editor preview (clear suffix).
+	lastPrefix := sc.cfAddrPrefix.Peek()
+	ui.Effect(func() {
+		cur := sc.cfAddrPrefix.Get()
+		if cur != lastPrefix {
+			lastPrefix = cur
+			if sc.cfRendering {
+				return
+			}
+			c.Post(func() { sc.editAddress(c, false, true) })
 		}
 	})
 
@@ -74,6 +95,114 @@ func (a *app) settingsView() {
 			ui.AlertButton{
 				Label:   a.trPeek("确认"),
 				OnClick: func() { sc.runConfirm() },
+			},
+		)
+
+		// Interactive Cloudflare Entry Recommendation Review Dialog (aligned with legacy showEntryRecommendation)
+		ui.Dialog(sc.cfReviewOpen, func(panel ui.Element) {
+			ui.Column().Style(s.Width(480), s.Padding(spaceLG), s.Gap(spaceMD)).Children(func() {
+				ui.Text(a.trFn("选择 Cloudflare 入口")).Style(styleSection)
+				ui.Text(func() string {
+					rep := sc.cfReport.Get()
+					sel := sc.cfSelectedCandidate.Get()
+					if rep.ApplyBlocked || sel == "" || !isCandidateEligible(rep.View.Rows, sel) {
+						if rep.Message != "" {
+							return a.tr(rep.Message)
+						}
+						return a.tr("没有入口完成下载和上传，未修改配置。请查看各项失败原因。")
+					}
+					return a.tr("测速结果反映这台设备到 Cloudflare 入口的速度，按下载 80%、上传 20% 评分。你也可以选择其他入口。")
+				}).Style(styleCaption)
+
+				ui.ScrollView().Style(s.Width(s.Fill), s.MinHeight(120), s.MaxHeight(260)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(spaceXS)).Children(func() {
+						ui.For(func() []cf.MeasurementRow { return sc.cfReport.Get().View.Rows }, func(r cf.MeasurementRow) string { return r.ID }, func(r cf.MeasurementRow) {
+							row := r
+							ui.Row().
+								Style(
+									s.Width(s.Fill),
+									s.Padding(8, 10),
+									s.Radius(radiusInput),
+									s.Align(s.Center),
+									s.Justify(s.SpaceBetween),
+									s.Gap(spaceSM),
+									s.BorderWidth(1),
+									s.BorderColor(colorNativeDivider),
+									s.When(func() bool { return sc.cfSelectedCandidate.Get() == row.IP && row.Eligible }, styleLinkRowSelected),
+									s.When(func() bool { return row.Eligible }, styleClickable),
+								).
+								OnClick(func() {
+									if row.Eligible {
+										sc.cfSelectedCandidate.Set(row.IP)
+									}
+								}).
+								Children(func() {
+									ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+										ui.Text(func() string {
+											title := row.IP
+											if row.Recommended {
+												title += " · " + a.tr("推荐")
+											}
+											if row.Current {
+												title += " · " + a.tr("当前")
+											}
+											return title
+										}).Style(styleMono, s.TextColor(func() s.Color {
+											if !row.Eligible {
+												return colorNativeMuted
+											}
+											return colorNativeText
+										}))
+										ui.Text(func() string {
+											return formatEntryMetricRow(row, a.tr)
+										}).Style(styleCaption)
+									})
+								})
+						})
+					})
+				})
+
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(spaceSM)).Children(func() {
+					ui.Button(a.trFn("保留当前配置")).
+						Style(styleSecondaryBtn).
+						OnClick(func() { sc.dismissReview(c) })
+					ui.PrimaryButton(a.trFn("应用所选入口")).
+						Style(stylePrimaryBtn).
+						Disabled(func() bool {
+							rep := sc.cfReport.Get()
+							return sc.cfBusy.Get() || rep.ApplyBlocked || !isCandidateEligible(rep.View.Rows, sc.cfSelectedCandidate.Get())
+						}).
+						OnClick(func() { sc.applySelectedReviewCandidate(c) })
+				})
+			})
+		})
+
+		// Cloudflare Entry Failure Dialog (aligned with legacy showEntryFailure)
+		ui.AlertDialog(
+			sc.cfFailureOpen,
+			sc.cfFailureTitle,
+			func() string {
+				sum := sc.cfFailureSummary.Get()
+				det := sc.cfFailureDetail.Get()
+				if det != "" && det != sum {
+					return sum + "\n\n" + det
+				}
+				return sum
+			},
+			ui.AlertButton{
+				Label:   a.trPeek("知道了"),
+				OnClick: func() { sc.dismissEntryFailure(c) },
+			},
+		)
+
+		// Cloudflare Entry Notice Dialog (no-change notification)
+		ui.AlertDialog(
+			sc.cfNoticeOpen,
+			sc.cfNoticeTitle,
+			func() string { return "" },
+			ui.AlertButton{
+				Label:   a.trPeek("知道了"),
+				OnClick: func() { sc.dismissEntryNotice(c) },
 			},
 		)
 	})
@@ -137,20 +266,14 @@ func (a *app) settingsGeneralTab(c *ui.Context) {
 func (a *app) settingsNetworkTab(c *ui.Context) {
 	sc := a.settings
 	ui.Column().Style(s.Width(s.Fill), s.Gap(spaceMD)).Children(func() {
-		// 1. Enabled Links and Priority Card (locked LAN row + drag-to-reorder remote links + switches + move up/down + restore defaults)
+		// 1. Enabled Links and Priority Card (locked LAN row + selectable drag-to-reorder remote links + switches + bottom selection action bar)
 		uiCard(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(spaceSM)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
-					ui.Text(a.trFn("开关与优先级")).Style(styleSection)
-					uiHelpIconButton(
-						func() string { return a.tr("开关与优先级") },
-						a.trFn("打开或关闭开关可启用或禁用对应链路；拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。"),
-					)
-				})
-				ui.Button(a.trFn("恢复默认")).
-					Style(styleCompactBtn).
-					Disabled(func() bool { return sc.linkBusy.Get() }).
-					OnClick(func() { sc.resetLinks(c) })
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
+				ui.Text(a.trFn("开关与优先级")).Style(styleSection)
+				uiHelpIconButton(
+					func() string { return a.tr("开关与优先级") },
+					a.trFn("打开或关闭开关可启用或禁用对应链路；拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。"),
+				)
 			})
 			ui.Text(a.trFn("按顺序尝试建立连接，可禁用或调整链路优先级")).Style(styleCaption)
 
@@ -170,38 +293,41 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				ui.Switch(localAlwaysOn, "").Disabled(true)
 			})
 
-			// Rows 1..N: Remote links support drag-and-drop priority reordering, switch toggling, and move up/down buttons.
+			// Rows 1..N: Remote links support click-to-select, drag-and-drop priority reordering, and switch toggling.
 			ui.List(sc.links, func(item client.LinkPreference) string { return item.Link }, func(item client.LinkPreference, r ui.ListRow) {
 				linkKey := item.Link
 				enabledSig := sc.linkEnabledSig(linkKey, item.Enabled)
-				ui.Row().Style(s.Width(s.Fill), s.Height(42), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(spaceSM)).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-						ui.Icon(iconGrip).Style(s.FontSize(13), s.TextColor(colorNativeMuted))
-						ui.Text(func() string {
-							label := speedTestLinkLabel(linkKey, a.tr)
-							if a.status.Get().Path == linkKey {
-								return label + a.tr(" · 当前使用")
-							}
-							if !enabledSig.Get() {
-								return label + a.tr(" · 已禁用")
-							}
-							return label
-						}).Style(styleBody, s.TextColor(func() s.Color {
-							if !enabledSig.Get() {
-								return colorNativeMuted
-							}
-							return colorNativeText
-						}))
-					})
-					ui.Row().Style(s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
-						ui.Button(a.trFn("上移")).
-							Style(styleCompactBtn).
-							Disabled(func() bool { return sc.linkBusy.Get() || r.Index() <= 0 }).
-							OnClick(func() { sc.moveLink(c, r.Index(), -1) })
-						ui.Button(a.trFn("下移")).
-							Style(styleCompactBtn).
-							Disabled(func() bool { i := r.Index(); return sc.linkBusy.Get() || i < 0 || i >= len(sc.links.Get())-1 }).
-							OnClick(func() { sc.moveLink(c, r.Index(), 1) })
+				ui.Row().
+					Style(
+						s.Width(s.Fill),
+						s.Height(42),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Gap(spaceSM),
+						s.Padding(0, 8),
+						s.Radius(radiusInput),
+						s.When(func() bool { return sc.selectedLink.Get() == linkKey }, styleLinkRowSelected),
+					).
+					OnClick(func() { sc.selectLink(linkKey) }).
+					Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+							ui.Icon(iconGrip).Style(s.FontSize(13), s.TextColor(colorNativeMuted))
+							ui.Text(func() string {
+								label := speedTestLinkLabel(linkKey, a.tr)
+								if a.status.Get().Path == linkKey {
+									return label + a.tr(" · 当前使用")
+								}
+								if !enabledSig.Get() {
+									return label + a.tr(" · 已禁用")
+								}
+								return label
+							}).Style(styleBody, s.TextColor(func() s.Color {
+								if !enabledSig.Get() {
+									return colorNativeMuted
+								}
+								return colorNativeText
+							}))
+						})
 						ui.Switch(enabledSig, "").
 							Style(styleClickable).
 							Disabled(func() bool { return sc.linkBusy.Get() }).
@@ -209,7 +335,6 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 								sc.setLinkEnabled(c, linkKey, enabledSig.Peek())
 							})
 					})
-				})
 			}).
 				RowHeight(42).
 				MoveAnimation(ui.Animation{Duration: 180 * time.Millisecond}).
@@ -225,9 +350,39 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 					}
 					return float32(n * 42)
 				}))
+
+			// Selection-based priority action bar (aligned with legacy macOS bottom Up/Down/Restore controls)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+				uiLabeledIconButton(
+					iconArrowUp,
+					a.trFn("上移"),
+					a.trFn("上移"),
+					false,
+					func() bool { return sc.linkBusy.Get() || sc.selectedLinkIndex(sc.links.Get()) <= 0 },
+					func() { sc.moveSelectedLink(c, -1) },
+					styleCompactBtn,
+				)
+				uiLabeledIconButton(
+					iconArrowDown,
+					a.trFn("下移"),
+					a.trFn("下移"),
+					false,
+					func() bool {
+						links := sc.links.Get()
+						i := sc.selectedLinkIndex(links)
+						return sc.linkBusy.Get() || i < 0 || i >= len(links)-1
+					},
+					func() { sc.moveSelectedLink(c, 1) },
+					styleCompactBtn,
+				)
+				ui.Button(a.trFn("恢复默认")).
+					Style(styleCompactBtn).
+					Disabled(func() bool { return sc.linkBusy.Get() }).
+					OnClick(func() { sc.resetLinks(c) })
+			})
 		})
 
-		// 2. Cloudflare Entry & Smart Selection Card
+		// 2. Cloudflare Entry & Smart Selection Card (aligned with legacy macOS buildLinks cfGroup)
 		uiCard(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
 				ui.Text(a.trFn("Cloudflare 入口与优选")).Style(styleSection)
@@ -241,108 +396,298 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				ui.Text(sc.cfError).Style(styleDangerTxt)
 			})
 
-			uiKVRow(a.trFn("当前入口"), func() string {
-				st := sc.cfStatus.Get()
-				if st.CurrentIP != "" {
-					return st.CurrentIP
-				}
-				if st.ActualIP != "" {
-					return st.ActualIP
-				}
-				return "—"
-			}, true)
-			uiKVRow(a.trFn("最近优选"), func() string {
-				return formatEntryTime(sc.cfStatus.Get().TestedAt)
-			}, true)
-
+			// Entry selection mode (5 modes + backend titles + mode description)
 			uiFormField(a.trFn("入口策略"), func() {
-				ui.SelectNamed(sc.entryMode, entrySelectionModes, func(mode string) string {
-					return entryModeLabel(mode, a.trPeek)
-				}).Style(styleClickable)
-			})
-
-			// Optimize actions
-			ui.Row().Style(s.Gap(spaceSM), s.Align(s.Center)).Children(func() {
-				ui.PrimaryButton(a.trFn("智能优选")).
-					Style(stylePrimaryBtn).
-					Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
-					OnClick(func() { sc.startOptimizeCloudflare(c, true) })
-				ui.Button(a.trFn("手动优选")).
-					Style(styleSecondaryBtn).
-					Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
-					OnClick(func() { sc.startOptimizeCloudflare(c, false) })
-				ui.Show(func() bool { return sc.cfOptimizing.Get() }, func() {
-					ui.Button(a.trFn("取消优选")).
-						Style(styleSecondaryBtn).
-						OnClick(func() { sc.cancelOptimizeCloudflare() })
-				})
-			})
-
-			// Live optimization progress
-			ui.Show(func() bool { return sc.cfOptimizing.Get() || sc.cfStatus.Get().Message != "" }, func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-					ui.Show(func() bool { return sc.cfOptimizing.Get() }, func() {
-						ui.Spinner()
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+					ui.SelectNamed(sc.entryMode, entrySelectionModes, func(mode string) string {
+						return entryModeLabelWithTitles(mode, sc.entryView.Peek().Titles, a.trPeek)
+					}).
+						Disabled(func() bool {
+							ev := sc.entryView.Get()
+							return sc.cfBusy.Get() || sc.cfOptimizing.Get() || (len(ev.Titles) > 0 && !ev.Available)
+						}).
+						Style(styleClickable)
+					ui.Show(func() bool { return sc.entryView.Get().Description != "" }, func() {
+						ui.Text(func() string { return a.tr(sc.entryView.Get().Description) }).Style(styleCaption)
 					})
-					ui.Text(func() string {
-						st := sc.cfStatus.Get()
-						if st.Message != "" {
-							return st.Message
-						}
-						if st.Total > 0 {
-							return fmt.Sprintf("%s (%d/%d · %.1f Mbps)", st.Stage, st.Candidate, st.Total, st.Mbps)
-						}
-						return st.Stage
-					}).Style(styleCaption)
 				})
 			})
 
-			// Manual address editor
-			ui.Show(func() bool { return sc.entryMode.Get() == "manual" }, func() {
+			// Manual address editor (shown when backend marks Editable or user selects manual)
+			ui.Show(func() bool {
+				return sc.cfSnapshot.Get().Controls.Editable || sc.entryMode.Get() == "manual"
+			}, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(spaceSM)).Children(func() {
-					uiFormField(a.trFn("地址族"), func() {
-						ui.Select(sc.cfAddrFamily, []string{"ipv4", "ipv6"}).Style(styleClickable)
+					uiFormField(a.trFn("IP 版本"), func() {
+						ui.SelectNamed(sc.cfAddrFamily, []string{"4", "6"}, func(fam string) string {
+							titles := sc.cfSnapshot.Peek().Controls.FamilyTitles
+							if fam == "6" {
+								if len(titles) > 1 && titles[1] != "" {
+									return a.trPeek(titles[1])
+								}
+								return "IPv6"
+							}
+							if len(titles) > 0 && titles[0] != "" {
+								return a.trPeek(titles[0])
+							}
+							return "IPv4"
+						}).
+							Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
+							Style(styleClickable)
 					})
-					ui.Row().Style(s.Width(s.Fill), s.Gap(spaceSM)).Children(func() {
+
+					ui.Row().Style(s.Width(s.Fill), s.Gap(spaceSM), s.Align(s.End)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Gap(spaceXS)).Children(func() {
-							ui.Text(a.trFn("网段前缀")).Style(styleCaption)
-							ui.TextInput(sc.cfAddrPrefix).
-								Placeholder("104.16.0.0/16").
-								Style(styleInput)
+							ui.Text(a.trFn("网段")).Style(styleCaption)
+							ui.Show(func() bool { return len(sc.cfAddrEditor.Get().Prefixes) > 0 }, func() {
+								ui.Select(sc.cfAddrPrefix, sc.cfAddrEditor.Peek().Prefixes).
+									Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
+									Style(styleClickable)
+							}, func() {
+								ui.TextInput(sc.cfAddrPrefix).
+									Placeholder("104.16.0.0/16").
+									Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
+									Style(styleInput)
+							})
 						})
 						ui.Column().Style(s.Grow(1), s.Gap(spaceXS)).Children(func() {
-							ui.Text(a.trFn("入口后缀 / IP")).Style(styleCaption)
-							ui.TextInput(sc.cfAddrSuffix).
-								Placeholder("104.16.132.229").
-								Style(styleInput)
+							ui.Text(a.trFn("入口 IP")).Style(styleCaption)
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
+								ui.Show(func() bool {
+									ed := sc.cfAddrEditor.Get()
+									return ed.Fixed != "" || ed.Separator != ""
+								}, func() {
+									ui.Text(func() string {
+										ed := sc.cfAddrEditor.Get()
+										return ed.Fixed + ed.Separator
+									}).Style(styleMono)
+								})
+								ui.TextInput(sc.cfAddrSuffix).
+									Placeholder(a.trPeek("填写地址后缀或粘贴完整 IP")).
+									OnSubmit(func() { sc.submitManualCloudflareEntry(c) }).
+									Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
+									Style(s.Grow(1), s.Radius(radiusInput))
+							})
 						})
-					})
-					ui.Row().Style(s.Gap(spaceSM)).Children(func() {
-						ui.Button(a.trFn("校验地址")).
-							Style(styleSecondaryBtn).
-							OnClick(func() { sc.refreshAddressEditor(c) })
 						ui.PrimaryButton(a.trFn("应用入口")).
 							Style(stylePrimaryBtn).
-							Disabled(func() bool { return sc.cfBusy.Get() }).
+							Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
 							OnClick(func() { sc.submitManualCloudflareEntry(c) })
+					})
+
+					ui.Show(func() bool { return sc.cfAddrError.Get() != "" }, func() {
+						ui.Text(sc.cfAddrError).Style(styleDangerTxt)
 					})
 				})
 			})
 
-			// Candidates / History collapsible
-			ui.Collapsible(a.trPeek("候选入口列表"), sc.cfHistoryOpen, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(spaceXS)).Children(func() {
-					ui.Show(func() bool { return len(sc.cfStatus.Get().Candidates) == 0 }, func() {
-						ui.Text(a.trFn("暂无候选入口，请先运行优选")).Style(styleCaption)
+			// Single backend-driven action button + spinner (aligned with legacy cfOptimize + cfSpinner)
+			ui.Show(func() bool {
+				snap := sc.cfSnapshot.Get()
+				if sc.cfOptimizing.Get() {
+					return true
+				}
+				if snap.Controls.Action != "" || snap.Controls.Selection.Action != "" {
+					return true
+				}
+				// Fallback when daemon/mock omits Controls metadata.
+				return len(snap.Controls.Selection.Titles) == 0
+			}, func() {
+				ui.Row().Style(s.Gap(spaceSM), s.Align(s.Center)).Children(func() {
+					ui.PrimaryButton(func() string {
+						if sc.cfOptimizing.Get() {
+							return a.tr("取消入口测试")
+						}
+						snap := sc.cfSnapshot.Get()
+						if snap.Controls.Action != "" {
+							return a.tr(snap.Controls.Action)
+						}
+						if snap.Controls.Selection.Action != "" {
+							return a.tr(snap.Controls.Selection.Action)
+						}
+						return a.tr("一键配置")
+					}).
+						Style(stylePrimaryBtn).
+						Disabled(func() bool {
+							if sc.cfOptimizing.Get() {
+								return sc.cfCanceling.Get()
+							}
+							return sc.cfBusy.Get() || sc.speedRunning.Get()
+						}).
+						OnClick(func() { sc.optimizeEntryAction(c) })
+
+					ui.Show(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }, func() {
+						ui.Spinner()
 					})
-					ui.For(func() []string { return sc.cfStatus.Get().Candidates }, func(ip string) string { return ip }, func(ip string) {
-						candidateIP := ip
-						ui.Row().Style(styleKVRow).Children(func() {
-							ui.Text(candidateIP).Style(styleMono)
-							ui.Button(a.trFn("应用")).
-								Style(styleCompactBtn).
-								Disabled(func() bool { return sc.cfBusy.Get() }).
-								OnClick(func() { sc.applyCandidateIP(c, candidateIP, sc.cfStatus.Peek().TestedAt) })
+				})
+			})
+
+			// Current entry result / status (selectable, aligned with legacy cfStatus)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(spaceXS)).Children(func() {
+				ui.Show(func() bool { return sc.cfSnapshot.Get().Controls.Current != nil }, func() {
+					ui.Text(func() string {
+						cur := sc.cfSnapshot.Get().Controls.Current
+						if cur == nil {
+							return ""
+						}
+						lines := []string{
+							a.tr("当前入口最新测试结果"),
+							formatEntryMetricRow(*cur, a.tr),
+						}
+						if cur.TestedAt != "" {
+							lines = append(lines, formatEntryTime(cur.TestedAt))
+						}
+						return strings.Join(lines, "\n")
+					}).Selectable().Style(styleCaption)
+				}, func() {
+					ui.Show(func() bool { return sc.cfSnapshot.Get().Controls.Status != "" }, func() {
+						ui.Text(func() string {
+							raw := sc.cfSnapshot.Get().Controls.Status
+							parts := strings.Split(raw, "\n")
+							for i, p := range parts {
+								parts[i] = a.tr(p)
+							}
+							return strings.Join(parts, "\n")
+						}).Selectable().Style(styleCaption)
+					}, func() {
+						uiKVRow(a.trFn("当前入口"), func() string {
+							st := sc.cfStatus.Get()
+							if st.CurrentIP != "" {
+								return st.CurrentIP
+							}
+							if st.ActualIP != "" {
+								return st.ActualIP
+							}
+							return "—"
+						}, true)
+						uiKVRow(a.trFn("最近优选"), func() string {
+							return formatEntryTime(sc.cfStatus.Get().TestedAt)
+						}, true)
+					})
+				})
+			})
+
+			// Live 4-step MeasurementView progress & candidate rows (aligned with legacy cfTestResults)
+			ui.Show(func() bool {
+				pv := sc.cfProgressView.Get()
+				return sc.cfOptimizing.Get() || len(pv.Steps) > 0 || len(pv.Rows) > 0 || sc.cfStatus.Get().Message != ""
+			}, func() {
+				ui.Column().Style(styleMonoBox).Children(func() {
+					ui.Show(func() bool { return len(sc.cfProgressView.Get().Steps) > 0 }, func() {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(spaceSM)).Children(func() {
+							ui.For(func() []cf.MeasurementStep { return sc.cfProgressView.Get().Steps }, func(st cf.MeasurementStep) string { return st.Label }, func(st cf.MeasurementStep) {
+								step := st
+								ui.Text(func() string {
+									prefix := "○ "
+									switch step.State {
+									case "complete":
+										prefix = "✓ "
+									case "running":
+										prefix = "● "
+									case "failed":
+										prefix = "✕ "
+									}
+									return prefix + a.tr(step.Label)
+								}).Style(styleCaption, s.TextColor(func() s.Color {
+									switch step.State {
+									case "complete":
+										return s.Palette.Success
+									case "running":
+										return s.Palette.Accent
+									case "failed":
+										return s.Palette.Danger
+									default:
+										return colorNativeMuted
+									}
+								}))
+							})
+						})
+					})
+
+					ui.Show(func() bool {
+						return sc.cfProgressView.Get().Summary != "" || sc.cfStatus.Get().Message != "" || sc.cfStatus.Get().Stage != ""
+					}, func() {
+						ui.Text(func() string {
+							if sum := sc.cfProgressView.Get().Summary; sum != "" {
+								return sum
+							}
+							st := sc.cfStatus.Get()
+							if st.Message != "" {
+								return st.Message
+							}
+							if st.Total > 0 {
+								return fmt.Sprintf("%s (%d/%d · %.1f Mbps)", st.Stage, st.Candidate, st.Total, st.Mbps)
+							}
+							return st.Stage
+						}).Selectable().Style(styleCaption)
+					})
+
+					ui.For(func() []cf.MeasurementRow { return sc.cfProgressView.Get().Rows }, func(r cf.MeasurementRow) string { return r.ID }, func(r cf.MeasurementRow) {
+						row := r
+						ui.Text(func() string { return formatEntryMetricRow(row, a.tr) }).Selectable().Style(styleMonoMuted)
+					})
+				})
+			})
+
+			// Recent Entry History (reverse chronological, aligned with legacy renderEntryHistory)
+			ui.Show(func() bool { return len(sc.cfSnapshot.Get().Controls.History) > 0 }, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(spaceXS)).Children(func() {
+					ui.Text(a.trFn("最近入口记录")).Style(styleCaption)
+					ui.For(func() []client.EntryHistoryRow {
+						h := sc.cfSnapshot.Get().Controls.History
+						rev := make([]client.EntryHistoryRow, len(h))
+						for i := range h {
+							rev[i] = h[len(h)-1-i]
+						}
+						return rev
+					}, func(item client.EntryHistoryRow) string {
+						return item.At + "|" + item.Transition + "|" + item.Outcome
+					}, func(item client.EntryHistoryRow) {
+						row := item
+						ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0), s.Gap(2)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(spaceSM), s.Align(s.Center)).Children(func() {
+								ui.Text(formatEntryTime(row.At)).Style(styleMonoMuted)
+								ui.Text(func() string { return a.tr(row.Outcome) }).Style(styleBody)
+								if row.Reason != "" {
+									ui.Text(func() string { return a.tr(row.Reason) }).Style(styleCaption)
+								}
+							})
+							ui.Text(func() string {
+								parts := make([]string, 0, 4)
+								if row.Transition != "" {
+									parts = append(parts, row.Transition)
+								}
+								if row.Metrics != nil {
+									if row.Metrics.Location != "" {
+										parts = append(parts, row.Metrics.Location)
+									}
+									if row.Metrics.Download != nil {
+										parts = append(parts, fmt.Sprintf("%s %.2f Mbps", a.tr("下载"), *row.Metrics.Download))
+									}
+									if row.Metrics.Upload != nil {
+										parts = append(parts, fmt.Sprintf("%s %.2f Mbps", a.tr("上传"), *row.Metrics.Upload))
+									}
+								}
+								return strings.Join(parts, " · ")
+							}).Selectable().Style(styleCaption)
+						})
+					})
+				})
+			})
+
+			// Candidates collapsible (fallback direct apply when candidates are present)
+			ui.Show(func() bool { return len(sc.cfStatus.Get().Candidates) > 0 }, func() {
+				ui.Collapsible(a.trPeek("候选入口列表"), sc.cfHistoryOpen, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(spaceXS)).Children(func() {
+						ui.For(func() []string { return sc.cfStatus.Get().Candidates }, func(ip string) string { return ip }, func(ip string) {
+							candidateIP := ip
+							ui.Row().Style(styleKVRow).Children(func() {
+								ui.Text(candidateIP).Selectable().Style(styleMono)
+								ui.Button(a.trFn("应用")).
+									Style(styleCompactBtn).
+									Disabled(func() bool { return sc.cfBusy.Get() }).
+									OnClick(func() { sc.applyCandidateIP(c, candidateIP, sc.cfStatus.Peek().TestedAt) })
+							})
 						})
 					})
 				})
@@ -357,12 +702,20 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				ui.Text(sc.speedError).Style(styleDangerTxt)
 			})
 
-			// Target selector popover + Start / Cancel buttons
+			// Target selector dropdown popover + Start / Cancel buttons (aligned with legacy macOS selector)
 			ui.Row().Style(s.Gap(spaceSM), s.Align(s.Center)).Children(func() {
+				ui.Text(a.trFn("测试链路")).Style(styleCaption)
 				ui.Popover(
-					ui.Button(func() string { return speedTestTargetSummary(sc.speedTargets.Get(), a.tr) }).
-						Style(styleSecondaryBtn).
-						OnClick(func() { sc.speedPopoverOpen.Set(!sc.speedPopoverOpen.Peek()) }),
+					ui.Button("").
+						Label(a.trFn("测试链路")).
+						Style(styleNativeSelectTrigger).
+						Disabled(func() bool { return sc.speedRunning.Get() }).
+						OnClick(func() { sc.speedPopoverOpen.Set(!sc.speedPopoverOpen.Peek()) }).
+						Children(func() {
+							ui.Text(func() string { return speedTestTargetSummary(sc.speedTargets.Get(), a.tr) }).
+								Style(s.NoWrap(true), s.MaxLines(1))
+							ui.Icon(iconChevronDown).Style(s.FontSize(12), s.TextColor(colorNativeMuted))
+						}),
 					sc.speedPopoverOpen,
 					func(panel ui.Element) {
 						ui.Column().Style(s.Padding(spaceMD), s.Gap(spaceXS)).Children(func() {
@@ -380,18 +733,26 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 								})
 								ui.Checkbox(chk, speedTestLinkLabel(k, a.trPeek)).Style(styleClickable)
 							}
+							ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(spaceXS, 0, 0, 0)).Children(func() {
+								ui.Button(a.trFn("完成")).
+									Style(styleCompactBtn).
+									OnClick(func() { sc.speedPopoverOpen.Set(false) })
+							})
 						})
 					},
 				)
 
 				ui.PrimaryButton(a.trFn("开始测速")).
 					Style(stylePrimaryBtn).
-					Disabled(func() bool { return sc.speedRunning.Get() }).
+					Disabled(func() bool {
+						return sc.speedRunning.Get() || sc.cfBusy.Get() || sc.cfOptimizing.Get() || len(sc.speedTargets.Get()) == 0
+					}).
 					OnClick(func() { sc.startSpeedTest(c) })
 
 				ui.Show(func() bool { return sc.speedRunning.Get() }, func() {
 					ui.Button(a.trFn("取消测速")).
 						Style(styleSecondaryBtn).
+						Disabled(func() bool { return sc.speedStatus.Get().Stage == "restoring" }).
 						OnClick(func() { sc.cancelSpeedTest() })
 				})
 			})
@@ -465,7 +826,7 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 							return st.RestoreError
 						}
 						return a.tr("无异常")
-					}).Style(styleMonoMuted)
+					}).Selectable().Style(styleMonoMuted)
 				})
 			})
 		})

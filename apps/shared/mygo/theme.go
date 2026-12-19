@@ -212,7 +212,7 @@ var (
 	styleNativeBody = s.Of(
 		s.Width(s.Fill),
 		s.Grow(1),
-		s.Padding(20, 24, 14, 24),
+		s.Padding(18, 20, 14, 20),
 		s.Gap(14),
 	)
 	styleNativeBrandName = s.Of(
@@ -253,7 +253,7 @@ var (
 	)
 	styleNativeActionBtn = s.Of(
 		s.Height(30),
-		s.Padding(0, 12),
+		s.Padding(0, 10),
 		s.Radius(radiusButton),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
@@ -267,7 +267,7 @@ var (
 	)
 	styleNativeAccentOutlineBtn = s.Of(
 		s.Height(30),
-		s.Padding(0, 12),
+		s.Padding(0, 10),
 		s.Radius(radiusButton),
 		s.FontSize(12),
 		s.FontWeight(s.Semibold),
@@ -334,7 +334,7 @@ var (
 	)
 	styleNativeFooter = s.Of(
 		s.Width(s.Fill),
-		s.Padding(12, 24, 14, 24),
+		s.Padding(10, 20, 12, 20),
 		s.Wrap(true),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
@@ -387,6 +387,79 @@ var (
 		s.Radius(radiusInput),
 		s.Hover(s.Background(colorNativeRowHoverBG)),
 		s.Cursor(s.CursorPointer),
+	)
+	styleLinkRowSelected = s.Of(
+		s.Background(colorNativeAccentSoft),
+	)
+	styleNativeBackBtn = s.Of(
+		s.Height(28),
+		s.Padding(0, 8),
+		s.Radius(radiusInput),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(s.Transparent),
+		s.TextColor(colorNativeMuted),
+		s.BorderWidth(0),
+		s.Hover(s.Background(colorNativeBtnBG), s.TextColor(colorNativeText)),
+		s.Pressed(s.Background(colorNativeBtnPressedBG)),
+		styleClickable,
+	)
+	styleNativeDiagToggle = s.Of(
+		s.Height(24),
+		s.Padding(0, 6),
+		s.Radius(5),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(s.Transparent),
+		s.TextColor(colorNativeMuted),
+		s.BorderWidth(0),
+		s.Hover(s.Background(colorNativeRowHoverBG), s.TextColor(colorNativeText)),
+		s.Pressed(s.Background(colorNativeBtnBG)),
+		styleClickable,
+	)
+	styleNativeSelectTrigger = s.Of(
+		s.MinWidth(200),
+		s.Height(32),
+		s.Padding(0, 10),
+		s.Radius(radiusButton),
+		s.Justify(s.SpaceBetween),
+		s.Align(s.Center),
+		s.Gap(spaceSM),
+		s.FontSize(13),
+		s.Background(colorNativeBtnBG),
+		s.TextColor(colorNativeText),
+		s.BorderWidth(1),
+		s.BorderColor(colorNativeBtnBorder),
+		s.Hover(s.Background(colorNativeBtnHoverBG)),
+		s.Pressed(s.Background(colorNativeBtnPressedBG)),
+		styleClickable,
+	)
+	styleLoginSurface = s.Of(
+		s.Width(s.Fill),
+		s.Padding(spaceLG),
+		s.Gap(spaceMD),
+		s.Radius(radiusCard),
+		s.Background(colorNativeSubBG),
+		s.BorderWidth(1),
+		s.BorderColor(colorNativeDivider),
+	)
+	styleLoginTitle = s.Of(
+		s.FontSize(18),
+		s.FontWeight(s.Bold),
+		s.TextColor(colorNativeText),
+	)
+	styleLoginInput = s.Of(
+		s.Width(s.Fill),
+		s.Height(34),
+		s.Radius(radiusInput),
+	)
+	styleLoginPrimaryBtn = s.Of(
+		s.Width(s.Fill),
+		s.Height(36),
+		s.Radius(radiusBanner),
+		s.FontSize(13),
+		s.FontWeight(s.Semibold),
+		styleClickable,
 	)
 )
 

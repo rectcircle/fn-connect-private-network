@@ -275,48 +275,50 @@ func (a *app) mainPanelView(c *ui.Context) {
 			})
 		})
 
-		// Primary Action Strip (Disconnect/Connect + Re-login + Re-check + Accent-Outline Settings)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-			uiLabeledIconButton(
-				func() *ui.SVG {
-					st := a.status.Get()
-					switch {
-					case needsLoginState(st.State):
-						return iconPersonKey
-					case isConnectedState(st.State):
-						return iconStop
-					default:
-						return iconBolt
-					}
-				},
-				func() string { return a.primaryActionLabel(a.status.Get()) },
-				func() string { return a.primaryActionLabel(a.status.Get()) },
-				false,
-				func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
-				func() { a.primaryAction(c) },
-				styleNativeActionBtn,
-				s.Grow(1),
-			)
+		// Primary Action Strip (Compact primary + Re-login + Re-check grouped on left; Accent-Outline Settings on right)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(spaceSM)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				uiLabeledIconButton(
+					func() *ui.SVG {
+						st := a.status.Get()
+						switch {
+						case needsLoginState(st.State):
+							return iconPersonKey
+						case isConnectedState(st.State):
+							return iconStop
+						default:
+							return iconBolt
+						}
+					},
+					func() string { return a.primaryActionLabel(a.status.Get()) },
+					func() string { return a.primaryActionLabel(a.status.Get()) },
+					false,
+					func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
+					func() { a.primaryAction(c) },
+					styleNativeActionBtn,
+					s.MinWidth(92),
+				)
 
-			uiLabeledIconButton(
-				iconPersonKey,
-				a.trFn("重新登录"),
-				a.trFn("重新登录"),
-				false,
-				func() bool { return a.busy.Get() },
-				func() { a.openLogin(c, false) },
-				styleNativeActionBtn,
-			)
+				uiLabeledIconButton(
+					iconPersonKey,
+					a.trFn("重新登录"),
+					a.trFn("重新登录"),
+					false,
+					func() bool { return a.busy.Get() },
+					func() { a.openLogin(c, false) },
+					styleNativeActionBtn,
+				)
 
-			uiLabeledIconButton(
-				iconRefresh,
-				a.trFn("重新检测"),
-				a.trFn("重新检测"),
-				false,
-				func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
-				func() { a.runCommand(c, client.MethodRetry) },
-				styleNativeActionBtn,
-			)
+				uiLabeledIconButton(
+					iconRefresh,
+					a.trFn("重新检测"),
+					a.trFn("重新检测"),
+					false,
+					func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
+					func() { a.runCommand(c, client.MethodRetry) },
+					styleNativeActionBtn,
+				)
+			})
 
 			uiLabeledIconButton(
 				iconGear,
@@ -329,27 +331,36 @@ func (a *app) mainPanelView(c *ui.Context) {
 			)
 		})
 
-		// Recessed Diagnostics Section (Concise summary by default + expandable full JSON)
+		// Recessed Diagnostics Section: single disclosure toggle (Summary <-> full JSON) + selectable scrollable text
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text(a.trFn("诊断详情")).Style(styleNativeDiagLabel)
-				ui.Button(func() string {
-					if a.diagnosticsExpanded.Get() {
-						return a.tr("关闭")
-					}
-					return a.tr("详细信息")
-				}).
-					Style(styleNativeInlineBtn).
-					OnClick(func() { a.diagnosticsExpanded.Set(!a.diagnosticsExpanded.Peek()) })
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				uiLabeledIconButton(
+					func() *ui.SVG {
+						if a.diagnosticsExpanded.Get() {
+							return iconChevronDown
+						}
+						return iconChevronRight
+					},
+					a.trFn("诊断详情"),
+					a.trFn("详细信息"),
+					false,
+					nil,
+					func() { a.diagnosticsExpanded.Set(!a.diagnosticsExpanded.Peek()) },
+					styleNativeDiagToggle,
+				)
 			})
 
-			ui.Column().Style(styleNativeDiagBox).Children(func() {
+			ui.ScrollView().Style(
+				styleNativeDiagBox,
+				s.MinHeight(64),
+				s.MaxHeight(180),
+			).Children(func() {
 				ui.Text(func() string {
 					if a.diagnosticsExpanded.Get() {
 						return formatDiagnosticsJSON(a.diagnostics.Get(), a.daemonError.Get())
 					}
 					return formatDiagnosticsSummary(a.diagnostics.Get(), a.daemonError.Get(), a.tr)
-				}).Style(styleNativeDiagText)
+				}).Selectable().Style(styleNativeDiagText, s.Width(s.Fill))
 			})
 		})
 	})

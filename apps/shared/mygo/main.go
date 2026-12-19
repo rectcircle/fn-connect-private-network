@@ -60,7 +60,7 @@ func brandingIconPath(repoRoot string) string {
 }
 
 const (
-	mainWindowWidth         = 560
+	mainWindowWidth         = 480
 	mainWindowHeight        = 620
 	settingsWindowWidth     = 860
 	settingsWindowHeight    = 640

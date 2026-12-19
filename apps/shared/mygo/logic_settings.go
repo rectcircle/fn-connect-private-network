@@ -28,7 +28,12 @@ const (
 
 var allSpeedTestLinks = []string{"ipv6", "fn-connect", "cloudflare", "cloudflare-http"}
 
-var entrySelectionModes = []string{"auto", "performance", "data-saver", "manual"}
+var entrySelectionModes = []string{"auto", "performance", "saving", "manual", "dns"}
+
+type speedTestSnapshot struct {
+	client.SpeedTestStatus
+	View cf.MeasurementView `json:"view"`
+}
 
 // Link settings pure helpers.
 
@@ -87,9 +92,9 @@ func setEntrySelectionMode(ctx context.Context, backend daemonClient, fnID, mode
 	return out, err
 }
 
-func fetchCloudflareEntry(ctx context.Context, backend daemonClient) (client.CloudflareEntryStatus, error) {
-	var out client.CloudflareEntryStatus
-	err := backend.Call(ctx, methodCloudflareEntry, nil, &out)
+func fetchCloudflareEntry(ctx context.Context, backend daemonClient) (client.EntrySnapshot, error) {
+	var out client.EntrySnapshot
+	err := backend.Call(ctx, methodCloudflareEntry, map[string]bool{"localOnly": true}, &out)
 	return out, err
 }
 
@@ -106,8 +111,8 @@ func prepareCloudflareEntry(ctx context.Context, backend daemonClient, fnID stri
 	return out, err
 }
 
-func saveCloudflareEntry(ctx context.Context, backend daemonClient, req client.CloudflareEntryRequest) (client.CloudflareEntryStatus, error) {
-	var out client.CloudflareEntryStatus
+func saveCloudflareEntry(ctx context.Context, backend daemonClient, req client.CloudflareEntryRequest) (client.EntrySnapshot, error) {
+	var out client.EntrySnapshot
 	err := backend.Call(ctx, methodSetCloudflareEntry, req, &out)
 	return out, err
 }
@@ -119,27 +124,39 @@ func prepareEntryApplication(ctx context.Context, backend daemonClient, fnID, ip
 	return out, err
 }
 
+func streamOptimizeEntry(ctx context.Context, backend daemonClient, method string, onUpdate func(client.EntrySnapshot)) (client.EntrySnapshot, error) {
+	if method == "" {
+		method = methodOptimizeCloudflareEntry
+	}
+	var last client.EntrySnapshot
+	err := backend.Stream(ctx, method, nil, func(raw json.RawMessage) (bool, error) {
+		var snap client.EntrySnapshot
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &snap); err != nil {
+				return true, err
+			}
+			last = snap
+			if onUpdate != nil {
+				onUpdate(snap)
+			}
+		}
+		done := snap.Stage == "complete" || snap.Stage == "completed" || snap.Stage == "failed" || snap.Stage == "canceled" || snap.Outcome != ""
+		return done, nil
+	})
+	return last, err
+}
+
 func streamOptimizeCloudflareEntry(ctx context.Context, backend daemonClient, smart bool, onUpdate func(client.CloudflareEntryStatus)) (client.CloudflareEntryStatus, error) {
 	method := methodOptimizeCloudflareEntry
 	if smart {
 		method = methodOptimizeSmartCloudflare
 	}
-	var last client.CloudflareEntryStatus
-	err := backend.Stream(ctx, method, nil, func(raw json.RawMessage) (bool, error) {
-		var st client.CloudflareEntryStatus
-		if len(raw) > 0 {
-			if err := json.Unmarshal(raw, &st); err != nil {
-				return true, err
-			}
-			last = st
-			if onUpdate != nil {
-				onUpdate(st)
-			}
+	last, err := streamOptimizeEntry(ctx, backend, method, func(snap client.EntrySnapshot) {
+		if onUpdate != nil {
+			onUpdate(snap.CloudflareEntryStatus)
 		}
-		done := st.Stage == "complete" || st.Stage == "completed" || st.Stage == "failed" || st.Stage == "canceled" || st.Outcome != ""
-		return done, nil
 	})
-	return last, err
+	return last.CloudflareEntryStatus, err
 }
 
 // Speedtest & measurement preview helpers.
@@ -206,13 +223,16 @@ func speedTestTargetParam(selected []string) string {
 }
 
 func speedTestTargetSummary(selected []string, tr func(string) string) string {
-	if len(selected) == 0 || len(selected) == len(allSpeedTestLinks) {
+	if len(selected) == 0 {
+		return tr("选择测试链路")
+	}
+	if len(selected) == len(allSpeedTestLinks) {
 		return tr("全部链路")
 	}
 	if len(selected) == 1 {
 		return speedTestLinkLabel(selected[0], tr)
 	}
-	return fmt.Sprintf("%s (%d)", tr("已选链路"), len(selected))
+	return strings.ReplaceAll(tr("已选择 {0} 条链路"), "{0}", fmt.Sprintf("%d", len(selected)))
 }
 
 func speedTestLinkLabel(key string, tr func(string) string) string {
@@ -233,18 +253,75 @@ func speedTestLinkLabel(key string, tr func(string) string) string {
 }
 
 func entryModeLabel(mode string, tr func(string) string) string {
+	return entryModeLabelWithTitles(mode, nil, tr)
+}
+
+func entryModeLabelWithTitles(mode string, titles []string, tr func(string) string) string {
+	for i, m := range entrySelectionModes {
+		if m == mode && i < len(titles) && titles[i] != "" {
+			return tr(titles[i])
+		}
+	}
 	switch mode {
 	case "auto":
 		return tr("自动（普通网络）")
 	case "performance":
 		return tr("优先性能")
-	case "data-saver":
+	case "saving", "data-saver":
 		return tr("节省流量")
 	case "manual":
 		return tr("手动指定")
+	case "dns":
+		return tr("DNS 解析")
 	default:
 		return mode
 	}
+}
+
+func formatEntryMetricRow(row cf.MeasurementRow, tr func(string) string) string {
+	parts := make([]string, 0, 5)
+	if row.IP != "" {
+		parts = append(parts, row.IP)
+	}
+	if row.Location != "" {
+		parts = append(parts, row.Location)
+	}
+	if row.Download != nil {
+		parts = append(parts, tr("下载")+" "+fmt.Sprintf("%.2f Mbps", *row.Download))
+	}
+	if row.Upload != nil {
+		parts = append(parts, tr("上传")+" "+fmt.Sprintf("%.2f Mbps", *row.Upload))
+	}
+	if row.Status != "" {
+		parts = append(parts, tr(row.Status))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func defaultRecommendedCandidate(rows []cf.MeasurementRow) string {
+	for _, r := range rows {
+		if r.Recommended && r.Eligible && r.IP != "" {
+			return r.IP
+		}
+	}
+	for _, r := range rows {
+		if r.Eligible && r.IP != "" {
+			return r.IP
+		}
+	}
+	return ""
+}
+
+func isCandidateEligible(rows []cf.MeasurementRow, ip string) bool {
+	if ip == "" {
+		return false
+	}
+	for _, r := range rows {
+		if r.IP == ip {
+			return r.Eligible
+		}
+	}
+	return false
 }
 
 // Speedtest 18-stage localization & stage-specific metric helpers

@@ -39,72 +39,111 @@ type settingsController struct {
 	autoStart    *ui.Signal[bool]
 
 	// Link priority settings
-	linkFNID    *ui.Signal[string]
-	links       *ui.Signal[[]client.LinkPreference]
-	linkEnabled map[string]*ui.Signal[bool]
-	linkBusy    *ui.Signal[bool]
-	linkError   *ui.Signal[string]
+	linkFNID     *ui.Signal[string]
+	links        *ui.Signal[[]client.LinkPreference]
+	selectedLink *ui.Signal[string]
+	linkEnabled  map[string]*ui.Signal[bool]
+	linkBusy     *ui.Signal[bool]
+	linkError    *ui.Signal[string]
 
 	// Cloudflare entry & smart selection
-	entryView       *ui.Signal[client.EntrySelectionView]
-	entryMode       *ui.Signal[string]
-	cfStatus        *ui.Signal[client.CloudflareEntryStatus]
-	cfBusy          *ui.Signal[bool]
-	cfError         *ui.Signal[string]
-	cfAddrFamily    *ui.Signal[string]
-	cfAddrPrefix    *ui.Signal[string]
-	cfAddrSuffix    *ui.Signal[string]
-	cfAddrEditor    *ui.Signal[cf.AddressEditor]
-	cfOptimizing    *ui.Signal[bool]
-	cfHistoryOpen   *ui.Signal[bool]
+	entryView           *ui.Signal[client.EntrySelectionView]
+	entryMode           *ui.Signal[string]
+	cfSnapshot          *ui.Signal[client.EntrySnapshot]
+	cfStatus            *ui.Signal[client.CloudflareEntryStatus]
+	cfBusy              *ui.Signal[bool]
+	cfError             *ui.Signal[string]
+	cfAddrFamily        *ui.Signal[string]
+	cfAddrPrefix        *ui.Signal[string]
+	cfAddrSuffix        *ui.Signal[string]
+	cfAddrDirty         *ui.Signal[bool]
+	cfAddrEditor        *ui.Signal[cf.AddressEditor]
+	cfAddrError         *ui.Signal[string]
+	cfOptimizing        *ui.Signal[bool]
+	cfCanceling         *ui.Signal[bool]
+	cfSuppressBgProg    bool
+	cfRendering         bool
+	cfProgressView      *ui.Signal[cf.MeasurementView]
+	cfReport            *ui.Signal[client.EntrySnapshot]
+	cfReviewOpen        *ui.Signal[bool]
+	cfSelectedCandidate *ui.Signal[string]
+	cfHistoryOpen       *ui.Signal[bool]
+
+	// Dedicated failure / info dialogs for Cloudflare entry flow
+	cfFailureOpen    *ui.Signal[bool]
+	cfFailureTitle   *ui.Signal[string]
+	cfFailureSummary *ui.Signal[string]
+	cfFailureDetail  *ui.Signal[string]
+	cfNoticeOpen     *ui.Signal[bool]
+	cfNoticeTitle    *ui.Signal[string]
 
 	// Pending confirmation dialog for Cloudflare edit/apply or measurement preview
-	confirmOpen     *ui.Signal[bool]
-	confirmTitle    *ui.Signal[string]
-	confirmMessage  *ui.Signal[string]
-	confirmAction   func()
+	confirmOpen         *ui.Signal[bool]
+	confirmTitle        *ui.Signal[string]
+	confirmMessage      *ui.Signal[string]
+	confirmPrimaryLabel *ui.Signal[string]
+	confirmAction       func()
+	confirmCancel       func()
 
 	// Speedtest
-	speedTargets       *ui.Signal[[]string]
-	speedPopoverOpen   *ui.Signal[bool]
-	speedRunning       *ui.Signal[bool]
-	speedStatus        *ui.Signal[client.SpeedTestStatus]
-	speedError         *ui.Signal[string]
-	speedDetailsOpen   *ui.Signal[bool]
+	speedTargets     *ui.Signal[[]string]
+	speedPopoverOpen *ui.Signal[bool]
+	speedRunning     *ui.Signal[bool]
+	speedCanceling   *ui.Signal[bool]
+	speedStatus      *ui.Signal[client.SpeedTestStatus]
+	speedError       *ui.Signal[string]
+	speedDetailsOpen *ui.Signal[bool]
 }
 
 func newSettingsController(a *app) *settingsController {
 	return &settingsController{
-		app:             a,
-		activeTab:       ui.NewSignal("general"),
-		settingsBusy:    ui.NewSignal(false),
-		settingsErr:     ui.NewSignal(""),
-		autoStart:       ui.NewSignal(false),
-		linkFNID:        ui.NewSignal(""),
-		links:           ui.NewSignalFunc(client.DefaultLinkPreferences(), func(_, _ []client.LinkPreference) bool { return false }),
-		linkEnabled:     make(map[string]*ui.Signal[bool]),
-		linkBusy:        ui.NewSignal(false),
-		linkError:       ui.NewSignal(""),
-		entryView:       ui.NewSignalFunc(client.EntrySelectionView{}, func(_, _ client.EntrySelectionView) bool { return false }),
-		entryMode:       ui.NewSignal("auto"),
-		cfStatus:        ui.NewSignalFunc(client.CloudflareEntryStatus{}, func(_, _ client.CloudflareEntryStatus) bool { return false }),
-		cfBusy:          ui.NewSignal(false),
-		cfError:         ui.NewSignal(""),
-		cfAddrFamily:    ui.NewSignal("ipv4"),
-		cfAddrPrefix:    ui.NewSignal(""),
-		cfAddrSuffix:    ui.NewSignal(""),
-		cfAddrEditor:    ui.NewSignalFunc(cf.AddressEditor{}, func(_, _ cf.AddressEditor) bool { return false }),
-		cfOptimizing:    ui.NewSignal(false),
-		cfHistoryOpen:   ui.NewSignal(false),
-		confirmOpen:     ui.NewSignal(false),
-		confirmTitle:    ui.NewSignal(""),
-		confirmMessage:  ui.NewSignal(""),
-		speedTargets:    ui.NewSignalFunc(slices.Clone(allSpeedTestLinks), slices.Equal),
-		speedPopoverOpen: ui.NewSignal(false),
-		speedRunning:    ui.NewSignal(false),
-		speedStatus:     ui.NewSignalFunc(client.SpeedTestStatus{}, func(_, _ client.SpeedTestStatus) bool { return false }),
-		speedError:      ui.NewSignal(""),
-		speedDetailsOpen: ui.NewSignal(false),
+		app:                 a,
+		activeTab:           ui.NewSignal("general"),
+		settingsBusy:        ui.NewSignal(false),
+		settingsErr:         ui.NewSignal(""),
+		autoStart:           ui.NewSignal(false),
+		linkFNID:            ui.NewSignal(""),
+		links:               ui.NewSignalFunc(client.DefaultLinkPreferences(), func(_, _ []client.LinkPreference) bool { return false }),
+		selectedLink:        ui.NewSignal(""),
+		linkEnabled:         make(map[string]*ui.Signal[bool]),
+		linkBusy:            ui.NewSignal(false),
+		linkError:           ui.NewSignal(""),
+		entryView:           ui.NewSignalFunc(client.EntrySelectionView{}, func(_, _ client.EntrySelectionView) bool { return false }),
+		entryMode:           ui.NewSignal("auto"),
+		cfSnapshot:          ui.NewSignalFunc(client.EntrySnapshot{}, func(_, _ client.EntrySnapshot) bool { return false }),
+		cfStatus:            ui.NewSignalFunc(client.CloudflareEntryStatus{}, func(_, _ client.CloudflareEntryStatus) bool { return false }),
+		cfBusy:              ui.NewSignal(false),
+		cfError:             ui.NewSignal(""),
+		cfAddrFamily:        ui.NewSignal("4"),
+		cfAddrPrefix:        ui.NewSignal(""),
+		cfAddrSuffix:        ui.NewSignal(""),
+		cfAddrDirty:         ui.NewSignal(false),
+		cfAddrEditor:        ui.NewSignalFunc(cf.AddressEditor{}, func(_, _ cf.AddressEditor) bool { return false }),
+		cfAddrError:         ui.NewSignal(""),
+		cfOptimizing:        ui.NewSignal(false),
+		cfCanceling:         ui.NewSignal(false),
+		cfProgressView:      ui.NewSignalFunc(cf.MeasurementView{}, func(_, _ cf.MeasurementView) bool { return false }),
+		cfReport:            ui.NewSignalFunc(client.EntrySnapshot{}, func(_, _ client.EntrySnapshot) bool { return false }),
+		cfReviewOpen:        ui.NewSignal(false),
+		cfSelectedCandidate: ui.NewSignal(""),
+		cfHistoryOpen:       ui.NewSignal(false),
+		cfFailureOpen:       ui.NewSignal(false),
+		cfFailureTitle:      ui.NewSignal(""),
+		cfFailureSummary:    ui.NewSignal(""),
+		cfFailureDetail:     ui.NewSignal(""),
+		cfNoticeOpen:        ui.NewSignal(false),
+		cfNoticeTitle:       ui.NewSignal(""),
+		confirmOpen:         ui.NewSignal(false),
+		confirmTitle:        ui.NewSignal(""),
+		confirmMessage:      ui.NewSignal(""),
+		confirmPrimaryLabel: ui.NewSignal("确认"),
+		speedTargets:        ui.NewSignalFunc(slices.Clone(allSpeedTestLinks), slices.Equal),
+		speedPopoverOpen:    ui.NewSignal(false),
+		speedRunning:        ui.NewSignal(false),
+		speedCanceling:      ui.NewSignal(false),
+		speedStatus:         ui.NewSignalFunc(client.SpeedTestStatus{}, func(_, _ client.SpeedTestStatus) bool { return false }),
+		speedError:          ui.NewSignal(""),
+		speedDetailsOpen:    ui.NewSignal(false),
 	}
 }
 
@@ -176,24 +215,94 @@ func (sc *settingsController) loadAll(c *ui.Context) {
 			if entryErr == nil {
 				sc.entryView.Set(entryView)
 				if entryView.Mode != "" {
+					sc.cfRendering = true
 					sc.entryMode.Set(entryView.Mode)
+					sc.cfRendering = false
 				}
 			}
 			if cfErr == nil {
-				sc.applyCloudflareStatus(cfSt)
+				sc.applyCloudflareSnapshot(cfSt)
+			} else if sc.cfSnapshot.Peek().FNID == "" {
+				sc.cfError.Set(sc.app.trPeek("读取入口配置失败"))
 			}
 		})
 	}()
 }
 
 func (sc *settingsController) applyCloudflareStatus(st client.CloudflareEntryStatus) {
-	sc.cfStatus.Set(st)
-	if st.Settings.Source != "" {
-		sc.entryMode.Set(st.Settings.Source)
+	sc.applyCloudflareSnapshot(client.EntrySnapshot{CloudflareEntryStatus: st})
+}
+
+func (sc *settingsController) applyCloudflareSnapshot(snap client.EntrySnapshot) {
+	sc.cfRendering = true
+	defer func() { sc.cfRendering = false }()
+
+	sc.cfSnapshot.Set(snap)
+	sc.cfStatus.Set(snap.CloudflareEntryStatus)
+
+	if snap.Controls.Selection.Mode != "" {
+		sc.entryView.Set(snap.Controls.Selection)
+		sc.entryMode.Set(snap.Controls.Selection.Mode)
+	} else if snap.Settings.Source != "" && sc.entryView.Peek().Mode == "" {
+		sc.entryMode.Set(snap.Settings.Source)
 	}
-	if st.Settings.IP != "" && sc.cfAddrSuffix.Peek() == "" {
-		sc.cfAddrSuffix.Set(st.Settings.IP)
+
+	ed := snap.Controls.Editor
+	if ed.Family != "" || ed.Pending || len(ed.Prefixes) > 0 || ed.Suffix != "" {
+		sc.applyAddressEditor(ed)
+	} else if snap.Settings.IP != "" && sc.cfAddrSuffix.Peek() == "" {
+		sc.cfAddrSuffix.Set(snap.Settings.IP)
 	}
+
+	if snap.Controls.Progress == nil {
+		sc.cfSuppressBgProg = false
+		if !sc.cfOptimizing.Peek() && !sc.cfReviewOpen.Peek() {
+			sc.cfProgressView.Set(cf.MeasurementView{})
+		}
+	} else if !sc.cfSuppressBgProg && !sc.cfReviewOpen.Peek() {
+		sc.cfProgressView.Set(*snap.Controls.Progress)
+	}
+}
+
+func (sc *settingsController) applyAddressEditor(ed cf.AddressEditor) {
+	prevRendering := sc.cfRendering
+	sc.cfRendering = true
+	defer func() { sc.cfRendering = prevRendering }()
+
+	sc.cfAddrEditor.Set(ed)
+	sc.cfAddrDirty.Set(false)
+	if ed.Family == "6" {
+		sc.cfAddrFamily.Set("6")
+	} else if ed.Family == "4" || !ed.Pending {
+		sc.cfAddrFamily.Set("4")
+	}
+	sc.cfAddrPrefix.Set(ed.Prefix)
+	sc.cfAddrSuffix.Set(ed.Suffix)
+	if ed.Error != "" {
+		sc.cfAddrError.Set(sc.app.trPeek(ed.Error))
+	} else {
+		sc.cfAddrError.Set("")
+	}
+}
+
+func (sc *settingsController) loadCloudflareEntry(c *ui.Context) {
+	ctx := sc.app.baseContext()
+	go func() {
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		snap, err := fetchCloudflareEntry(callCtx, sc.app.backend)
+		if ctx.Err() != nil {
+			return
+		}
+		sc.post(c, func() {
+			if err != nil {
+				sc.cfError.Set(sc.app.trPeek("读取入口配置失败"))
+				return
+			}
+			sc.cfError.Set("")
+			sc.applyCloudflareSnapshot(snap)
+		})
+	}()
 }
 
 func (sc *settingsController) toggleAutoStart(enabled bool) {
@@ -264,6 +373,42 @@ func (sc *settingsController) setLinkEnabled(c *ui.Context, link string, enabled
 	sc.saveLinks(c, next)
 }
 
+func (sc *settingsController) selectLink(link string) {
+	sc.selectedLink.Set(link)
+}
+
+func (sc *settingsController) selectedLinkIndex(links []client.LinkPreference) int {
+	sel := sc.selectedLink.Get()
+	if sel == "" {
+		return -1
+	}
+	for i, l := range links {
+		if l.Link == sel {
+			return i
+		}
+	}
+	return -1
+}
+
+func (sc *settingsController) moveSelectedLink(c *ui.Context, delta int) {
+	links := sc.links.Peek()
+	sel := sc.selectedLink.Peek()
+	if sel == "" {
+		return
+	}
+	idx := -1
+	for i, l := range links {
+		if l.Link == sel {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	sc.moveLink(c, idx, delta)
+}
+
 func (sc *settingsController) moveLink(c *ui.Context, index, delta int) {
 	next, ok := moveLinkPreference(sc.links.Peek(), index, delta)
 	if !ok {
@@ -332,7 +477,7 @@ func (sc *settingsController) saveLinks(c *ui.Context, next []client.LinkPrefere
 // --- Cloudflare entry & smart selection ---
 
 func (sc *settingsController) selectEntryMode(c *ui.Context, mode string) {
-	if sc.cfBusy.Peek() || mode == "" {
+	if sc.cfRendering || sc.cfBusy.Peek() || mode == "" {
 		return
 	}
 	sc.cfBusy.Set(true)
@@ -353,20 +498,47 @@ func (sc *settingsController) selectEntryMode(c *ui.Context, mode string) {
 			sc.cfBusy.Set(false)
 			if err != nil {
 				sc.cfError.Set(describeError(err, sc.app.trPeek))
+				sc.loadCloudflareEntry(c)
 				return
 			}
+			sc.cfRendering = true
 			sc.entryView.Set(view)
-			sc.entryMode.Set(mode)
+			if view.Mode != "" {
+				sc.entryMode.Set(view.Mode)
+			} else {
+				sc.entryMode.Set(mode)
+			}
+			sc.cfRendering = false
 			sc.app.showToast(sc.app.trPeek("入口策略已更新"))
+			if view.Changed {
+				sc.loadCloudflareEntry(c)
+			}
 		})
 	}()
 }
 
-func (sc *settingsController) refreshAddressEditor(c *ui.Context) {
+func (sc *settingsController) editAddress(c *ui.Context, reset, clearSuffix bool) {
+	if sc.cfRendering || sc.cfBusy.Peek() {
+		return
+	}
+	family := sc.cfAddrFamily.Peek()
+	if family == "ipv6" {
+		family = "6"
+	} else if family == "ipv4" || family == "" {
+		family = "4"
+	}
+	prefix := strings.TrimSpace(sc.cfAddrPrefix.Peek())
+	suffix := strings.TrimSpace(sc.cfAddrSuffix.Peek())
+	if reset {
+		prefix = ""
+		suffix = ""
+	} else if clearSuffix {
+		suffix = ""
+	}
 	draft := cf.AddressDraft{
-		Family: sc.cfAddrFamily.Peek(),
-		Prefix: strings.TrimSpace(sc.cfAddrPrefix.Peek()),
-		Suffix: strings.TrimSpace(sc.cfAddrSuffix.Peek()),
+		Family: family,
+		Prefix: prefix,
+		Suffix: suffix,
 	}
 	ctx := sc.app.baseContext()
 	go func() {
@@ -378,17 +550,22 @@ func (sc *settingsController) refreshAddressEditor(c *ui.Context) {
 		}
 		sc.post(c, func() {
 			if err != nil {
+				sc.cfAddrError.Set(describeError(err, sc.app.trPeek))
 				sc.cfError.Set(describeError(err, sc.app.trPeek))
 				return
 			}
-			sc.cfAddrEditor.Set(editor)
+			sc.applyAddressEditor(editor)
 			if editor.Error != "" {
-				sc.cfError.Set(editor.Error)
+				sc.cfError.Set(sc.app.trPeek(editor.Error))
 			} else {
 				sc.cfError.Set("")
 			}
 		})
 	}()
+}
+
+func (sc *settingsController) refreshAddressEditor(c *ui.Context) {
+	sc.editAddress(c, false, false)
 }
 
 func (sc *settingsController) submitManualCloudflareEntry(c *ui.Context) {
@@ -397,12 +574,19 @@ func (sc *settingsController) submitManualCloudflareEntry(c *ui.Context) {
 	}
 	sc.cfBusy.Set(true)
 	sc.cfError.Set("")
+	sc.cfAddrError.Set("")
 	fnID := sc.entryView.Peek().FNID
 	if fnID == "" {
 		fnID = sc.app.diagnostics.Peek().FNID
 	}
+	family := sc.cfAddrFamily.Peek()
+	if family == "ipv6" {
+		family = "6"
+	} else if family == "ipv4" || family == "" {
+		family = "4"
+	}
 	draft := cf.AddressDraft{
-		Family: sc.cfAddrFamily.Peek(),
+		Family: family,
 		Prefix: strings.TrimSpace(sc.cfAddrPrefix.Peek()),
 		Suffix: strings.TrimSpace(sc.cfAddrSuffix.Peek()),
 	}
@@ -417,28 +601,36 @@ func (sc *settingsController) submitManualCloudflareEntry(c *ui.Context) {
 		if err != nil {
 			sc.post(c, func() {
 				sc.cfBusy.Set(false)
-				sc.cfError.Set(describeError(err, sc.app.trPeek))
+				msg := describeError(err, sc.app.trPeek)
+				sc.cfAddrError.Set(msg)
+				sc.cfError.Set(msg)
 			})
 			return
 		}
 		req := client.CloudflareEntryRequest{
-			FNID:          fnID,
-			Mode:          "manual",
-			ManualAddress: true,
-			Settings:      preview.Settings,
+			FNID:             fnID,
+			Mode:             "manual",
+			ManualAddress:    true,
+			Settings:         preview.Settings,
+			ExpectedSettings: &preview.Previous,
 		}
 		sc.post(c, func() {
 			sc.cfBusy.Set(false)
-			sc.cfAddrEditor.Set(preview.Editor)
+			sc.applyAddressEditor(preview.Editor)
 			if preview.Editor.Error != "" {
-				sc.cfError.Set(preview.Editor.Error)
+				sc.cfError.Set(sc.app.trPeek(preview.Editor.Error))
+				return
+			}
+			if !preview.Changed {
 				return
 			}
 			if preview.Confirm {
-				sc.openConfirm(
-					sc.app.trPeek("确认应用 Cloudflare 入口"),
-					sc.app.trPeek("更改入口地址可能会短暂重连当前隧道，是否继续？"),
+				sc.openConfirmWith(
+					sc.app.trPeek("应用入口设置？"),
+					sc.app.trPeek("当前使用 Cloudflare 时会立即重新连接，正在进行的访问可能中断。"),
+					sc.app.trPeek("应用"),
 					func() { sc.applyCloudflareEntryRequest(c, req) },
+					func() { sc.loadCloudflareEntry(c) },
 				)
 				return
 			}
@@ -464,11 +656,15 @@ func (sc *settingsController) applyCloudflareEntryRequest(c *ui.Context, req cli
 		sc.post(c, func() {
 			sc.cfBusy.Set(false)
 			if err != nil {
-				sc.cfError.Set(describeError(err, sc.app.trPeek))
+				msg := describeError(err, sc.app.trPeek)
+				sc.cfAddrError.Set(msg)
+				sc.cfError.Set(msg)
+				sc.showEntryFailure(msg)
 				return
 			}
-			sc.applyCloudflareStatus(st)
+			sc.applyCloudflareSnapshot(st)
 			sc.app.showToast(sc.app.trPeek("Cloudflare 入口已应用"))
+			sc.finishEntryInteraction(c)
 		})
 	}()
 }
@@ -494,7 +690,18 @@ func (sc *settingsController) applyCandidateIP(c *ui.Context, ip, testedAt strin
 		sc.post(c, func() {
 			sc.cfBusy.Set(false)
 			if err != nil {
-				sc.cfError.Set(describeError(err, sc.app.trPeek))
+				msg := describeError(err, sc.app.trPeek)
+				sc.cfError.Set(msg)
+				sc.showEntryFailure(msg)
+				return
+			}
+			if !preview.Changed {
+				title := preview.Title
+				if title == "" {
+					title = sc.app.trPeek("当前已在使用所选入口")
+				}
+				sc.cfNoticeTitle.Set(sc.app.trPeek(title))
+				sc.cfNoticeOpen.Set(true)
 				return
 			}
 			if preview.Confirm {
@@ -506,14 +713,31 @@ func (sc *settingsController) applyCandidateIP(c *ui.Context, ip, testedAt strin
 				if msg == "" {
 					msg = sc.app.trPeek("切换入口可能会短暂中断当前连接，是否继续？")
 				}
-				sc.openConfirm(title, msg, func() {
-					sc.applyCloudflareEntryRequest(c, preview.Request)
-				})
+				sc.openConfirmWith(
+					sc.app.trPeek(title),
+					sc.app.trPeek(msg),
+					sc.app.trPeek("应用所选入口"),
+					func() { sc.applyCloudflareEntryRequest(c, preview.Request) },
+					func() { sc.finishEntryInteraction(c) },
+				)
 				return
 			}
 			sc.applyCloudflareEntryRequest(c, preview.Request)
 		})
 	}()
+}
+
+// optimizeEntryAction handles the single backend-driven Cloudflare action button
+// (matching legacy macOS optimizeCloudflareEntry: cancel if running, else preview -> confirm -> stream).
+func (sc *settingsController) optimizeEntryAction(c *ui.Context) {
+	if sc.cfOptimizing.Peek() {
+		sc.cancelOptimizeCloudflare()
+		return
+	}
+	if sc.cfBusy.Peek() || sc.speedRunning.Peek() {
+		return
+	}
+	sc.startOptimizeCloudflare(c, sc.cfSnapshot.Peek().Controls.Smart)
 }
 
 func (sc *settingsController) startOptimizeCloudflare(c *ui.Context, smart bool) {
@@ -531,9 +755,19 @@ func (sc *settingsController) startOptimizeCloudflare(c *ui.Context, smart bool)
 		}
 		if err != nil {
 			sc.post(c, func() {
-				sc.cfError.Set(describeError(err, sc.app.trPeek))
+				msg := describeError(err, sc.app.trPeek)
+				sc.cfError.Set(msg)
+				sc.showEntryFailure(msg)
 			})
 			return
+		}
+		method := strings.TrimSpace(preview.Action)
+		if method == "" {
+			if smart {
+				method = methodOptimizeSmartCloudflare
+			} else {
+				method = methodOptimizeCloudflareEntry
+			}
 		}
 		if preview.Review || len(preview.Messages) > 0 || preview.Title != "" {
 			sc.post(c, func() {
@@ -541,20 +775,28 @@ func (sc *settingsController) startOptimizeCloudflare(c *ui.Context, smart bool)
 				if title == "" {
 					title = sc.app.trPeek("确认开始优选")
 				}
-				msg := strings.Join(preview.Messages, "\n\n")
-				sc.openConfirm(title, msg, func() {
-					sc.runOptimizeCloudflare(c, smart)
-				})
+				parts := make([]string, 0, len(preview.Messages))
+				for _, m := range preview.Messages {
+					parts = append(parts, sc.app.trPeek(m))
+				}
+				msg := strings.Join(parts, "\n\n")
+				sc.openConfirmWith(
+					sc.app.trPeek(title),
+					msg,
+					sc.app.trPeek("开始测试"),
+					func() { sc.runOptimizeEntry(c, method, preview.Review) },
+					nil,
+				)
 			})
 			return
 		}
 		sc.post(c, func() {
-			sc.runOptimizeCloudflare(c, smart)
+			sc.runOptimizeEntry(c, method, preview.Review)
 		})
 	}()
 }
 
-func (sc *settingsController) runOptimizeCloudflare(c *ui.Context, smart bool) {
+func (sc *settingsController) runOptimizeEntry(c *ui.Context, method string, review bool) {
 	if sc.cfOptimizing.Peek() {
 		return
 	}
@@ -567,7 +809,11 @@ func (sc *settingsController) runOptimizeCloudflare(c *ui.Context, smart bool) {
 	sc.mu.Unlock()
 
 	sc.cfOptimizing.Set(true)
+	sc.cfCanceling.Set(false)
+	sc.cfSuppressBgProg = false
 	sc.cfError.Set("")
+	sc.cfReviewOpen.Set(false)
+	sc.cfProgressView.Set(cf.MeasurementView{})
 
 	go func() {
 		defer func() {
@@ -576,28 +822,66 @@ func (sc *settingsController) runOptimizeCloudflare(c *ui.Context, smart bool) {
 			sc.mu.Unlock()
 			cancel()
 		}()
-		last, err := streamOptimizeCloudflareEntry(optCtx, sc.app.backend, smart, func(st client.CloudflareEntryStatus) {
+		last, err := streamOptimizeEntry(optCtx, sc.app.backend, method, func(snap client.EntrySnapshot) {
 			sc.post(c, func() {
-				sc.applyCloudflareStatus(st)
+				if !sc.cfOptimizing.Peek() {
+					return
+				}
+				prevSnap := sc.cfSnapshot.Peek()
+				if snap.Controls.Action == "" && len(snap.Controls.Selection.Titles) == 0 && snap.Controls.Current == nil && len(snap.Controls.History) == 0 {
+					snap.Controls = prevSnap.Controls
+				}
+				if snap.CurrentIP == "" && prevSnap.CurrentIP != "" {
+					snap.CurrentIP = prevSnap.CurrentIP
+				}
+				if snap.ActualIP == "" && prevSnap.ActualIP != "" {
+					snap.ActualIP = prevSnap.ActualIP
+				}
+				if snap.TestedAt == "" && prevSnap.TestedAt != "" {
+					snap.TestedAt = prevSnap.TestedAt
+				}
+				sc.cfStatus.Set(snap.CloudflareEntryStatus)
+				sc.cfSnapshot.Set(snap)
+				if len(snap.View.Steps) > 0 || len(snap.View.Rows) > 0 || snap.View.Summary != "" {
+					sc.cfProgressView.Set(snap.View)
+				}
 			})
 		})
 		sc.post(c, func() {
 			sc.cfOptimizing.Set(false)
-			if last.Stage != "" || last.Outcome != "" {
-				sc.applyCloudflareStatus(last)
-			}
-			if err != nil && !errors.Is(err, context.Canceled) {
-				sc.cfError.Set(describeError(err, sc.app.trPeek))
-			} else if errors.Is(err, context.Canceled) {
+			sc.cfCanceling.Set(false)
+			if errors.Is(err, context.Canceled) {
+				sc.cfSuppressBgProg = true
 				sc.app.showToast(sc.app.trPeek("已取消优选"))
-			} else {
-				sc.app.showToast(sc.app.trPeek("入口优选完成"))
+				sc.finishEntryInteraction(c)
+				return
 			}
+			if err != nil {
+				msg := describeError(err, sc.app.trPeek)
+				sc.cfError.Set(msg)
+				sc.showEntryFailure(msg)
+				return
+			}
+			if last.Stage != "" || last.Outcome != "" {
+				sc.applyCloudflareSnapshot(last)
+			}
+			if len(last.View.Steps) > 0 || len(last.View.Rows) > 0 || last.View.Summary != "" {
+				sc.cfProgressView.Set(last.View)
+			}
+			if review {
+				sc.cfReport.Set(last)
+				sc.cfSelectedCandidate.Set(defaultRecommendedCandidate(last.View.Rows))
+				sc.cfReviewOpen.Set(true)
+				return
+			}
+			sc.app.showToast(sc.app.trPeek("入口优选完成"))
+			sc.finishEntryInteraction(c)
 		})
 	}()
 }
 
 func (sc *settingsController) cancelOptimizeCloudflare() {
+	sc.cfCanceling.Set(true)
 	sc.mu.Lock()
 	cancel := sc.optimizeCancel
 	sc.optimizeCancel = nil
@@ -605,6 +889,50 @@ func (sc *settingsController) cancelOptimizeCloudflare() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (sc *settingsController) applySelectedReviewCandidate(c *ui.Context) {
+	report := sc.cfReport.Peek()
+	ip := sc.cfSelectedCandidate.Peek()
+	if report.ApplyBlocked || !isCandidateEligible(report.View.Rows, ip) {
+		return
+	}
+	sc.cfReviewOpen.Set(false)
+	sc.applyCandidateIP(c, ip, report.TestedAt)
+}
+
+func (sc *settingsController) dismissReview(c *ui.Context) {
+	sc.cfReviewOpen.Set(false)
+	sc.finishEntryInteraction(c)
+}
+
+func (sc *settingsController) finishEntryInteraction(c *ui.Context) {
+	sc.cfProgressView.Set(cf.MeasurementView{})
+	sc.cfOptimizing.Set(false)
+	sc.cfCanceling.Set(false)
+	if st := sc.cfStatus.Peek(); st.Message != "" || st.Stage != "" {
+		st.Message = ""
+		st.Stage = ""
+		sc.cfStatus.Set(st)
+	}
+	sc.loadCloudflareEntry(c)
+}
+
+func (sc *settingsController) showEntryFailure(detail string) {
+	sc.cfFailureTitle.Set(sc.app.trPeek("入口测试或应用未完成"))
+	sc.cfFailureSummary.Set(sc.app.trPeek("本次测试或应用失败，已保留原配置"))
+	sc.cfFailureDetail.Set(detail)
+	sc.cfFailureOpen.Set(true)
+}
+
+func (sc *settingsController) dismissEntryFailure(c *ui.Context) {
+	sc.cfFailureOpen.Set(false)
+	sc.finishEntryInteraction(c)
+}
+
+func (sc *settingsController) dismissEntryNotice(c *ui.Context) {
+	sc.cfNoticeOpen.Set(false)
+	sc.finishEntryInteraction(c)
 }
 
 // --- Speedtest ---
@@ -615,9 +943,10 @@ func (sc *settingsController) toggleSpeedTarget(link string) {
 }
 
 func (sc *settingsController) startSpeedTest(c *ui.Context) {
-	if sc.speedRunning.Peek() {
+	if sc.speedRunning.Peek() || sc.cfBusy.Peek() || sc.cfOptimizing.Peek() {
 		return
 	}
+	sc.speedPopoverOpen.Set(false)
 	target := speedTestTargetParam(sc.speedTargets.Peek())
 	sc.speedError.Set("")
 	ctx := sc.app.baseContext()
@@ -643,8 +972,14 @@ func (sc *settingsController) startSpeedTest(c *ui.Context) {
 				title := preview.Title
 				if title == "" {
 					title = sc.app.trPeek("确认开始测速")
+				} else {
+					title = sc.app.trPeek(title)
 				}
-				msg := strings.Join(preview.Messages, "\n\n")
+				parts := make([]string, 0, len(preview.Messages))
+				for _, m := range preview.Messages {
+					parts = append(parts, sc.app.trPeek(m))
+				}
+				msg := strings.Join(parts, "\n\n")
 				sc.openConfirm(title, msg, func() {
 					sc.runSpeedTest(c, runTarget)
 				})
@@ -800,15 +1135,25 @@ func (sc *settingsController) cancelSpeedTest() {
 // --- Dialog & UI thread helpers ---
 
 func (sc *settingsController) openConfirm(title, message string, onConfirm func()) {
+	sc.openConfirmWith(title, message, sc.app.trPeek("确认"), onConfirm, nil)
+}
+
+func (sc *settingsController) openConfirmWith(title, message, primaryLabel string, onConfirm, onCancel func()) {
 	sc.confirmAction = onConfirm
+	sc.confirmCancel = onCancel
 	sc.confirmTitle.Set(title)
 	sc.confirmMessage.Set(message)
+	if primaryLabel == "" {
+		primaryLabel = sc.app.trPeek("确认")
+	}
+	sc.confirmPrimaryLabel.Set(primaryLabel)
 	sc.confirmOpen.Set(true)
 }
 
 func (sc *settingsController) runConfirm() {
 	act := sc.confirmAction
 	sc.confirmAction = nil
+	sc.confirmCancel = nil
 	sc.confirmOpen.Set(false)
 	if act != nil {
 		act()
@@ -816,8 +1161,13 @@ func (sc *settingsController) runConfirm() {
 }
 
 func (sc *settingsController) dismissConfirm() {
+	cancel := sc.confirmCancel
 	sc.confirmAction = nil
+	sc.confirmCancel = nil
 	sc.confirmOpen.Set(false)
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (sc *settingsController) setUIContext(c *ui.Context) {

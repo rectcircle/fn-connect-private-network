@@ -455,8 +455,8 @@ func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
 	waitUntil(t, tt, "manual login opened", func() bool {
 		return a.showLogin.Peek()
 	})
-	if err := tt.Click("取消"); err != nil {
-		t.Fatalf("click cancel: %v", err)
+	if err := tt.Click("返回"); err != nil {
+		t.Fatalf("click back: %v", err)
 	}
 	waitUntil(t, tt, "manual login closed", func() bool {
 		return !a.showLogin.Peek()

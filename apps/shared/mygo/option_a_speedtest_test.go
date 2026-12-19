@@ -130,16 +130,26 @@ func TestOptionAMainWindowStatesLightAndDark(t *testing.T) {
 			t.Errorf("expected Option A label %q in main window", label)
 		}
 	}
-	// Diagnostics summary shown by default, expandable to JSON.
+	// Diagnostics summary shown by default, single disclosure toggle switches Summary <-> full JSON.
 	if !tt.HasText("UDP [240e:38c::1]:54789") {
 		t.Errorf("expected concise diagnostics summary line in Option A diagnostics box")
 	}
-	if err := tt.Click("详细信息"); err != nil {
+	if _, hasOldBtn := tt.Find("详细信息"); hasOldBtn {
+		t.Errorf("expected single disclosure toggle for diagnostics, not separate 详细信息 button")
+	}
+	if err := tt.Click("诊断详情"); err != nil {
 		t.Fatalf("click expand diagnostics: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText(`"clientAddress"`) {
 		t.Errorf("expected full JSON diagnostics after expanding")
+	}
+	if err := tt.Click("诊断详情"); err != nil {
+		t.Fatalf("click collapse diagnostics: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("UDP [240e:38c::1]:54789") {
+		t.Errorf("expected concise diagnostics summary after collapsing")
 	}
 
 	tt.SetDark(false)
@@ -408,25 +418,28 @@ func TestOptionAFooterToolbarNoOverflowChineseAndEnglish(t *testing.T) {
 	}
 
 	cases := []struct {
-		name   string
-		locale string
-		width  int
-		height int
-		labels []string
+		name          string
+		locale        string
+		width         int
+		height        int
+		primaryLabels []string
+		labels        []string
 	}{
 		{
-			name:   "zh-560x620-fixed",
-			locale: "zh-Hans",
-			width:  mainWindowWidth,
-			height: mainWindowHeight,
-			labels: []string{"更换 NAS", "管理后台", "复制诊断", "打开日志", "刷新", "退出"},
+			name:          "zh-480x620-fixed",
+			locale:        "zh-Hans",
+			width:         mainWindowWidth,
+			height:        mainWindowHeight,
+			primaryLabels: []string{"断开连接", "重新登录", "重新检测", "设置"},
+			labels:        []string{"更换 NAS", "管理后台", "复制诊断", "打开日志", "刷新", "退出"},
 		},
 		{
-			name:   "en-560x620-fixed",
-			locale: "en",
-			width:  mainWindowWidth,
-			height: mainWindowHeight,
-			labels: []string{"Change NAS", "Administration", "Copy diagnostics", "Open logs", "Refresh", "Quit"},
+			name:          "en-480x620-fixed",
+			locale:        "en",
+			width:         mainWindowWidth,
+			height:        mainWindowHeight,
+			primaryLabels: []string{"Disconnect", "Sign in again", "Check again", "Settings"},
+			labels:        []string{"Change NAS", "Administration", "Copy diagnostics", "Open logs", "Refresh", "Quit"},
 		},
 	}
 
@@ -468,6 +481,32 @@ func TestOptionAFooterToolbarNoOverflowChineseAndEnglish(t *testing.T) {
 				return true
 			})
 			tt.Frame()
+
+			// Verify primary action strip fits in a single compact row at mainWindowWidth (480px) without overflow or overlap.
+			pRects := make([]ui.Rect, 0, len(tc.primaryLabels))
+			for _, lbl := range tc.primaryLabels {
+				r, ok := tt.Find(lbl)
+				if !ok {
+					t.Fatalf("%s: primary action button %q not found", tc.name, lbl)
+				}
+				if r.W <= 0 || r.H <= 0 {
+					t.Fatalf("%s: primary action button %q has non-positive size: %+v", tc.name, lbl, r)
+				}
+				if r.X < 0 || r.X+r.W > float32(tc.width) {
+					t.Errorf("%s: primary action button %q overflows width %d: rect=%+v (right=%.2f)", tc.name, lbl, tc.width, r, r.X+r.W)
+				}
+				if len(pRects) > 0 && math.Abs(float64(r.Y-pRects[0].Y)) > 2 {
+					t.Errorf("%s: primary action button %q wrapped to another row: y=%.2f vs first y=%.2f", tc.name, lbl, r.Y, pRects[0].Y)
+				}
+				pRects = append(pRects, r)
+			}
+			for i := 0; i < len(pRects); i++ {
+				for j := i + 1; j < len(pRects); j++ {
+					if rectsOverlap(pRects[i], pRects[j]) {
+						t.Errorf("%s: primary buttons %q (%+v) and %q (%+v) overlap", tc.name, tc.primaryLabels[i], pRects[i], tc.primaryLabels[j], pRects[j])
+					}
+				}
+			}
 
 			rects := make([]ui.Rect, 0, len(tc.labels))
 			for _, lbl := range tc.labels {

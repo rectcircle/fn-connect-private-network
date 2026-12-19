@@ -93,6 +93,26 @@ var (
 			`<circle cx="5.5" cy="8" r="1.2"/><circle cx="10.5" cy="8" r="1.2"/>` +
 			`<circle cx="5.5" cy="12" r="1.2"/><circle cx="10.5" cy="12" r="1.2"/></svg>`,
 	))
+	iconChevronDown = ui.MustParseSVG([]byte(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` +
+			`<path d="M4.2 6.2L8 10l3.8-3.8"/></svg>`,
+	))
+	iconChevronRight = ui.MustParseSVG([]byte(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` +
+			`<path d="M6.2 4.2L10 8l-3.8 3.8"/></svg>`,
+	))
+	iconArrowUp = ui.MustParseSVG([]byte(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` +
+			`<path d="M8 13V3M4.2 6.8L8 3l3.8 3.8"/></svg>`,
+	))
+	iconArrowDown = ui.MustParseSVG([]byte(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` +
+			`<path d="M8 3v10M4.2 9.2L8 13l3.8-3.8"/></svg>`,
+	))
+	iconClose = ui.MustParseSVG([]byte(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">` +
+			`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>`,
+	))
 )
 
 // uiIconButton renders an icon-only button with an accessible label, hover

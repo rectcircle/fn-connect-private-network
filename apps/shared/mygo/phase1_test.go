@@ -244,10 +244,14 @@ func (b *phase1Backend) Stream(ctx context.Context, method string, params any, h
 			case <-block:
 			}
 		}
-		msg2, _ := json.Marshal(client.CloudflareEntryStatus{
+		doneStatus := client.CloudflareEntryStatus{
 			FNID: "home-nas", Stage: "complete", Outcome: "ok", CurrentIP: "104.16.133.229",
 			Candidates: []string{"104.16.133.229", "104.16.132.229"},
-		})
+		}
+		b.p1Mu.Lock()
+		b.cfStatus = doneStatus
+		b.p1Mu.Unlock()
+		msg2, _ := json.Marshal(doneStatus)
 		_, err := handle(msg2)
 		return err
 	case client.MethodSpeedTest:

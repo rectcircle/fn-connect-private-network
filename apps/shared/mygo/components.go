@@ -103,7 +103,8 @@ func uiNativeStatusHero(tone func() semanticTone, label func() string, spinning 
 	})
 }
 
-// uiNativeKVRow renders Option A's left-aligned fixed-column (104px) key-value row.
+// uiNativeKVRow renders Option A's left-aligned fixed-column (96px) key-value row
+// with selectable value text (aligned with legacy macOS isSelectable = true).
 func uiNativeKVRow(label func() string, value func() string, mono bool, trailing ...func()) {
 	valStyle := styleNativeKVVal
 	if mono {
@@ -112,7 +113,7 @@ func uiNativeKVRow(label func() string, value func() string, mono bool, trailing
 	ui.Row().Style(styleNativeKVRow).Children(func() {
 		ui.Text(label).Style(styleNativeKVKey)
 		ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM), s.Grow(1)).Children(func() {
-			ui.Text(value).Style(valStyle)
+			ui.Text(value).Selectable().Style(valStyle)
 			for _, fn := range trailing {
 				fn()
 			}
