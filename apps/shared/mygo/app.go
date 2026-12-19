@@ -19,6 +19,10 @@ type settingsWindowHost interface {
 	Close()
 }
 
+type occludedFrameFlusher interface {
+	FlushOccludedFrame()
+}
+
 type app struct {
 	backend         daemonClient
 	lifecycle       daemonLifecycle
@@ -146,6 +150,15 @@ func (a *app) setSettingsHost(h settingsWindowHost) {
 	a.mu.Lock()
 	a.settingsHost = h
 	a.mu.Unlock()
+}
+
+func (a *app) flushSettingsWindowIfOccluded() {
+	a.mu.Lock()
+	h := a.settingsHost
+	a.mu.Unlock()
+	if f, ok := h.(occludedFrameFlusher); ok {
+		f.FlushOccludedFrame()
+	}
 }
 
 func (a *app) setPlatformOps(ops platformOps) {

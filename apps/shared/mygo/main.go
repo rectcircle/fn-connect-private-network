@@ -148,6 +148,13 @@ func (h *mygoSettingsHost) Close() {
 	}
 }
 
+func (h *mygoSettingsHost) FlushOccludedFrame() {
+	h.mu.Lock()
+	win := h.win
+	h.mu.Unlock()
+	flushOccludedWindowFrame(win)
+}
+
 func buildAppMenu(a *app) *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{

@@ -265,7 +265,28 @@ func (a *app) settingsGeneralTab(c *ui.Context) {
 
 func (a *app) settingsNetworkTab(c *ui.Context) {
 	sc := a.settings
+	localAlwaysOn := ui.NewSignal(true)
+	pendingSelect := ui.NewSignal("pending")
+	pendingEmpty := ui.NewSignal("")
 	ui.Column().Style(s.Width(s.Fill), s.Gap(spaceMD)).Children(func() {
+		// Top NAS & current link summary (aligned with legacy macOS buildLinks summary)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(a.trFn("网络链路")).Style(styleSection)
+			ui.Text(func() string {
+				fnID := sc.linkFNID.Get()
+				if fnID == "" {
+					fnID = a.diagnostics.Get().FNID
+				}
+				if fnID == "" {
+					return a.tr("请先登录 NAS")
+				}
+				return strings.ReplaceAll(a.tr("当前 NAS：{0}"), "{0}", fnID)
+			}).Style(styleBody)
+			ui.Text(func() string {
+				return strings.ReplaceAll(a.tr("当前链路：{0}"), "{0}", a.pathLabel(a.status.Get().Path))
+			}).Style(styleCaption)
+		})
+
 		// 1. Enabled Links and Priority Card (locked LAN row + selectable drag-to-reorder remote links + switches + bottom selection action bar)
 		uiCard(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
@@ -275,119 +296,113 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 					a.trFn("打开或关闭开关可启用或禁用对应链路；拖动远程链路可调整优先级。连接时按从上到下的顺序尝试已启用的链路。局域网始终优先，且不可关闭或调整顺序。"),
 				)
 			})
-			ui.Text(a.trFn("按顺序尝试建立连接，可禁用或调整链路优先级")).Style(styleCaption)
 
 			ui.Show(func() bool { return sc.linkError.Get() != "" }, func() {
 				ui.Text(sc.linkError).Style(styleDangerTxt)
 			})
 
-			// Row 0: Local network is always first, enabled, and cannot be dragged or disabled.
-			localAlwaysOn := ui.NewSignal(true)
-			ui.Row().Style(styleLinkRowLocked).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-					ui.Icon(iconGrip).Style(s.FontSize(13), s.TextColor(colorNativeSubtle))
-					ui.Text(func() string {
-						return a.tr("局域网") + a.tr(" · 始终优先")
-					}).Style(styleCaption)
-				})
-				ui.Switch(localAlwaysOn, "").Disabled(true)
-			})
-
-			// Rows 1..N: Remote links support click-to-select, drag-and-drop priority reordering, and switch toggling.
-			ui.List(sc.links, func(item client.LinkPreference) string { return item.Link }, func(item client.LinkPreference, r ui.ListRow) {
-				linkKey := item.Link
-				enabledSig := sc.linkEnabledSig(linkKey, item.Enabled)
-				ui.Row().
-					Style(
-						s.Width(s.Fill),
-						s.Height(42),
-						s.Align(s.Center),
-						s.Justify(s.SpaceBetween),
-						s.Gap(spaceSM),
-						s.Padding(0, 8),
-						s.Radius(radiusInput),
-						s.When(func() bool { return sc.selectedLink.Get() == linkKey }, styleLinkRowSelected),
-					).
-					OnClick(func() { sc.selectLink(linkKey) }).
-					Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-							ui.Icon(iconGrip).Style(s.FontSize(13), s.TextColor(colorNativeMuted))
-							ui.Text(func() string {
-								label := speedTestLinkLabel(linkKey, a.tr)
-								if a.status.Get().Path == linkKey {
-									return label + a.tr(" · 当前使用")
-								}
-								if !enabledSig.Get() {
-									return label + a.tr(" · 已禁用")
-								}
-								return label
-							}).Style(styleBody, s.TextColor(func() s.Color {
-								if !enabledSig.Get() {
-									return colorNativeMuted
-								}
-								return colorNativeText
-							}))
-						})
-						ui.Switch(enabledSig, "").
-							Style(styleClickable).
-							Disabled(func() bool { return sc.linkBusy.Get() }).
-							OnChange(func() {
-								sc.setLinkEnabled(c, linkKey, enabledSig.Peek())
-							})
+			// Unified rows container (2px inter-row spacing matching legacy NSTableView intercellSpacing)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				// Row 0: Local network is always first, enabled, and cannot be dragged or disabled.
+				ui.Row().Style(styleLinkRowLocked).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+						ui.Icon(iconGrip).Style(s.FontSize(13), s.TextColor(colorNativeSubtle))
+						ui.Text(func() string {
+							return a.tr("局域网") + a.tr(" · 始终优先")
+						}).Style(styleCaption)
 					})
-			}).
-				RowHeight(42).
-				MoveAnimation(ui.Animation{Duration: 180 * time.Millisecond}).
-				RowStyle(styleLinkRowDraggable).
-				Reorder(func(rows []int, to int) {
-					sc.reorderLinks(c, rows, to)
+					ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+						ui.Text(a.trFn("不可修改")).Style(s.FontSize(11), s.TextColor(colorNativeSubtle))
+						ui.Switch(localAlwaysOn, "").Disabled(true)
+					})
+				})
+
+				// Rows 1..N: Remote links support click-to-select, drag-and-drop priority reordering, and switch toggling.
+				ui.List(sc.links, func(item client.LinkPreference) string { return item.Link }, func(item client.LinkPreference, r ui.ListRow) {
+					linkKey := item.Link
+					enabledSig := sc.linkEnabledSig(linkKey, item.Enabled)
+					ui.Row().
+						Style(
+							s.Width(s.Fill),
+							s.Height(42),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(spaceSM),
+							s.Padding(0, 8),
+							s.Radius(radiusInput),
+							s.When(func() bool { return sc.selectedLink.Get() == linkKey }, styleLinkRowSelected),
+						).
+						OnClick(func() { sc.selectLink(linkKey) }).
+						Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+								ui.Icon(iconGrip).Style(s.FontSize(13), s.TextColor(colorNativeMuted))
+								ui.Text(func() string {
+									label := speedTestLinkLabel(linkKey, a.tr)
+									if a.status.Get().Path == linkKey {
+										return label + a.tr(" · 当前使用")
+									}
+									if !enabledSig.Get() {
+										return label + a.tr(" · 已禁用")
+									}
+									return label
+								}).Style(styleBody, s.TextColor(func() s.Color {
+									if !enabledSig.Get() {
+										return colorNativeMuted
+									}
+									return colorNativeText
+								}))
+							})
+							ui.Switch(enabledSig, "").
+								Style(styleClickable).
+								Disabled(func() bool { return sc.linkBusy.Get() }).
+								OnChange(func() {
+									sc.setLinkEnabled(c, linkKey, enabledSig.Peek())
+								})
+						})
 				}).
-				Label(a.trFn("链路优先级")).
-				Style(s.Width(s.Fill), s.Height(func() float32 {
-					n := len(sc.links.Get())
-					if n < 1 {
-						n = 1
-					}
-					return float32(n * 42)
-				}))
+					RowHeight(44).
+					MoveAnimation(ui.Animation{Duration: 180 * time.Millisecond}).
+					RowStyle(styleLinkRowDraggable).
+					Reorder(func(rows []int, to int) {
+						sc.reorderLinks(c, rows, to)
+					}).
+					Label(a.trFn("链路优先级")).
+					Style(s.Width(s.Fill), s.Height(func() float32 {
+						n := len(sc.links.Get())
+						if n < 1 {
+							n = 1
+						}
+						return float32(n * 44)
+					}))
+			})
 
 			// Selection-based priority action bar (aligned with legacy macOS bottom Up/Down/Restore controls)
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-				uiLabeledIconButton(
-					iconArrowUp,
-					a.trFn("上移"),
-					a.trFn("上移"),
-					false,
-					func() bool { return sc.linkBusy.Get() || sc.selectedLinkIndex(sc.links.Get()) <= 0 },
-					func() { sc.moveSelectedLink(c, -1) },
-					styleCompactBtn,
-				)
-				uiLabeledIconButton(
-					iconArrowDown,
-					a.trFn("下移"),
-					a.trFn("下移"),
-					false,
-					func() bool {
+				ui.Button(a.trFn("上移")).
+					Style(styleNativeActionBtn).
+					Disabled(func() bool { return sc.linkBusy.Get() || sc.selectedLinkIndex(sc.links.Get()) <= 0 }).
+					OnClick(func() { sc.moveSelectedLink(c, -1) })
+				ui.Button(a.trFn("下移")).
+					Style(styleNativeActionBtn).
+					Disabled(func() bool {
 						links := sc.links.Get()
 						i := sc.selectedLinkIndex(links)
 						return sc.linkBusy.Get() || i < 0 || i >= len(links)-1
-					},
-					func() { sc.moveSelectedLink(c, 1) },
-					styleCompactBtn,
-				)
-				ui.Button(a.trFn("恢复默认")).
-					Style(styleCompactBtn).
+					}).
+					OnClick(func() { sc.moveSelectedLink(c, 1) })
+				ui.Button(a.trFn("恢复默认设置")).
+					Style(styleNativeActionBtn).
 					Disabled(func() bool { return sc.linkBusy.Get() }).
 					OnClick(func() { sc.resetLinks(c) })
 			})
 		})
 
-		// 2. Cloudflare Entry & Smart Selection Card (aligned with legacy macOS buildLinks cfGroup)
+		// 2. Cloudflare Entry Configuration Card (aligned with legacy macOS buildLinks cfGroup)
 		uiCard(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
-				ui.Text(a.trFn("Cloudflare 入口与优选")).Style(styleSection)
+				ui.Text(a.trFn("Cloudflare 入口配置")).Style(styleSection)
 				uiHelpIconButton(
-					func() string { return a.tr("Cloudflare 入口与优选") },
+					func() string { return a.tr("Cloudflare 入口配置") },
 					a.trFn("选择本设备连接当前 NAS 时使用的 Cloudflare 入口 IP。可由客户端自动选择，也可手动指定。仅在使用 Cloudflare 隧道时生效。"),
 				)
 			})
@@ -396,29 +411,33 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				ui.Text(sc.cfError).Style(styleDangerTxt)
 			})
 
-			// Entry selection mode (5 modes + backend titles + mode description)
-			uiFormField(a.trFn("入口策略"), func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
-					ui.SelectNamed(sc.entryMode, entrySelectionModes, func(mode string) string {
-						return entryModeLabelWithTitles(mode, sc.entryView.Peek().Titles, a.trPeek)
-					}).
-						Disabled(func() bool {
-							ev := sc.entryView.Get()
-							return sc.cfBusy.Get() || sc.cfOptimizing.Get() || (len(ev.Titles) > 0 && !ev.Available)
-						}).
-						Style(styleClickable)
-					ui.Show(func() bool { return sc.entryView.Get().Description != "" }, func() {
-						ui.Text(func() string { return a.tr(sc.entryView.Get().Description) }).Style(styleCaption)
-					})
-				})
-			})
-
-			// Manual address editor (shown when backend marks Editable or user selects manual)
-			ui.Show(func() bool {
+			isEditable := func() bool {
 				return sc.cfSnapshot.Get().Controls.Editable || sc.entryMode.Get() == "manual"
-			}, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(spaceSM)).Children(func() {
-					uiFormField(a.trFn("IP 版本"), func() {
+			}
+			isAddrDisabled := func() bool {
+				return !isEditable() || sc.cfBusy.Get() || sc.cfOptimizing.Get()
+			}
+
+			// Always-visible IP Version / Prefix / Entry IP rows (read-only in DNS & smart modes, editable in manual mode)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				// Row 1: IP Version
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(a.trFn("IP 版本")).Style(styleFormRowLabel)
+					ui.Show(func() bool { return sc.cfAddrEditor.Get().Pending }, func() {
+						ui.Show(func() bool { return sc.cfAddrEditor.Get().Placeholder == "当前网络待选择" }, func() {
+							ui.SelectNamed(pendingSelect, []string{"pending"}, func(string) string {
+								return a.trPeek("当前网络待选择")
+							}).Disabled(true).Style(s.Width(260))
+						}, func() {
+							ui.SelectNamed(pendingSelect, []string{"pending"}, func(string) string {
+								p := sc.cfAddrEditor.Peek().Placeholder
+								if p == "" {
+									p = "待选择"
+								}
+								return a.trPeek(p)
+							}).Disabled(true).Style(s.Width(260))
+						})
+					}, func() {
 						ui.SelectNamed(sc.cfAddrFamily, []string{"4", "6"}, func(fam string) string {
 							titles := sc.cfSnapshot.Peek().Controls.FamilyTitles
 							if fam == "6" {
@@ -432,52 +451,109 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 							}
 							return "IPv4"
 						}).
-							Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
-							Style(styleClickable)
+							Disabled(isAddrDisabled).
+							Style(s.Width(260), styleClickable)
 					})
+				})
 
-					ui.Row().Style(s.Width(s.Fill), s.Gap(spaceSM), s.Align(s.End)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.Gap(spaceXS)).Children(func() {
-							ui.Text(a.trFn("网段")).Style(styleCaption)
-							ui.Show(func() bool { return len(sc.cfAddrEditor.Get().Prefixes) > 0 }, func() {
+				// Row 2: Prefix / Subnet
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(a.trFn("网段")).Style(styleFormRowLabel)
+					ui.Show(func() bool { return sc.cfAddrEditor.Get().Pending }, func() {
+						ui.Show(func() bool { return sc.cfAddrEditor.Get().Placeholder == "当前网络待选择" }, func() {
+							ui.SelectNamed(pendingSelect, []string{"pending"}, func(string) string {
+								return a.trPeek("当前网络待选择")
+							}).Disabled(true).Style(s.Width(260))
+						}, func() {
+							ui.SelectNamed(pendingSelect, []string{"pending"}, func(string) string {
+								p := sc.cfAddrEditor.Peek().Placeholder
+								if p == "" {
+									p = "待选择"
+								}
+								return a.trPeek(p)
+							}).Disabled(true).Style(s.Width(260))
+						})
+					}, func() {
+						ui.Show(func() bool { return len(sc.cfAddrEditor.Get().Prefixes) > 0 }, func() {
+							ui.Show(func() bool { return sc.cfAddrEditor.Get().Family == "6" }, func() {
 								ui.Select(sc.cfAddrPrefix, sc.cfAddrEditor.Peek().Prefixes).
-									Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
-									Style(styleClickable)
+									Disabled(isAddrDisabled).
+									Style(s.Width(260), styleClickable)
 							}, func() {
-								ui.TextInput(sc.cfAddrPrefix).
-									Placeholder("104.16.0.0/16").
-									Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
-									Style(styleInput)
+								ui.Select(sc.cfAddrPrefix, sc.cfAddrEditor.Peek().Prefixes).
+									Disabled(isAddrDisabled).
+									Style(s.Width(260), styleClickable)
 							})
+						}, func() {
+							ui.TextInput(sc.cfAddrPrefix).
+								Placeholder("104.16.0.0/16").
+								Disabled(isAddrDisabled).
+								Style(s.Width(260), s.Radius(radiusInput))
 						})
-						ui.Column().Style(s.Grow(1), s.Gap(spaceXS)).Children(func() {
-							ui.Text(a.trFn("入口 IP")).Style(styleCaption)
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
-								ui.Show(func() bool {
-									ed := sc.cfAddrEditor.Get()
-									return ed.Fixed != "" || ed.Separator != ""
-								}, func() {
-									ui.Text(func() string {
-										ed := sc.cfAddrEditor.Get()
-										return ed.Fixed + ed.Separator
-									}).Style(styleMono)
-								})
-								ui.TextInput(sc.cfAddrSuffix).
-									Placeholder(a.trPeek("填写地址后缀或粘贴完整 IP")).
-									OnSubmit(func() { sc.submitManualCloudflareEntry(c) }).
-									Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
-									Style(s.Grow(1), s.Radius(radiusInput))
-							})
-						})
-						ui.PrimaryButton(a.trFn("应用入口")).
-							Style(stylePrimaryBtn).
-							Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
-							OnClick(func() { sc.submitManualCloudflareEntry(c) })
 					})
+				})
 
-					ui.Show(func() bool { return sc.cfAddrError.Get() != "" }, func() {
-						ui.Text(sc.cfAddrError).Style(styleDangerTxt)
+				// Row 3: Entry IP
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(a.trFn("入口 IP")).Style(styleFormRowLabel)
+					ui.Row().Style(s.Grow(1), s.Align(s.Center), s.Gap(spaceXS)).Children(func() {
+						ui.Show(func() bool {
+							ed := sc.cfAddrEditor.Get()
+							return !ed.Pending && (ed.Fixed != "" || ed.Separator != "")
+						}, func() {
+							ui.Text(func() string {
+								ed := sc.cfAddrEditor.Get()
+								return ed.Fixed + ed.Separator
+							}).Style(styleMono)
+						})
+						ui.Show(func() bool { return sc.cfAddrEditor.Get().Pending }, func() {
+							ui.Show(func() bool { return sc.cfAddrEditor.Get().Placeholder == "当前网络待选择" }, func() {
+								ui.TextInput(pendingEmpty).
+									Placeholder(a.trPeek("当前网络待选择")).
+									Disabled(true).
+									Style(s.Width(260), s.Radius(radiusInput))
+							}, func() {
+								ui.TextInput(pendingEmpty).
+									Placeholder(a.trPeek("待选择")).
+									Disabled(true).
+									Style(s.Width(260), s.Radius(radiusInput))
+							})
+						}, func() {
+							ui.TextInput(sc.cfAddrSuffix).
+								Placeholder(a.trPeek("填写地址后缀或粘贴完整 IP")).
+								OnSubmit(func() { sc.submitManualCloudflareEntry(c) }).
+								Disabled(isAddrDisabled).
+								Style(s.Width(260), s.Radius(radiusInput))
+						})
+						ui.Show(isEditable, func() {
+							ui.PrimaryButton(a.trFn("应用入口")).
+								Style(stylePrimaryBtn).
+								Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
+								OnClick(func() { sc.submitManualCloudflareEntry(c) })
+						})
 					})
+				})
+
+				// Row 4: Entry selection mode (5 modes + backend titles + mode description)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(a.trFn("入口选择")).Style(styleFormRowLabel)
+					ui.Row().Style(s.Grow(1), s.Align(s.Center), s.Gap(spaceSM), s.Wrap(true)).Children(func() {
+						ui.SelectNamed(sc.entryMode, entrySelectionModes, func(mode string) string {
+							return entryModeLabelWithTitles(mode, sc.entryView.Peek().Titles, a.trPeek)
+						}).
+							Disabled(func() bool {
+								ev := sc.entryView.Get()
+								return sc.cfBusy.Get() || sc.cfOptimizing.Get() || (len(ev.Titles) > 0 && !ev.Available)
+							}).
+							Style(s.MinWidth(170), styleClickable)
+						ui.Show(func() bool { return sc.entryView.Get().Description != "" }, func() {
+							ui.Text(func() string { return a.tr(sc.entryView.Get().Description) }).Style(styleCaption)
+						})
+					})
+				})
+
+				ui.Show(func() bool { return sc.cfAddrError.Get() != "" }, func() {
+					ui.Text(sc.cfAddrError).Style(styleDangerTxt)
 				})
 			})
 

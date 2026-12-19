@@ -275,50 +275,48 @@ func (a *app) mainPanelView(c *ui.Context) {
 			})
 		})
 
-		// Primary Action Strip (Compact primary + Re-login + Re-check grouped on left; Accent-Outline Settings on right)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(spaceSM)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				uiLabeledIconButton(
-					func() *ui.SVG {
-						st := a.status.Get()
-						switch {
-						case needsLoginState(st.State):
-							return iconPersonKey
-						case isConnectedState(st.State):
-							return iconStop
-						default:
-							return iconBolt
-						}
-					},
-					func() string { return a.primaryActionLabel(a.status.Get()) },
-					func() string { return a.primaryActionLabel(a.status.Get()) },
-					false,
-					func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
-					func() { a.primaryAction(c) },
-					styleNativeActionBtn,
-					s.MinWidth(92),
-				)
+		// Primary Action Strip (Primary slightly wider than secondary buttons + Re-login + Re-check + neutral Settings in one compact row)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			uiLabeledIconButton(
+				func() *ui.SVG {
+					st := a.status.Get()
+					switch {
+					case needsLoginState(st.State):
+						return iconPersonKey
+					case isConnectedState(st.State):
+						return iconStop
+					default:
+						return iconBolt
+					}
+				},
+				func() string { return a.primaryActionLabel(a.status.Get()) },
+				func() string { return a.primaryActionLabel(a.status.Get()) },
+				false,
+				func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
+				func() { a.primaryAction(c) },
+				styleNativeActionBtn,
+				s.MinWidth(108),
+			)
 
-				uiLabeledIconButton(
-					iconPersonKey,
-					a.trFn("重新登录"),
-					a.trFn("重新登录"),
-					false,
-					func() bool { return a.busy.Get() },
-					func() { a.openLogin(c, false) },
-					styleNativeActionBtn,
-				)
+			uiLabeledIconButton(
+				iconPersonKey,
+				a.trFn("重新登录"),
+				a.trFn("重新登录"),
+				false,
+				func() bool { return a.busy.Get() },
+				func() { a.openLogin(c, false) },
+				styleNativeActionBtn,
+			)
 
-				uiLabeledIconButton(
-					iconRefresh,
-					a.trFn("重新检测"),
-					a.trFn("重新检测"),
-					false,
-					func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
-					func() { a.runCommand(c, client.MethodRetry) },
-					styleNativeActionBtn,
-				)
-			})
+			uiLabeledIconButton(
+				iconRefresh,
+				a.trFn("重新检测"),
+				a.trFn("重新检测"),
+				false,
+				func() bool { return a.busy.Get() || !a.daemonReachable.Get() },
+				func() { a.runCommand(c, client.MethodRetry) },
+				styleNativeActionBtn,
+			)
 
 			uiLabeledIconButton(
 				iconGear,
@@ -327,7 +325,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 				false,
 				nil,
 				func() { a.openSettingsWindow() },
-				styleNativeAccentOutlineBtn,
+				styleNativeActionBtn,
 			)
 		})
 

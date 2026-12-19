@@ -436,7 +436,7 @@ func TestPhase1SettingsIPCStreamingAndCancel(t *testing.T) {
 	a.settings.activeTab.Set("network")
 	tt.Frame()
 	waitUntil(t, tt, "network tab rendered", func() bool {
-		return tt.HasText("链路优先级") && tt.HasText("Cloudflare 入口与优选") && tt.HasText("链路测速")
+		return tt.HasText("链路优先级") && tt.HasText("Cloudflare 入口配置") && tt.HasText("链路测速")
 	})
 
 	a.settings.moveLink(nil, 1, -1)
@@ -523,7 +523,7 @@ func TestPhase1SettingsIPCStreamingAndCancel(t *testing.T) {
 	a.setLocale("en")
 	tt.Frame()
 	waitUntil(t, tt, "settings English rendered", func() bool {
-		return tt.HasText("Link Priority") && tt.HasText("Restore default") && tt.HasText("Speed Test")
+		return tt.HasText("Link Priority") && tt.HasText("Restore Defaults") && tt.HasText("Speed Test")
 	})
 
 	// Small sleep check to ensure no race on cleanup.

@@ -199,6 +199,7 @@ var (
 	colorNativeAccentRing    = s.LightDark(s.RGBA(0, 122, 255, 0.45), s.RGBA(10, 132, 255, 0.55))
 	colorNativeMutedBg       = s.LightDark(s.RGBA(110, 110, 115, 0.14), s.RGBA(152, 152, 157, 0.18))
 	colorNativeRowHoverBG    = s.LightDark(s.RGBA(0, 0, 0, 0.04), s.RGBA(255, 255, 255, 0.06))
+	colorNativeSelectedBG    = s.LightDark(s.RGBA(0, 0, 0, 0.07), s.RGBA(255, 255, 255, 0.12))
 	colorNativeMonoBG        = s.LightDark(s.Hex("#F7F8FA"), s.Hex("#161618"))
 	colorNativeMonoBorder    = s.LightDark(s.Hex("#E2E5EB"), s.RGBA(255, 255, 255, 0.10))
 	colorNativeMonoText      = s.LightDark(s.Hex("#1F2329"), s.Hex("#D1D5DB"))
@@ -383,13 +384,18 @@ var (
 	)
 	styleLinkRowDraggable = s.Of(
 		s.Width(s.Fill),
-		s.Padding(0, 8),
+		s.Padding(0),
 		s.Radius(radiusInput),
 		s.Hover(s.Background(colorNativeRowHoverBG)),
 		s.Cursor(s.CursorPointer),
 	)
 	styleLinkRowSelected = s.Of(
-		s.Background(colorNativeAccentSoft),
+		s.Background(colorNativeSelectedBG),
+	)
+	styleFormRowLabel = s.Of(
+		s.Width(84),
+		s.FontSize(13),
+		s.TextColor(colorNativeText),
 	)
 	styleNativeBackBtn = s.Of(
 		s.Height(28),

@@ -23,6 +23,8 @@ type settingsController struct {
 	uiCtx          *ui.Context
 	optimizeCancel context.CancelFunc
 	speedCancel    context.CancelFunc
+	flushQueued    bool
+	flushTimer     *time.Timer
 	points         throughputBuffer
 	animEchoSent   uint64
 	animEchoRecv   uint64
@@ -153,12 +155,18 @@ func (sc *settingsController) cancelStreams() {
 	sc.optimizeCancel = nil
 	spdCancel := sc.speedCancel
 	sc.speedCancel = nil
+	flushTimer := sc.flushTimer
+	sc.flushTimer = nil
+	sc.flushQueued = false
 	sc.mu.Unlock()
 	if optCancel != nil {
 		optCancel()
 	}
 	if spdCancel != nil {
 		spdCancel()
+	}
+	if flushTimer != nil {
+		flushTimer.Stop()
 	}
 }
 
@@ -185,14 +193,7 @@ func (sc *settingsController) loadAll(c *ui.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		post := func(fn func()) {
-			if c != nil {
-				c.Post(fn)
-			} else {
-				sc.app.postUI(func(*ui.Context) { fn() })
-			}
-		}
-		post(func() {
+		sc.post(c, func() {
 			if ctx.Err() != nil {
 				return
 			}
@@ -248,6 +249,28 @@ func (sc *settingsController) applyCloudflareSnapshot(snap client.EntrySnapshot)
 	}
 
 	ed := snap.Controls.Editor
+	if ed.Family == "" && !ed.Pending && len(ed.Prefixes) == 0 && ed.Suffix == "" {
+		fallbackIP := strings.TrimSpace(snap.ActualIP)
+		if fallbackIP == "" {
+			fallbackIP = strings.TrimSpace(snap.CurrentIP)
+		}
+		if fallbackIP == "" {
+			fallbackIP = strings.TrimSpace(snap.Settings.IP)
+		}
+		if fallbackIP != "" {
+			ed = cf.EditAddress(cf.AddressDraft{
+				Family: snap.Settings.IPVersion,
+				IP:     fallbackIP,
+			})
+		}
+	}
+	editable := snap.Controls.Editable || snap.Controls.Selection.Mode == "manual"
+	if !editable {
+		if ed.Suffix == "" && ed.IP != "" {
+			ed.Suffix = ed.IP
+		}
+		ed.Error = ""
+	}
 	if ed.Family != "" || ed.Pending || len(ed.Prefixes) > 0 || ed.Suffix != "" {
 		sc.applyAddressEditor(ed)
 	} else if snap.Settings.IP != "" && sc.cfAddrSuffix.Peek() == "" {
@@ -508,6 +531,12 @@ func (sc *settingsController) selectEntryMode(c *ui.Context, mode string) {
 			} else {
 				sc.entryMode.Set(mode)
 			}
+			snap := sc.cfSnapshot.Peek()
+			snap.Controls.Selection = view
+			snap.Controls.Editable = view.Editable
+			snap.Controls.Smart = view.Smart
+			snap.Controls.Action = view.Action
+			sc.cfSnapshot.Set(snap)
 			sc.cfRendering = false
 			sc.app.showToast(sc.app.trPeek("入口策略已更新"))
 			if view.Changed {
@@ -1082,6 +1111,9 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 		last, err := streamSpeedTest(spdCtx, sc.app.backend, target, func(st client.SpeedTestStatus) {
 			sc.recordSpeedStatus(st, time.Now())
 			sc.post(c, func() {
+				if !sc.speedRunning.Peek() {
+					return
+				}
 				sc.speedStatus.Set(st)
 			})
 		})
@@ -1114,6 +1146,7 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 				return
 			}
 			if last.Stage != "" || last.Outcome != "" || len(last.Results) > 0 {
+				last.Active = false
 				sc.recordSpeedStatus(last, time.Now())
 				sc.speedStatus.Set(last)
 			}
@@ -1176,6 +1209,59 @@ func (sc *settingsController) setUIContext(c *ui.Context) {
 	sc.mu.Unlock()
 }
 
+const occludedAXFlushDelay = 120 * time.Millisecond
+
+func (sc *settingsController) scheduleOccludedFlush(c *ui.Context) {
+	if c == nil {
+		sc.mu.Lock()
+		c = sc.uiCtx
+		sc.mu.Unlock()
+	}
+	sc.mu.Lock()
+	alreadyQueued := sc.flushQueued
+	sc.flushQueued = true
+	if sc.flushTimer != nil {
+		sc.flushTimer.Stop()
+	}
+	ctx := sc.app.baseContext()
+	sc.flushTimer = time.AfterFunc(occludedAXFlushDelay, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		target := c
+		if target == nil {
+			sc.mu.Lock()
+			target = sc.uiCtx
+			sc.mu.Unlock()
+		}
+		if target != nil {
+			target.Post(func() {
+				sc.app.flushSettingsWindowIfOccluded()
+			})
+			return
+		}
+		sc.app.postUI(func(*ui.Context) {
+			sc.app.flushSettingsWindowIfOccluded()
+		})
+	})
+	sc.mu.Unlock()
+
+	if alreadyQueued {
+		return
+	}
+	runFlush := func() {
+		sc.mu.Lock()
+		sc.flushQueued = false
+		sc.mu.Unlock()
+		sc.app.flushSettingsWindowIfOccluded()
+	}
+	if c != nil {
+		c.Post(runFlush)
+		return
+	}
+	sc.app.postUI(func(*ui.Context) { runFlush() })
+}
+
 func (sc *settingsController) post(c *ui.Context, fn func()) {
 	if c == nil {
 		sc.mu.Lock()
@@ -1183,10 +1269,16 @@ func (sc *settingsController) post(c *ui.Context, fn func()) {
 		sc.mu.Unlock()
 	}
 	if c != nil {
-		c.Post(fn)
+		c.Post(func() {
+			fn()
+			sc.scheduleOccludedFlush(c)
+		})
 		return
 	}
-	sc.app.postUI(func(*ui.Context) { fn() })
+	sc.app.postUI(func(ctx *ui.Context) {
+		fn()
+		sc.scheduleOccludedFlush(ctx)
+	})
 }
 
 // Unused import guard for model.

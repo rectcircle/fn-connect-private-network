@@ -823,6 +823,7 @@
 "设置 NAS 连接 Cloudflare 隧道时使用的协议和入口 IP。仅在使用 Cloudflare 隧道时生效，客户端的入口由各设备独立选择。" = "设置 NAS 连接 Cloudflare 隧道时使用的协议和入口 IP。仅在使用 Cloudflare 隧道时生效，客户端的入口由各设备独立选择。";
 "Cloudflare 入口与优选" = "Cloudflare 入口与优选";
 "Cloudflare 入口已应用" = "Cloudflare 入口已应用";
+"不可修改" = "不可修改";
 "下载新版" = "下载新版";
 "修复服务" = "修复服务";
 "候选入口列表" = "候选入口列表";

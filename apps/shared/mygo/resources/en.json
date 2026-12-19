@@ -823,6 +823,7 @@
   "设置 NAS 连接 Cloudflare 隧道时使用的协议和入口 IP。仅在使用 Cloudflare 隧道时生效，客户端的入口由各设备独立选择。": "Set the protocol and entry IP the NAS uses to connect to Cloudflare. Applies only to Cloudflare tunnel connections. Each client device chooses its own entry.",
   "Cloudflare 入口与优选": "Cloudflare Entry & Optimization",
   "Cloudflare 入口已应用": "Cloudflare entry applied",
+  "不可修改": "Cannot be modified",
   "下载新版": "Download update",
   "修复服务": "Repair service",
   "候选入口列表": "Candidate entries",
