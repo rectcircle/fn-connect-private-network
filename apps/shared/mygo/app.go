@@ -59,7 +59,6 @@ type app struct {
 	windowVisible   *ui.Signal[bool]
 	busy                *ui.Signal[bool]
 	lastAction          *ui.Signal[string]
-	toastMessage        *ui.Signal[string]
 	diagnosticsExpanded *ui.Signal[bool]
 	adminAuthDialogOpen *ui.Signal[bool]
 
@@ -100,7 +99,6 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 		windowVisible:   ui.NewSignal(true),
 		busy:                ui.NewSignal(false),
 		lastAction:          ui.NewSignal(""),
-		toastMessage:        ui.NewSignal(""),
 		diagnosticsExpanded: ui.NewSignal(false),
 		adminAuthDialogOpen: ui.NewSignal(false),
 
@@ -1104,8 +1102,8 @@ func (a *app) applyDiagnostics(report model.ClientDiagnostics) {
 		a.mu.Unlock()
 		if !already && ops != nil {
 			ops.NotifyPrivilegedUnavailable(
-				a.trPeek("特权服务未运行"),
-				a.trPeek("部分网络配置（如 DNS 或路由）可能受限，请检查系统服务状态。"),
+				a.trPeek("FnCPN 特权服务不可用"),
+				a.trPeek("连接可能需要特权服务，请确认已安装或重新授权。"),
 			)
 		}
 	} else if report.PrivilegedActive {
@@ -1113,10 +1111,6 @@ func (a *app) applyDiagnostics(report model.ClientDiagnostics) {
 		a.privilegedNotified = false
 		a.mu.Unlock()
 	}
-}
-
-func (a *app) showToast(msg string) {
-	a.toastMessage.Set(msg)
 }
 
 func (a *app) openSettingsWindow() {
@@ -1170,12 +1164,12 @@ func (a *app) copyDNSSuffix() {
 	if suffix == "" {
 		return
 	}
-	a.copyWithToast(suffix, a.trPeek("已复制 DNS 后缀"))
+	a.copyText(suffix)
 }
 
 func (a *app) copyDiagnostics() {
 	raw := formatDiagnosticsJSON(a.diagnostics.Peek(), a.daemonError.Peek())
-	a.copyWithToast(raw, a.trPeek("已复制诊断信息"))
+	a.copyText(raw)
 }
 
 func (a *app) copyCommitInfo() {
@@ -1183,22 +1177,19 @@ func (a *app) copyCommitInfo() {
 	if commit == "" {
 		commit = version.Current
 	}
-	a.copyWithToast(commit, a.trPeek("已复制版本信息"))
+	a.copyText(commit)
 }
 
-func (a *app) copyWithToast(text, successMsg string) {
+func (a *app) copyText(text string) {
 	a.mu.Lock()
 	ops := a.ops
 	a.mu.Unlock()
 	if ops == nil {
-		a.showToast(successMsg)
 		return
 	}
 	if err := ops.CopyText(text); err != nil {
 		a.daemonError.Set(err.Error())
-		return
 	}
-	a.showToast(successMsg)
 }
 
 func (a *app) openNASInBrowser() {
@@ -1260,7 +1251,6 @@ func (a *app) repairPrivilegedService(c *ui.Context) {
 				a.daemonError.Set(err.Error())
 				return
 			}
-			a.showToast(a.trPeek("已触发特权服务修复"))
 			if uc != nil {
 				a.refresh(uc)
 			}

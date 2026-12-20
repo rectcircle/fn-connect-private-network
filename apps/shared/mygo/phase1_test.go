@@ -24,6 +24,8 @@ type fakePlatformOps struct {
 	openedLogs        int
 	copiedTexts       []string
 	notifiedCnt       int
+	notifiedTitle     string
+	notifiedBody      string
 	repairCalled      int
 }
 
@@ -73,6 +75,8 @@ func (f *fakePlatformOps) CopyText(text string) error {
 func (f *fakePlatformOps) NotifyPrivilegedUnavailable(title, body string) {
 	f.mu.Lock()
 	f.notifiedCnt++
+	f.notifiedTitle = title
+	f.notifiedBody = body
 	f.mu.Unlock()
 }
 func (f *fakePlatformOps) RepairPrivilegedService(context.Context) error {
@@ -379,14 +383,27 @@ func TestPhase1MainWindowFeaturesAndGating(t *testing.T) {
 	// One-shot privileged degradation notification should fire once.
 	ops.mu.Lock()
 	notified := ops.notifiedCnt
+	notifiedTitle := ops.notifiedTitle
+	notifiedBody := ops.notifiedBody
 	ops.mu.Unlock()
 	if notified != 1 {
 		t.Fatalf("expected 1 privileged unavailable notification, got %d", notified)
+	}
+	if notifiedTitle != "FnCPN 特权服务不可用" || notifiedBody != "连接可能需要特权服务，请确认已安装或重新授权。" {
+		t.Fatalf("unexpected privileged unavailable notification: title=%q body=%q", notifiedTitle, notifiedBody)
 	}
 
 	// Copy DNS suffix, open NAS in browser, open logs dir, open settings.
 	if err := tt.Click("复制"); err != nil {
 		t.Fatalf("click copy DNS: %v", err)
+	}
+	a.copyDiagnostics()
+	a.copyCommitInfo()
+	tt.Frame()
+	for _, forbidden := range []string{"已复制 DNS 后缀", "已复制诊断信息", "已复制版本信息"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected silent copy without in-window toast, found %q", forbidden)
+		}
 	}
 	if err := tt.Click("打开 NAS"); err != nil {
 		t.Fatalf("click open NAS: %v", err)
@@ -518,6 +535,18 @@ func TestPhase1SettingsIPCStreamingAndCancel(t *testing.T) {
 	waitUntil(t, tt, "standard optimize completed", func() bool {
 		return b.callCount(methodOptimizeCloudflareEntry) > 0 && !a.settings.cfOptimizing.Peek()
 	})
+	for _, forbidden := range []string{
+		"链路优先级已保存",
+		"入口策略已更新",
+		"Cloudflare 入口已应用",
+		"已取消优选",
+		"入口优选完成",
+		"已取消测速",
+	} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected no in-window toast banner text %q after settings operations", forbidden)
+		}
+	}
 
 	// Verify English locale renders cleanly on settings view.
 	a.setLocale("en")

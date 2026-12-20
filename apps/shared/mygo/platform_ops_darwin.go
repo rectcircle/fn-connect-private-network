@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/egoist/mygo"
 )
 
 type platformOps interface {
@@ -99,9 +101,16 @@ func (darwinPlatformOps) CopyText(text string) error {
 }
 
 func (darwinPlatformOps) NotifyPrivilegedUnavailable(title, body string) {
-	esc := func(s string) string { return strings.ReplaceAll(s, `"`, `\"`) }
-	script := fmt.Sprintf(`display notification "%s" with title "%s"`, esc(body), esc(title))
-	_ = exec.Command("/usr/bin/osascript", "-e", script).Start()
+	go func() {
+		if !mygo.NotificationsSupported() {
+			return
+		}
+		_ = mygo.NewNotification(mygo.NotificationOptions{
+			ID:    "fncpn.privileged.unavailable",
+			Title: title,
+			Body:  body,
+		}).Show()
+	}()
 }
 
 func (darwinPlatformOps) RepairPrivilegedService(context.Context) error {

@@ -40,15 +40,6 @@ func (a *app) view() {
 				// Brand Header: 38×38 App Icon + FnCPN + v1.2.0
 				uiNativeBrandHeader(version.Current)
 
-				// Toast banner
-				ui.Show(func() bool { return a.toastMessage.Get() != "" }, func() {
-					uiBanner(toneSuccess, a.toastMessage, func() {
-						ui.Button(a.trFn("关闭")).Style(styleCompactBtn).OnClick(func() {
-							a.toastMessage.Set("")
-						})
-					})
-				})
-
 				// Version-incompatible upgrade banner
 				ui.Show(func() bool { return isVersionIncompatibleError(a.status.Get().LastError) }, func() {
 					uiBanner(toneWarning, func() string {

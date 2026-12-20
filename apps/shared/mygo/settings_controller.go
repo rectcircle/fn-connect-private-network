@@ -492,7 +492,6 @@ func (sc *settingsController) saveLinks(c *ui.Context, next []client.LinkPrefere
 			} else {
 				sc.applyLinks(next)
 			}
-			sc.app.showToast(sc.app.trPeek("链路优先级已保存"))
 		})
 	}()
 }
@@ -538,7 +537,6 @@ func (sc *settingsController) selectEntryMode(c *ui.Context, mode string) {
 			snap.Controls.Action = view.Action
 			sc.cfSnapshot.Set(snap)
 			sc.cfRendering = false
-			sc.app.showToast(sc.app.trPeek("入口策略已更新"))
 			if view.Changed {
 				sc.loadCloudflareEntry(c)
 			}
@@ -692,7 +690,6 @@ func (sc *settingsController) applyCloudflareEntryRequest(c *ui.Context, req cli
 				return
 			}
 			sc.applyCloudflareSnapshot(st)
-			sc.app.showToast(sc.app.trPeek("Cloudflare 入口已应用"))
 			sc.finishEntryInteraction(c)
 		})
 	}()
@@ -881,7 +878,6 @@ func (sc *settingsController) runOptimizeEntry(c *ui.Context, method string, rev
 			sc.cfCanceling.Set(false)
 			if errors.Is(err, context.Canceled) {
 				sc.cfSuppressBgProg = true
-				sc.app.showToast(sc.app.trPeek("已取消优选"))
 				sc.finishEntryInteraction(c)
 				return
 			}
@@ -903,7 +899,6 @@ func (sc *settingsController) runOptimizeEntry(c *ui.Context, method string, rev
 				sc.cfReviewOpen.Set(true)
 				return
 			}
-			sc.app.showToast(sc.app.trPeek("入口优选完成"))
 			sc.finishEntryInteraction(c)
 		})
 	}()
@@ -1129,7 +1124,6 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 				finalSt.Topology.Flow = ""
 				sc.recordSpeedStatus(finalSt, time.Now())
 				sc.speedStatus.Set(finalSt)
-				sc.app.showToast(sc.app.trPeek("已取消测速"))
 				return
 			}
 			if err != nil {
@@ -1150,7 +1144,6 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 				sc.recordSpeedStatus(last, time.Now())
 				sc.speedStatus.Set(last)
 			}
-			sc.app.showToast(sc.app.trPeek("测速完成"))
 		})
 	}()
 }

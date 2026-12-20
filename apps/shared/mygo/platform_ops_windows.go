@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -88,7 +89,18 @@ func (windowsPlatformOps) CopyText(text string) error {
 	return cmd.Run()
 }
 
-func (windowsPlatformOps) NotifyPrivilegedUnavailable(string, string) {}
+func (windowsPlatformOps) NotifyPrivilegedUnavailable(title, body string) {
+	go func() {
+		if !mygo.NotificationsSupported() {
+			return
+		}
+		_ = mygo.NewNotification(mygo.NotificationOptions{
+			ID:    "fncpn.privileged.unavailable",
+			Title: title,
+			Body:  body,
+		}).Show()
+	}()
+}
 
 func (windowsPlatformOps) RepairPrivilegedService(ctx context.Context) error {
 	// Request UAC elevation to start FnCPNClient service, matching apps/windows/main.cpp.
