@@ -34,52 +34,50 @@ func (a *app) view() {
 	})
 
 	ui.Column().Style(styleNativeShell).Children(func() {
-		// 1. Flat Scrollable Main Body (Option A · Native Craft, zero redundant card nesting)
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(styleNativeBody).Children(func() {
-				// Brand Header: 38×38 App Icon + FnCPN + v1.2.0
-				uiNativeBrandHeader(version.Current)
+		// 1. Fixed Main Body (no outer main-window scrollbar; diagnostics box scrolls internally)
+		ui.Column().Style(styleNativeBody).Children(func() {
+			// Brand Header: 38×38 App Icon + FnCPN + v1.2.0
+			uiNativeBrandHeader(version.Current)
 
-				// Version-incompatible upgrade banner
-				ui.Show(func() bool { return isVersionIncompatibleError(a.status.Get().LastError) }, func() {
-					uiBanner(toneWarning, func() string {
-						return versionUpgradeHint(a.status.Get().LastError, a.tr)
-					}, func() {
-						ui.Button(a.trFn("下载新版")).Style(styleCompactBtn).OnClick(func() {
-							a.openWebsiteURL()
-						})
+			// Version-incompatible upgrade banner
+			ui.Show(func() bool { return isVersionIncompatibleError(a.status.Get().LastError) }, func() {
+				uiBanner(toneWarning, func() string {
+					return versionUpgradeHint(a.status.Get().LastError, a.tr)
+				}, func() {
+					ui.Button(a.trFn("下载新版")).Style(styleCompactBtn).OnClick(func() {
+						a.openWebsiteURL()
 					})
 				})
+			})
 
-				// Daemon error banner
-				ui.Show(func() bool { return a.daemonError.Get() != "" }, func() {
-					uiBanner(toneDanger, a.daemonError, func() {
-						ui.Button(a.trFn("刷新")).Style(styleCompactBtn).OnClick(func() {
-							a.refresh(c)
-						})
+			// Daemon error banner
+			ui.Show(func() bool { return a.daemonError.Get() != "" }, func() {
+				uiBanner(toneDanger, a.daemonError, func() {
+					ui.Button(a.trFn("刷新")).Style(styleCompactBtn).OnClick(func() {
+						a.refreshManual(c)
 					})
 				})
+			})
 
-				// Admin notice banner
-				ui.Show(func() bool { return a.adminNotice.Get() != "" }, func() {
-					uiBanner(toneAccent, a.adminNotice, func() {
-						ui.Button(a.trFn("关闭")).Style(styleCompactBtn).OnClick(func() {
-							a.adminNotice.Set("")
-						})
+			// Admin notice banner
+			ui.Show(func() bool { return a.adminNotice.Get() != "" }, func() {
+				uiBanner(toneAccent, a.adminNotice, func() {
+					ui.Button(a.trFn("关闭")).Style(styleCompactBtn).OnClick(func() {
+						a.adminNotice.Set("")
 					})
 				})
+			})
 
-				// Main Status View vs Login View
-				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
-					a.mainPanelView(c)
-				})
-				ui.Show(func() bool { return a.showLogin.Get() }, func() {
-					a.loginPanelView(c)
-				})
+			// Main Status View vs Login View
+			ui.Show(func() bool { return !a.showLogin.Get() }, func() {
+				a.mainPanelView(c)
+			})
+			ui.Show(func() bool { return a.showLogin.Get() }, func() {
+				a.loginPanelView(c)
 			})
 		})
 
-		// 2. Footer Utility Bar (Option A: left = Change NAS / Admin; right = icon-only Copy / Open Logs / Refresh + Quit)
+		// 2. Footer Utility Bar (Option A: left = Change NAS / Admin; right = inline feedback + icon-only Copy / Open Logs / Refresh + Quit)
 		ui.Row().Style(styleNativeFooter).Children(func() {
 			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
@@ -106,6 +104,9 @@ func (a *app) view() {
 				})
 			})
 			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Show(func() bool { return a.footerFeedback.Get() != "" }, func() {
+					ui.Text(a.footerFeedback).Style(styleCaption)
+				})
 				ui.Show(func() bool { return !a.showLogin.Get() }, func() {
 					uiIconButton(
 						iconCopy,
@@ -134,7 +135,7 @@ func (a *app) view() {
 						styleNativeFooterIconBtn,
 						14,
 						func() bool { return a.busy.Get() },
-						func() { a.refresh(c) },
+						func() { a.refreshManual(c) },
 					)
 				})
 				uiLabeledIconButton(
@@ -173,9 +174,9 @@ func (a *app) view() {
 }
 
 func (a *app) mainPanelView(c *ui.Context) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		// Identity & Semantic Status Hero
-		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			ui.Text(func() string {
 				diag := a.diagnostics.Get()
 				if diag.FNID == "" && diag.Username == "" {
@@ -210,7 +211,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 		})
 
 		// Core Network Parameters: Left-Aligned Fixed-Column (104px) KV List
-		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			uiNativeKVRow(a.trFn("网络链路"), func() string { return a.pathLabel(a.status.Get().Path) }, false)
 			uiNativeKVRow(a.trFn("隧道地址"), func() string {
 				if v := a.diagnostics.Get().ClientAddress; v != "" {
@@ -341,8 +342,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 
 			ui.ScrollView().Style(
 				styleNativeDiagBox,
-				s.MinHeight(64),
-				s.MaxHeight(180),
+				s.Height(84),
 			).Children(func() {
 				ui.Text(func() string {
 					if a.diagnosticsExpanded.Get() {

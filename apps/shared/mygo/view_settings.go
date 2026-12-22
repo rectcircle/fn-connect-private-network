@@ -26,7 +26,7 @@ func (a *app) settingsView() {
 		cur := sc.entryMode.Get()
 		if cur != lastMode {
 			lastMode = cur
-			if sc.cfRendering {
+			if sc.cfRendering || cur == sc.renderedEntryMode {
 				return
 			}
 			v := cur
@@ -40,7 +40,7 @@ func (a *app) settingsView() {
 		cur := sc.cfAddrFamily.Get()
 		if cur != lastFamily {
 			lastFamily = cur
-			if sc.cfRendering {
+			if sc.cfRendering || !sc.isManualAddressEditable() || cur == sc.renderedAddrFamily {
 				return
 			}
 			c.Post(func() { sc.editAddress(c, true, false) })
@@ -53,10 +53,23 @@ func (a *app) settingsView() {
 		cur := sc.cfAddrPrefix.Get()
 		if cur != lastPrefix {
 			lastPrefix = cur
-			if sc.cfRendering {
+			if sc.cfRendering || !sc.isManualAddressEditable() || cur == sc.renderedAddrPrefix {
 				return
 			}
 			c.Post(func() { sc.editAddress(c, false, true) })
+		}
+	})
+
+	// Mark manual address dirty when user edits the entry IP suffix.
+	lastSuffix := sc.cfAddrSuffix.Peek()
+	ui.Effect(func() {
+		cur := sc.cfAddrSuffix.Get()
+		if cur != lastSuffix {
+			lastSuffix = cur
+			if sc.cfRendering || !sc.isManualAddressEditable() || cur == sc.renderedAddrSuffix {
+				return
+			}
+			sc.cfAddrDirty.Set(true)
 		}
 	})
 
@@ -519,17 +532,12 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 									Style(s.Width(260), s.Radius(radiusInput))
 							})
 						}, func() {
-							ui.TextInput(sc.cfAddrSuffix).
+							ipInput := ui.TextInput(sc.cfAddrSuffix).
 								Placeholder(a.trPeek("填写地址后缀或粘贴完整 IP")).
 								OnSubmit(func() { sc.submitManualCloudflareEntry(c) }).
 								Disabled(isAddrDisabled).
 								Style(s.Width(260), s.Radius(radiusInput))
-						})
-						ui.Show(isEditable, func() {
-							ui.PrimaryButton(a.trFn("应用入口")).
-								Style(stylePrimaryBtn).
-								Disabled(func() bool { return sc.cfBusy.Get() || sc.cfOptimizing.Get() }).
-								OnClick(func() { sc.submitManualCloudflareEntry(c) })
+							ipInput.OnFocusLeave(func() { sc.blurManualCloudflareEntry(c) })
 						})
 					})
 				})
@@ -570,7 +578,7 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				return len(snap.Controls.Selection.Titles) == 0
 			}, func() {
 				ui.Row().Style(s.Gap(spaceSM), s.Align(s.Center)).Children(func() {
-					ui.PrimaryButton(func() string {
+					ui.Button(func() string {
 						if sc.cfOptimizing.Get() {
 							return a.tr("取消入口测试")
 						}
@@ -583,7 +591,7 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 						}
 						return a.tr("一键配置")
 					}).
-						Style(stylePrimaryBtn).
+						Style(styleNativeActionBtn).
 						Disabled(func() bool {
 							if sc.cfOptimizing.Get() {
 								return sc.cfCanceling.Get()
@@ -636,73 +644,30 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 							}
 							return "—"
 						}, true)
-						uiKVRow(a.trFn("最近优选"), func() string {
-							return formatEntryTime(sc.cfStatus.Get().TestedAt)
-						}, true)
 					})
 				})
 			})
 
-			// Live 4-step MeasurementView progress & candidate rows (aligned with legacy cfTestResults)
+			// Live status line while entry optimization is running (no 4-step workflow box)
 			ui.Show(func() bool {
-				pv := sc.cfProgressView.Get()
-				return sc.cfOptimizing.Get() || len(pv.Steps) > 0 || len(pv.Rows) > 0 || sc.cfStatus.Get().Message != ""
+				if !sc.cfOptimizing.Get() {
+					return false
+				}
+				return sc.cfProgressView.Get().Summary != "" || sc.cfStatus.Get().Message != "" || sc.cfStatus.Get().Stage != ""
 			}, func() {
-				ui.Column().Style(styleMonoBox).Children(func() {
-					ui.Show(func() bool { return len(sc.cfProgressView.Get().Steps) > 0 }, func() {
-						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(spaceSM)).Children(func() {
-							ui.For(func() []cf.MeasurementStep { return sc.cfProgressView.Get().Steps }, func(st cf.MeasurementStep) string { return st.Label }, func(st cf.MeasurementStep) {
-								step := st
-								ui.Text(func() string {
-									prefix := "○ "
-									switch step.State {
-									case "complete":
-										prefix = "✓ "
-									case "running":
-										prefix = "● "
-									case "failed":
-										prefix = "✕ "
-									}
-									return prefix + a.tr(step.Label)
-								}).Style(styleCaption, s.TextColor(func() s.Color {
-									switch step.State {
-									case "complete":
-										return s.Palette.Success
-									case "running":
-										return s.Palette.Accent
-									case "failed":
-										return s.Palette.Danger
-									default:
-										return colorNativeMuted
-									}
-								}))
-							})
-						})
-					})
-
-					ui.Show(func() bool {
-						return sc.cfProgressView.Get().Summary != "" || sc.cfStatus.Get().Message != "" || sc.cfStatus.Get().Stage != ""
-					}, func() {
-						ui.Text(func() string {
-							if sum := sc.cfProgressView.Get().Summary; sum != "" {
-								return sum
-							}
-							st := sc.cfStatus.Get()
-							if st.Message != "" {
-								return st.Message
-							}
-							if st.Total > 0 {
-								return fmt.Sprintf("%s (%d/%d · %.1f Mbps)", st.Stage, st.Candidate, st.Total, st.Mbps)
-							}
-							return st.Stage
-						}).Selectable().Style(styleCaption)
-					})
-
-					ui.For(func() []cf.MeasurementRow { return sc.cfProgressView.Get().Rows }, func(r cf.MeasurementRow) string { return r.ID }, func(r cf.MeasurementRow) {
-						row := r
-						ui.Text(func() string { return formatEntryMetricRow(row, a.tr) }).Selectable().Style(styleMonoMuted)
-					})
-				})
+				ui.Text(func() string {
+					if sum := sc.cfProgressView.Get().Summary; sum != "" {
+						return sum
+					}
+					st := sc.cfStatus.Get()
+					if st.Message != "" {
+						return st.Message
+					}
+					if st.Total > 0 {
+						return fmt.Sprintf("%s (%d/%d · %.1f Mbps)", st.Stage, st.Candidate, st.Total, st.Mbps)
+					}
+					return st.Stage
+				}).Selectable().Style(styleCaption)
 			})
 
 			// Recent Entry History (reverse chronological, aligned with legacy renderEntryHistory)
@@ -746,24 +711,6 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 								}
 								return strings.Join(parts, " · ")
 							}).Selectable().Style(styleCaption)
-						})
-					})
-				})
-			})
-
-			// Candidates collapsible (fallback direct apply when candidates are present)
-			ui.Show(func() bool { return len(sc.cfStatus.Get().Candidates) > 0 }, func() {
-				ui.Collapsible(a.trPeek("候选入口列表"), sc.cfHistoryOpen, func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(spaceXS)).Children(func() {
-						ui.For(func() []string { return sc.cfStatus.Get().Candidates }, func(ip string) string { return ip }, func(ip string) {
-							candidateIP := ip
-							ui.Row().Style(styleKVRow).Children(func() {
-								ui.Text(candidateIP).Selectable().Style(styleMono)
-								ui.Button(a.trFn("应用")).
-									Style(styleCompactBtn).
-									Disabled(func() bool { return sc.cfBusy.Get() }).
-									OnClick(func() { sc.applyCandidateIP(c, candidateIP, sc.cfStatus.Peek().TestedAt) })
-							})
 						})
 					})
 				})
@@ -869,40 +816,46 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				canvasBox.Repaint()
 			})
 
-			// 4-column Results Table
-			ui.Show(func() bool { return len(sc.speedStatus.Get().Results) > 0 }, func() {
+			// Live per-link results while testing (aligned with legacy liveResults)
+			ui.Show(func() bool { return sc.speedRunning.Get() && len(sc.speedStatus.Get().Results) > 0 }, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(spaceXS)).Children(func() {
-					ui.Row().Style(styleKVRow).Children(func() {
-						ui.Text(a.trFn("链路")).Style(styleCaption)
-						ui.Text(a.trFn("延迟")).Style(styleCaption)
-						ui.Text(a.trFn("下载")).Style(styleCaption)
-						ui.Text(a.trFn("上传")).Style(styleCaption)
-					})
 					ui.For(func() []client.SpeedTestResult { return sc.speedStatus.Get().Results }, func(r client.SpeedTestResult) string { return r.Link }, func(r client.SpeedTestResult) {
 						res := r
-						ui.Row().Style(styleKVRow).Children(func() {
-							ui.Text(func() string { return speedTestLinkLabel(res.Link, a.tr) }).Style(styleBody)
-							ui.Text(formatLatencyMS(res.LatencyMS)).Style(styleMono)
-							ui.Text(formatMbps(res.DownloadMbps)).Style(styleMono)
-							ui.Text(formatMbps(res.UploadMbps)).Style(styleMono)
-						})
+						ui.Text(func() string {
+							label := speedTestLinkLabel(res.Link, a.tr)
+							if res.Error != "" {
+								return fmt.Sprintf("%s · %s", label, res.Error)
+							}
+							return fmt.Sprintf("%s · %s · ↓ %s · ↑ %s",
+								label,
+								formatLatencyMS(res.LatencyMS),
+								formatMbps(res.DownloadMbps),
+								formatMbps(res.UploadMbps),
+							)
+						}).Selectable().Style(styleCaption)
 					})
 				})
 			})
 
-			// Collapsible error / raw details
-			ui.Collapsible(a.trPeek("测速详情"), sc.speedDetailsOpen, func() {
-				ui.Column().Style(styleMonoBox).Children(func() {
-					ui.Text(func() string {
-						st := sc.speedStatus.Get()
-						if st.Error != "" {
-							return st.Error
-						}
-						if st.RestoreError != "" {
-							return st.RestoreError
-						}
-						return a.tr("无异常")
-					}).Selectable().Style(styleMonoMuted)
+			// Fixed-column 4-column Results Table after completion (aligned with legacy renderSpeedTestResults)
+			ui.Show(func() bool { return !sc.speedRunning.Get() && len(sc.speedStatus.Get().Results) > 0 }, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Text(a.trFn("测试结果")).Style(styleCaption)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+						ui.Text(a.trFn("链路")).Style(styleCaption, s.Width(180))
+						ui.Text(a.trFn("延迟")).Style(styleCaption, s.Width(105))
+						ui.Text(a.trFn("下载")).Style(styleCaption, s.Width(105))
+						ui.Text(a.trFn("上传")).Style(styleCaption, s.Width(105))
+					})
+					ui.For(func() []client.SpeedTestResult { return sc.speedStatus.Get().Results }, func(r client.SpeedTestResult) string { return r.Link }, func(r client.SpeedTestResult) {
+						res := r
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+							ui.Text(func() string { return speedTestLinkLabel(res.Link, a.tr) }).Style(styleBody, s.Width(180))
+							ui.Text(formatLatencyMS(res.LatencyMS)).Style(styleMono, s.Width(105))
+							ui.Text(formatMbps(res.DownloadMbps)).Style(styleMono, s.Width(105))
+							ui.Text(formatMbps(res.UploadMbps)).Style(styleMono, s.Width(105))
+						})
+					})
 				})
 			})
 		})

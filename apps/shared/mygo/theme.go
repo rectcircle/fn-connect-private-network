@@ -213,8 +213,8 @@ var (
 	styleNativeBody = s.Of(
 		s.Width(s.Fill),
 		s.Grow(1),
-		s.Padding(18, 20, 14, 20),
-		s.Gap(14),
+		s.Padding(14, 20, 10, 20),
+		s.Gap(10),
 	)
 	styleNativeBrandName = s.Of(
 		s.FontSize(21),
@@ -440,31 +440,33 @@ var (
 		s.Pressed(s.Background(colorNativeBtnPressedBG)),
 		styleClickable,
 	)
-	styleLoginSurface = s.Of(
-		s.Width(s.Fill),
-		s.Padding(spaceLG),
-		s.Gap(spaceMD),
-		s.Radius(radiusCard),
-		s.Background(colorNativeSubBG),
-		s.BorderWidth(1),
-		s.BorderColor(colorNativeDivider),
-	)
 	styleLoginTitle = s.Of(
 		s.FontSize(18),
-		s.FontWeight(s.Bold),
+		s.FontWeight(s.Medium),
 		s.TextColor(colorNativeText),
 	)
-	styleLoginInput = s.Of(
+	styleLoginRow = s.Of(
 		s.Width(s.Fill),
-		s.Height(34),
+		s.Align(s.Center),
+		s.Gap(14),
+	)
+	styleLoginLabel = s.Of(
+		s.Width(104),
+		s.FontSize(13),
+		s.TextColor(colorNativeMuted),
+	)
+	styleLoginInput = s.Of(
+		s.Grow(1),
+		s.Height(30),
 		s.Radius(radiusInput),
 	)
 	styleLoginPrimaryBtn = s.Of(
-		s.Width(s.Fill),
-		s.Height(36),
-		s.Radius(radiusBanner),
+		s.MinWidth(136),
+		s.Height(32),
+		s.Padding(0, 14),
+		s.Radius(radiusButton),
 		s.FontSize(13),
-		s.FontWeight(s.Semibold),
+		s.FontWeight(s.Medium),
 		styleClickable,
 	)
 )

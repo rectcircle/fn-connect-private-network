@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -200,6 +201,9 @@ func main() {
 	socketPath := defaultSocketPath()
 	launchBackground, launchAuthURIs := parseLaunchArgs(os.Args[1:])
 
+	if envLang := strings.TrimSpace(os.Getenv("FNCPN_LANG")); envLang != "" && strings.TrimSpace(os.Getenv("MYGO_LOCALE")) == "" {
+		_ = os.Setenv("MYGO_LOCALE", normalizeLocale(envLang))
+	}
 	mygo.App.SetLanguages("zh-Hans", "en")
 	_ = mygo.App.RegisterURLScheme("fncpn")
 

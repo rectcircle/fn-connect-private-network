@@ -65,6 +65,10 @@ type settingsController struct {
 	cfCanceling         *ui.Signal[bool]
 	cfSuppressBgProg    bool
 	cfRendering         bool
+	renderedEntryMode   string
+	renderedAddrFamily  string
+	renderedAddrPrefix  string
+	renderedAddrSuffix  string
 	cfProgressView      *ui.Signal[cf.MeasurementView]
 	cfReport            *ui.Signal[client.EntrySnapshot]
 	cfReviewOpen        *ui.Signal[bool]
@@ -217,6 +221,7 @@ func (sc *settingsController) loadAll(c *ui.Context) {
 				sc.entryView.Set(entryView)
 				if entryView.Mode != "" {
 					sc.cfRendering = true
+					sc.renderedEntryMode = entryView.Mode
 					sc.entryMode.Set(entryView.Mode)
 					sc.cfRendering = false
 				}
@@ -243,8 +248,10 @@ func (sc *settingsController) applyCloudflareSnapshot(snap client.EntrySnapshot)
 
 	if snap.Controls.Selection.Mode != "" {
 		sc.entryView.Set(snap.Controls.Selection)
+		sc.renderedEntryMode = snap.Controls.Selection.Mode
 		sc.entryMode.Set(snap.Controls.Selection.Mode)
 	} else if snap.Settings.Source != "" && sc.entryView.Peek().Mode == "" {
+		sc.renderedEntryMode = snap.Settings.Source
 		sc.entryMode.Set(snap.Settings.Source)
 	}
 
@@ -274,6 +281,7 @@ func (sc *settingsController) applyCloudflareSnapshot(snap client.EntrySnapshot)
 	if ed.Family != "" || ed.Pending || len(ed.Prefixes) > 0 || ed.Suffix != "" {
 		sc.applyAddressEditor(ed)
 	} else if snap.Settings.IP != "" && sc.cfAddrSuffix.Peek() == "" {
+		sc.renderedAddrSuffix = snap.Settings.IP
 		sc.cfAddrSuffix.Set(snap.Settings.IP)
 	}
 
@@ -295,17 +303,34 @@ func (sc *settingsController) applyAddressEditor(ed cf.AddressEditor) {
 	sc.cfAddrEditor.Set(ed)
 	sc.cfAddrDirty.Set(false)
 	if ed.Family == "6" {
+		sc.renderedAddrFamily = "6"
 		sc.cfAddrFamily.Set("6")
 	} else if ed.Family == "4" || !ed.Pending {
+		sc.renderedAddrFamily = "4"
 		sc.cfAddrFamily.Set("4")
 	}
+	sc.renderedAddrPrefix = ed.Prefix
 	sc.cfAddrPrefix.Set(ed.Prefix)
+	sc.renderedAddrSuffix = ed.Suffix
 	sc.cfAddrSuffix.Set(ed.Suffix)
 	if ed.Error != "" {
 		sc.cfAddrError.Set(sc.app.trPeek(ed.Error))
 	} else {
 		sc.cfAddrError.Set("")
 	}
+}
+
+func (sc *settingsController) isManualAddressEditable() bool {
+	snap := sc.cfSnapshot.Peek()
+	return snap.Controls.Editable || snap.Controls.Selection.Mode == "manual" || sc.entryMode.Peek() == "manual"
+}
+
+func (sc *settingsController) blurManualCloudflareEntry(c *ui.Context) {
+	if !sc.isManualAddressEditable() || !sc.cfAddrDirty.Peek() || sc.cfBusy.Peek() || sc.cfOptimizing.Peek() {
+		return
+	}
+	sc.cfAddrDirty.Set(false)
+	sc.submitManualCloudflareEntry(c)
 }
 
 func (sc *settingsController) loadCloudflareEntry(c *ui.Context) {
@@ -525,11 +550,12 @@ func (sc *settingsController) selectEntryMode(c *ui.Context, mode string) {
 			}
 			sc.cfRendering = true
 			sc.entryView.Set(view)
+			nextMode := mode
 			if view.Mode != "" {
-				sc.entryMode.Set(view.Mode)
-			} else {
-				sc.entryMode.Set(mode)
+				nextMode = view.Mode
 			}
+			sc.renderedEntryMode = nextMode
+			sc.entryMode.Set(nextMode)
 			snap := sc.cfSnapshot.Peek()
 			snap.Controls.Selection = view
 			snap.Controls.Editable = view.Editable

@@ -69,16 +69,50 @@ func adminWindowOptions(title, targetURL string, session *mygo.Session) mygo.Win
 	}
 }
 
+func adminURLOrigin(u *url.URL) string {
+	if u == nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host)
+}
+
+func adminNavigationAllowed(rawURL, expectedOrigin string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.EqualFold(trimmed, "about:blank") {
+		return true
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(u.Scheme, "blob") {
+		u, err = url.Parse(u.Opaque)
+		if err != nil {
+			return false
+		}
+	}
+	return expectedOrigin != "" && adminURLOrigin(u) == expectedOrigin
+}
+
 // Open opens (or reloads with a fresh ephemeral session) the dedicated admin
 // WebView window. Using NewEphemeralSession() + Untrusted: true guarantees:
 //  1. Session isolation: in-memory website data store (non-persistent on disk,
 //     isolated from system browsers and wiped when the window closes).
 //  2. Sandbox isolation: no Go/MyGo JS bridge exposed to remote NAS content,
-//     and cross-origin navigation is blocked by default.
+//     and cross-origin navigation is blocked by our explicit OnWillNavigate
+//     handler.
+//
+// Registering OnWillNavigate before calling LoadURL is required because
+// AdminProxy redirects the bootstrap URL (?fncpn_proxy=...) with HTTP 303 to
+// /app/fncpn before any document commits; without OnWillNavigate, MyGo's
+// default untrusted navigation guard compares the 303 target against an empty
+// uncommitted origin ("") and cancels the navigation, leaving a blank window.
 func (w *mygoAdminWindow) Open(targetURL string) error {
-	if _, err := validateAdminURL(targetURL); err != nil {
+	parsed, err := validateAdminURL(targetURL)
+	if err != nil {
 		return fmt.Errorf("%s", w.tr(err.Error()))
 	}
+	expectedOrigin := adminURLOrigin(parsed)
 
 	w.mu.Lock()
 	prev := w.win
@@ -89,9 +123,18 @@ func (w *mygoAdminWindow) Open(targetURL string) error {
 	}
 
 	ephemeral := mygo.NewEphemeralSession()
-	win := mygo.NewWindow(adminWindowOptions(w.tr("FnCPN 管理后台"), targetURL, ephemeral))
+	win := mygo.NewWindow(adminWindowOptions(w.tr("FnCPN 管理后台"), "", ephemeral))
 	if icon := loadEmbeddedAppIcon(); len(icon) > 0 {
 		_ = win.SetIcon(icon)
+	}
+	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
+		if !adminNavigationAllowed(e.URL, expectedOrigin) {
+			e.PreventDefault()
+		}
+	})
+	if loadErr := win.Page().LoadURL(parsed.String()); loadErr != nil {
+		win.Close()
+		return loadErr
 	}
 
 	w.mu.Lock()

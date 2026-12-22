@@ -213,8 +213,8 @@ func toggleSpeedTestTarget(selected []string, link string) []string {
 }
 
 func speedTestTargetParam(selected []string) string {
-	if len(selected) == 0 || len(selected) == len(allSpeedTestLinks) {
-		return "all"
+	if len(selected) == 0 {
+		return strings.Join(allSpeedTestLinks, ",")
 	}
 	if len(selected) == 1 {
 		return selected[0]

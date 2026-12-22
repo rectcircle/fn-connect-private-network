@@ -661,11 +661,14 @@ func TestCloudflareDNSModeShowsReadOnlyRealIP(t *testing.T) {
 		t.Fatalf("DNS mode with real ActualIP must not show pending placeholder")
 	}
 
-	// Switch to manual mode -> apply button appears and editor becomes editable.
+	// Switch to manual mode -> editor becomes editable (no separate "应用入口" button; submits on Enter/blur).
 	a.settings.selectEntryMode(nil, "manual")
 	waitUntil(t, tt, "manual mode editable", func() bool {
-		return a.settings.entryMode.Peek() == "manual" && a.settings.cfSnapshot.Peek().Controls.Editable && tt.HasText("应用入口")
+		return a.settings.entryMode.Peek() == "manual" && a.settings.cfSnapshot.Peek().Controls.Editable
 	})
+	if tt.HasText("应用入口") {
+		t.Fatalf("manual mode must not render legacy 应用入口 button")
+	}
 
 	// Pending state renders placeholder cleanly when backend has no active IP yet.
 	backend.mu.Lock()

@@ -867,6 +867,9 @@ const english: Record<string, string> = {
   "网段前缀": "Network prefix",
   "连接详情": "Connection details",
   "退出 FnCPN": "Quit FnCPN",
-  "降级运行": "Degraded"
+  "降级运行": "Degraded",
+  "Cloudflare WSS/WG": "Cloudflare WSS/WG",
+  "已复制": "Copied",
+  "已刷新": "Refreshed"
 };
 export function tr(text: string): string { return i18n.System.getSystemLanguage().startsWith('zh') ? text : (english[text] ?? text); }

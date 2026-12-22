@@ -43,24 +43,27 @@ type app struct {
 	quitting        bool
 	cleanedUp       bool
 	daemonStartedUs bool
-	readMu          sync.Mutex
-	authFlow           authorizationFlow
-	detectGen          uint64
-	privilegedNotified bool
+	readMu              sync.Mutex
+	authFlow            authorizationFlow
+	detectGen           uint64
+	privilegedNotified  bool
+	footerFeedbackGen   uint64
+	footerFeedbackTimer *time.Timer
 
 	// Main status & diagnostics state.
-	lang            *ui.Signal[string]
-	status          *ui.Signal[model.ClientStatus]
-	diagnostics     *ui.Signal[model.ClientDiagnostics]
-	statusLoaded    *ui.Signal[bool]
-	daemonReachable *ui.Signal[bool]
-	daemonError     *ui.Signal[string]
-	adminNotice     *ui.Signal[string]
-	windowVisible   *ui.Signal[bool]
+	lang                *ui.Signal[string]
+	status              *ui.Signal[model.ClientStatus]
+	diagnostics         *ui.Signal[model.ClientDiagnostics]
+	statusLoaded        *ui.Signal[bool]
+	daemonReachable     *ui.Signal[bool]
+	daemonError         *ui.Signal[string]
+	adminNotice         *ui.Signal[string]
+	windowVisible       *ui.Signal[bool]
 	busy                *ui.Signal[bool]
 	lastAction          *ui.Signal[string]
 	diagnosticsExpanded *ui.Signal[bool]
 	adminAuthDialogOpen *ui.Signal[bool]
+	footerFeedback      *ui.Signal[string]
 
 	// Native login & challenge state.
 	showLogin           *ui.Signal[bool]
@@ -101,6 +104,7 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 		lastAction:          ui.NewSignal(""),
 		diagnosticsExpanded: ui.NewSignal(false),
 		adminAuthDialogOpen: ui.NewSignal(false),
+		footerFeedback:      ui.NewSignal(""),
 
 		showLogin:           ui.NewSignal(false),
 		manualLogin:         ui.NewSignal(false),
@@ -240,7 +244,12 @@ func (a *app) stop() {
 	a.mu.Lock()
 	cancel := a.cancel
 	a.started = false
+	fbTimer := a.footerFeedbackTimer
+	a.footerFeedbackTimer = nil
 	a.mu.Unlock()
+	if fbTimer != nil {
+		fbTimer.Stop()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -610,12 +619,45 @@ func (a *app) watchLoop(ctx context.Context, c *ui.Context) {
 	}
 }
 
+func (a *app) showFooterFeedback(msg string) {
+	a.footerFeedback.Set(msg)
+	a.mu.Lock()
+	a.footerFeedbackGen++
+	gen := a.footerFeedbackGen
+	if a.footerFeedbackTimer != nil {
+		a.footerFeedbackTimer.Stop()
+	}
+	a.footerFeedbackTimer = time.AfterFunc(1600*time.Millisecond, func() {
+		a.postUI(func(*ui.Context) {
+			a.mu.Lock()
+			same := a.footerFeedbackGen == gen
+			if same {
+				a.footerFeedbackTimer = nil
+			}
+			a.mu.Unlock()
+			if same {
+				a.footerFeedback.Set("")
+			}
+		})
+	})
+	a.mu.Unlock()
+}
+
 func (a *app) refresh(c *ui.Context) {
 	ctx := a.baseContext()
-	go a.refreshAsync(ctx, c)
+	go a.refreshAsyncWithFeedback(ctx, c, false)
+}
+
+func (a *app) refreshManual(c *ui.Context) {
+	ctx := a.baseContext()
+	go a.refreshAsyncWithFeedback(ctx, c, true)
 }
 
 func (a *app) refreshAsync(ctx context.Context, c *ui.Context) {
+	a.refreshAsyncWithFeedback(ctx, c, false)
+}
+
+func (a *app) refreshAsyncWithFeedback(ctx context.Context, c *ui.Context, showFeedback bool) {
 	if !a.readMu.TryLock() {
 		return
 	}
@@ -653,6 +695,9 @@ func (a *app) refreshAsync(ctx context.Context, c *ui.Context) {
 		a.applyStatus(status)
 		if hasReport {
 			a.applyDiagnostics(report)
+		}
+		if showFeedback {
+			a.showFooterFeedback(a.trPeek("已刷新"))
 		}
 	})
 }
@@ -831,8 +876,6 @@ func (a *app) detectAccessCodeAction(c *ui.Context) {
 			a.needAccessCode.Set(required)
 			if required {
 				a.loginMessage.Set(a.trPeek("该 NAS 开启了访问码，请输入访问码"))
-			} else {
-				a.loginMessage.Set(a.trPeek("未检测到"))
 			}
 		})
 	}()
@@ -1169,7 +1212,9 @@ func (a *app) copyDNSSuffix() {
 
 func (a *app) copyDiagnostics() {
 	raw := formatDiagnosticsJSON(a.diagnostics.Peek(), a.daemonError.Peek())
-	a.copyText(raw)
+	if a.copyText(raw) {
+		a.showFooterFeedback(a.trPeek("已复制"))
+	}
 }
 
 func (a *app) copyCommitInfo() {
@@ -1180,16 +1225,18 @@ func (a *app) copyCommitInfo() {
 	a.copyText(commit)
 }
 
-func (a *app) copyText(text string) {
+func (a *app) copyText(text string) bool {
 	a.mu.Lock()
 	ops := a.ops
 	a.mu.Unlock()
 	if ops == nil {
-		return
+		return false
 	}
 	if err := ops.CopyText(text); err != nil {
 		a.daemonError.Set(err.Error())
+		return false
 	}
+	return true
 }
 
 func (a *app) openNASInBrowser() {

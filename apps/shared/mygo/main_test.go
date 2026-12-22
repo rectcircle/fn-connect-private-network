@@ -388,12 +388,13 @@ func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
 		return a.showLogin.Peek() && tt.HasText("登录并连接")
 	})
 
-	// Fill FNID and run detect-access-code
-	a.fnID.Set("home-nas")
-	tt.Frame()
-	if err := tt.Click("自动检测"); err != nil {
-		t.Fatalf("click detect access code: %v", err)
+	// Fill FNID and run silent detect-access-code probe (no manual "自动检测" button).
+	if tt.HasText("自动检测") {
+		t.Fatalf("login view must not render 自动检测 button")
 	}
+	a.fnID.Set("home-nas")
+	a.postUI(func(c *ui.Context) { a.detectAccessCodeAction(c) })
+	tt.Frame()
 	waitUntil(t, tt, "access code detected", func() bool {
 		return a.needAccessCode.Peek() && tt.HasText("该 NAS 开启了访问码，请输入访问码")
 	})
@@ -455,7 +456,7 @@ func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
 	waitUntil(t, tt, "manual login opened", func() bool {
 		return a.showLogin.Peek()
 	})
-	if err := tt.Click("返回"); err != nil {
+	if err := tt.Click("返回连接详情"); err != nil {
 		t.Fatalf("click back: %v", err)
 	}
 	waitUntil(t, tt, "manual login closed", func() bool {

@@ -262,6 +262,10 @@ func paintSpeedTestCanvas(p *ui.Painter, r ui.Rect, anim speedTestAnimSnapshot, 
 		if segB <= segA {
 			continue
 		}
+		if !active {
+			p.Line(segA, nodeY, segB, nodeY, 1.5, border)
+			continue
+		}
 		for dir := 0; dir < 2; dir++ {
 			laneY := nodeY - 8
 			if dir == 1 {
