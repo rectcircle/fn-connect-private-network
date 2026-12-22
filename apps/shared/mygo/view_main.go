@@ -174,9 +174,9 @@ func (a *app) view() {
 }
 
 func (a *app) mainPanelView(c *ui.Context) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
 		// Identity & Semantic Status Hero
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(0), s.Gap(4)).Children(func() {
 			ui.Text(func() string {
 				diag := a.diagnostics.Get()
 				if diag.FNID == "" && diag.Username == "" {
@@ -211,7 +211,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 		})
 
 		// Core Network Parameters: Left-Aligned Fixed-Column (104px) KV List
-		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(0), s.Gap(6)).Children(func() {
 			uiNativeKVRow(a.trFn("网络链路"), func() string { return a.pathLabel(a.status.Get().Path) }, false)
 			uiNativeKVRow(a.trFn("隧道地址"), func() string {
 				if v := a.diagnostics.Get().ClientAddress; v != "" {
@@ -268,7 +268,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 		})
 
 		// Primary Action Strip (Primary slightly wider than secondary buttons + Re-login + Re-check + neutral Settings in one compact row)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Shrink(0), s.Align(s.Center), s.Gap(8)).Children(func() {
 			uiLabeledIconButton(
 				func() *ui.SVG {
 					st := a.status.Get()
@@ -322,8 +322,8 @@ func (a *app) mainPanelView(c *ui.Context) {
 		})
 
 		// Recessed Diagnostics Section: single disclosure toggle (Summary <-> full JSON) + selectable scrollable text
-		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Shrink(0), s.Align(s.Center)).Children(func() {
 				uiLabeledIconButton(
 					func() *ui.SVG {
 						if a.diagnosticsExpanded.Get() {
@@ -340,16 +340,26 @@ func (a *app) mainPanelView(c *ui.Context) {
 				)
 			})
 
-			ui.ScrollView().Style(
-				styleNativeDiagBox,
-				s.Height(84),
-			).Children(func() {
-				ui.Text(func() string {
-					if a.diagnosticsExpanded.Get() {
+			ui.Show(func() bool { return !a.diagnosticsExpanded.Get() }, func() {
+				ui.ScrollView().Style(
+					styleNativeDiagBox,
+					s.Height(84),
+				).Children(func() {
+					ui.Text(func() string {
+						return formatDiagnosticsSummary(a.diagnostics.Get(), a.daemonError.Get(), a.tr)
+					}).Selectable().Style(styleNativeDiagText, s.Width(s.Fill))
+				})
+			})
+			ui.Show(func() bool { return a.diagnosticsExpanded.Get() }, func() {
+				ui.ScrollView().Style(
+					styleNativeDiagBox,
+					s.Grow(1),
+					s.MinHeight(84),
+				).Children(func() {
+					ui.Text(func() string {
 						return formatDiagnosticsJSON(a.diagnostics.Get(), a.daemonError.Get())
-					}
-					return formatDiagnosticsSummary(a.diagnostics.Get(), a.daemonError.Get(), a.tr)
-				}).Selectable().Style(styleNativeDiagText, s.Width(s.Fill))
+					}).Selectable().Style(styleNativeDiagText, s.Width(s.Fill))
+				})
 			})
 		})
 	})

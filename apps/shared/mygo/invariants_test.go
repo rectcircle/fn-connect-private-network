@@ -203,13 +203,17 @@ func TestInvariantViewChineseStringsLocalized(t *testing.T) {
 // TestInvariantMainWindowLayoutAndSpeedTestLinks enforces permanent layout and
 // speedtest link-set invariants:
 //  1. Main window view() has zero outer ui.ScrollView() wrapper.
-//  2. Diagnostics box in mainPanelView() uses fixed s.Height(84) (no MinHeight/MaxHeight).
+//  2. Diagnostics box in mainPanelView() has two branches:
+//     - collapsed summary uses fixed s.Height(84)
+//     - expanded detail uses elastic s.Grow(1) (no MaxHeight)
 //  3. allSpeedTestLinks and speedTestTargetParam include "cloudflare-http".
 func TestInvariantMainWindowLayoutAndSpeedTestLinks(t *testing.T) {
 	fset, files := parseMyGoFiles(t, "view_main.go", true)
 	f := files["view_main.go"]
 
-	var foundView, foundMainPanel, foundDiagScroll bool
+	var foundView, foundMainPanel bool
+	var foundCollapsedFixed84, foundExpandedGrow1 bool
+	var diagScrollCount int
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
@@ -248,8 +252,9 @@ func TestInvariantMainWindowLayoutAndSpeedTestLinks(t *testing.T) {
 				if !ok || recvSel.Sel.Name != "ScrollView" {
 					return true
 				}
-				foundDiagScroll = true
+				diagScrollCount++
 				hasFixedHeight84 := false
+				hasGrow1 := false
 				for _, arg := range call.Args {
 					ac, ok := arg.(*ast.CallExpr)
 					if !ok {
@@ -266,21 +271,33 @@ func TestInvariantMainWindowLayoutAndSpeedTestLinks(t *testing.T) {
 								hasFixedHeight84 = true
 							}
 						}
-					case "MinHeight", "MaxHeight":
+					case "Grow":
+						if len(ac.Args) == 1 {
+							if lit, ok := ac.Args[0].(*ast.BasicLit); ok && lit.Value == "1" {
+								hasGrow1 = true
+							}
+						}
+					case "MaxHeight":
 						pos := fset.Position(ac.Pos())
-						t.Errorf("%s:%d: diagnostics ScrollView must use fixed Height(84), not %s", pos.Filename, pos.Line, asel.Sel.Name)
+						t.Errorf("%s:%d: diagnostics ScrollView must not use magic MaxHeight", pos.Filename, pos.Line)
 					}
 				}
-				if !hasFixedHeight84 {
+				switch {
+				case hasFixedHeight84 && !hasGrow1:
+					foundCollapsedFixed84 = true
+				case hasGrow1 && !hasFixedHeight84:
+					foundExpandedGrow1 = true
+				default:
 					pos := fset.Position(call.Pos())
-					t.Errorf("%s:%d: diagnostics ScrollView missing fixed s.Height(84)", pos.Filename, pos.Line)
+					t.Errorf("%s:%d: diagnostics ScrollView must be either collapsed s.Height(84) or expanded s.Grow(1)", pos.Filename, pos.Line)
 				}
 				return true
 			})
 		}
 	}
-	if !foundView || !foundMainPanel || !foundDiagScroll {
-		t.Fatalf("expected view=%v mainPanelView=%v diagScroll=%v in view_main.go", foundView, foundMainPanel, foundDiagScroll)
+	if !foundView || !foundMainPanel || diagScrollCount != 2 || !foundCollapsedFixed84 || !foundExpandedGrow1 {
+		t.Fatalf("expected view=%v mainPanelView=%v diagScrollCount=%d collapsedFixed84=%v expandedGrow1=%v in view_main.go",
+			foundView, foundMainPanel, diagScrollCount, foundCollapsedFixed84, foundExpandedGrow1)
 	}
 
 	if !slices.Contains(allSpeedTestLinks, "cloudflare-http") {

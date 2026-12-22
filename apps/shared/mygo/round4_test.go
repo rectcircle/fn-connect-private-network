@@ -294,3 +294,133 @@ func TestRound4bSpeedTestTableReusedInPlaceAndAligned(t *testing.T) {
 	}
 	assertCleanTester(t, tt)
 }
+
+func TestRound4cDiagExpandedHeightAndToggleStability(t *testing.T) {
+	b := expfbConnectedBackend()
+	a, tt, _ := expfbNewMain(t, b)
+	defer a.stop()
+
+	waitUntil(t, tt, "connected main loaded", func() bool {
+		return a.statusLoaded.Peek() && tt.HasText("已连接 · IPv6 直连")
+	})
+
+	// Helper: measure the recessed diagnostics box vertical span in light theme
+	// by scanning a vertical column near the right edge of the box (x=mainWindowWidth-36)
+	// for the box border/fill (#E2E5EB / #F7F8FA) between the toggle row and footer.
+	measureDiagBox := func(toggleBottom, footerBtnTop float32) (topY, botY int) {
+		img := tt.Image()
+		x := mainWindowWidth - 36
+		startY := int(toggleBottom) + 1
+		// Stop above the footer top border (footer has 10px top padding + 1px divider above footer buttons).
+		endY := int(footerBtnTop) - 12
+		topY, botY = -1, -1
+		for y := startY; y < endY; y++ {
+			r, g, b, _ := img.At(x, y).RGBA()
+			r8, g8, b8 := uint8(r>>8), uint8(g>>8), uint8(b>>8)
+			// White window background is (255,255,255); diag box fill/border is <= 249.
+			if r8 < 252 || g8 < 252 || b8 < 252 {
+				if topY < 0 {
+					topY = y
+				}
+				botY = y
+			} else if topY >= 0 {
+				break
+			}
+		}
+		return topY, botY
+	}
+
+	mustFind := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("expected %q in main window", label)
+		}
+		return r
+	}
+
+	heroCollapsed := mustFind("已连接 · IPv6 直连")
+	kvCollapsed := mustFind("网络链路")
+	actionCollapsed := mustFind("重新检测")
+	toggleCollapsed := mustFind("诊断详情")
+	footerCollapsed := mustFind("更换 NAS")
+
+	cTop, cBot := measureDiagBox(toggleCollapsed.Y+toggleCollapsed.H, footerCollapsed.Y)
+	collapsedH := cBot - cTop + 1
+	if collapsedH < 80 || collapsedH > 90 {
+		t.Fatalf("collapsed diagnostics box height = %d (top=%d bot=%d), want ~84", collapsedH, cTop, cBot)
+	}
+
+	// Expand diagnostics details.
+	if err := tt.Click("诊断详情"); err != nil {
+		t.Fatalf("failed to click 诊断详情 to expand: %v", err)
+	}
+	tt.Frame()
+	if !a.diagnosticsExpanded.Peek() {
+		t.Fatalf("expected diagnosticsExpanded=true after click")
+	}
+
+	heroExpanded := mustFind("已连接 · IPv6 直连")
+	kvExpanded := mustFind("网络链路")
+	actionExpanded := mustFind("重新检测")
+	toggleExpanded := mustFind("诊断详情")
+	footerExpanded := mustFind("更换 NAS")
+
+	// Verify zero jitter / compression on all surrounding elements.
+	for _, pair := range []struct {
+		name string
+		a, b ui.Rect
+	}{
+		{"hero", heroCollapsed, heroExpanded},
+		{"kv", kvCollapsed, kvExpanded},
+		{"action", actionCollapsed, actionExpanded},
+		{"toggle", toggleCollapsed, toggleExpanded},
+		{"footer", footerCollapsed, footerExpanded},
+	} {
+		dy := pair.a.Y - pair.b.Y
+		if dy < 0 {
+			dy = -dy
+		}
+		if dy > 1.0 {
+			t.Fatalf("%s shifted on expand: Y %.1f -> %.1f", pair.name, pair.a.Y, pair.b.Y)
+		}
+	}
+
+	eTop, eBot := measureDiagBox(toggleExpanded.Y+toggleExpanded.H, footerExpanded.Y)
+	expandedH := eBot - eTop + 1
+	t.Logf("diag box height: collapsed=%d (%d..%d), expanded=%d (%d..%d), footerY=%.1f",
+		collapsedH, cTop, cBot, expandedH, eTop, eBot, footerExpanded.Y)
+	if expandedH <= collapsedH+40 {
+		t.Fatalf("expanded diagnostics box height = %d must grow significantly above collapsed %d", expandedH, collapsedH)
+	}
+	if float32(eBot) >= footerExpanded.Y {
+		t.Fatalf("expanded diagnostics box bottom %d overlaps footer Y=%.1f", eBot, footerExpanded.Y)
+	}
+	// Verify remaining gap to footer top is small (body bottom padding 10 + footer top padding 10 = ~20px).
+	if gap := int(footerExpanded.Y) - eBot; gap > 32 {
+		t.Fatalf("expanded diagnostics box leaves too much wasted space above footer: gap=%dpx", gap)
+	}
+
+	// Verify no outer scrollbar: scrolling over KV list must not move Hero.
+	tt.Scroll(ui.Point{X: kvExpanded.X + 10, Y: kvExpanded.Y + 5}, 0, -120)
+	tt.Frame()
+	heroAfterOuterScroll := mustFind("已连接 · IPv6 直连")
+	if heroAfterOuterScroll.Y != heroExpanded.Y {
+		t.Fatalf("main window scrolled vertically on outer wheel: hero Y %.1f -> %.1f", heroExpanded.Y, heroAfterOuterScroll.Y)
+	}
+
+	// Collapse back and verify height & surrounding elements restore cleanly.
+	if err := tt.Click("诊断详情"); err != nil {
+		t.Fatalf("failed to click 诊断详情 to collapse: %v", err)
+	}
+	tt.Frame()
+	if a.diagnosticsExpanded.Peek() {
+		t.Fatalf("expected diagnosticsExpanded=false after second click")
+	}
+	rTop, rBot := measureDiagBox(toggleCollapsed.Y+toggleCollapsed.H, footerCollapsed.Y)
+	restoredH := rBot - rTop + 1
+	if restoredH < 80 || restoredH > 90 {
+		t.Fatalf("restored collapsed diagnostics box height = %d, want ~84", restoredH)
+	}
+	assertCleanTester(t, tt)
+}
