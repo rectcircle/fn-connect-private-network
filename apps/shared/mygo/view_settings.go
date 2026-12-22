@@ -816,48 +816,67 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				canvasBox.Repaint()
 			})
 
-			// Live per-link results while testing (aligned with legacy liveResults)
-			ui.Show(func() bool { return sc.speedRunning.Get() && len(sc.speedStatus.Get().Results) > 0 }, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(spaceXS)).Children(func() {
-					ui.For(func() []client.SpeedTestResult { return sc.speedStatus.Get().Results }, func(r client.SpeedTestResult) string { return r.Link }, func(r client.SpeedTestResult) {
-						res := r
-						ui.Text(func() string {
-							label := speedTestLinkLabel(res.Link, a.tr)
-							if res.Error != "" {
-								return fmt.Sprintf("%s · %s", label, res.Error)
-							}
-							return fmt.Sprintf("%s · %s · ↓ %s · ↑ %s",
-								label,
-								formatLatencyMS(res.LatencyMS),
-								formatMbps(res.DownloadMbps),
-								formatMbps(res.UploadMbps),
-							)
-						}).Selectable().Style(styleCaption)
-					})
-				})
-			})
-
-			// Fixed-column 4-column Results Table after completion (aligned with legacy renderSpeedTestResults)
-			ui.Show(func() bool { return !sc.speedRunning.Get() && len(sc.speedStatus.Get().Results) > 0 }, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			// Unified fixed-column 4-column Results Table (reused in-place during active test & after completion)
+			ui.Show(func() bool { return len(sc.speedStatus.Get().Results) > 0 }, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					ui.Text(a.trFn("测试结果")).Style(styleCaption)
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-						ui.Text(a.trFn("链路")).Style(styleCaption, s.Width(180))
-						ui.Text(a.trFn("延迟")).Style(styleCaption, s.Width(105))
-						ui.Text(a.trFn("下载")).Style(styleCaption, s.Width(105))
-						ui.Text(a.trFn("上传")).Style(styleCaption, s.Width(105))
-					})
+					uiSpeedTestTableRow(
+						a.trFn("链路"),
+						a.trFn("延迟"),
+						a.trFn("下载"),
+						a.trFn("上传"),
+						true,
+					)
 					ui.For(func() []client.SpeedTestResult { return sc.speedStatus.Get().Results }, func(r client.SpeedTestResult) string { return r.Link }, func(r client.SpeedTestResult) {
-						res := r
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-							ui.Text(func() string { return speedTestLinkLabel(res.Link, a.tr) }).Style(styleBody, s.Width(180))
-							ui.Text(formatLatencyMS(res.LatencyMS)).Style(styleMono, s.Width(105))
-							ui.Text(formatMbps(res.DownloadMbps)).Style(styleMono, s.Width(105))
-							ui.Text(formatMbps(res.UploadMbps)).Style(styleMono, s.Width(105))
-						})
+						linkKey := r.Link
+						uiSpeedTestTableRow(
+							func() string { return speedTestLinkLabel(linkKey, a.tr) },
+							func() string {
+								if cur, ok := findSpeedTestResult(sc.speedStatus.Get().Results, linkKey); ok {
+									return formatLatencyMS(cur.LatencyMS)
+								}
+								return "—"
+							},
+							func() string {
+								if cur, ok := findSpeedTestResult(sc.speedStatus.Get().Results, linkKey); ok {
+									return formatMbps(cur.DownloadMbps)
+								}
+								return "—"
+							},
+							func() string {
+								if cur, ok := findSpeedTestResult(sc.speedStatus.Get().Results, linkKey); ok {
+									return formatMbps(cur.UploadMbps)
+								}
+								return "—"
+							},
+							false,
+						)
 					})
 				})
 			})
+		})
+	})
+}
+
+func uiSpeedTestTableRow(col0, col1, col2, col3 func() string, header bool) {
+	linkStyle := styleBody
+	valStyle := styleMono
+	if header {
+		linkStyle = styleCaption
+		valStyle = styleCaption
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.Box().Style(s.Width(180), s.Shrink(0)).Children(func() {
+			ui.Text(col0).Style(linkStyle)
+		})
+		ui.Box().Style(s.Width(105), s.Shrink(0)).Children(func() {
+			ui.Text(col1).Style(valStyle)
+		})
+		ui.Box().Style(s.Width(105), s.Shrink(0)).Children(func() {
+			ui.Text(col2).Style(valStyle)
+		})
+		ui.Box().Style(s.Width(105), s.Shrink(0)).Children(func() {
+			ui.Text(col3).Style(valStyle)
 		})
 	})
 }

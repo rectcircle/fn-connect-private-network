@@ -222,6 +222,15 @@ func speedTestTargetParam(selected []string) string {
 	return strings.Join(selected, ",")
 }
 
+func findSpeedTestResult(results []client.SpeedTestResult, link string) (client.SpeedTestResult, bool) {
+	for _, r := range results {
+		if r.Link == link {
+			return r, true
+		}
+	}
+	return client.SpeedTestResult{}, false
+}
+
 func speedTestTargetSummary(selected []string, tr func(string) string) string {
 	if len(selected) == 0 {
 		return tr("选择测试链路")

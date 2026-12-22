@@ -182,6 +182,31 @@ type speedTestAnimSnapshot struct {
 // paintSpeedTestCanvas draws the 4-layer live topology, directional pulse
 // particles, stage-specific metric, and sliding-window throughput sparkline
 // onto a MyGo ui.Box().Draw(Painter) surface (height 184px).
+type speedTestLineSeg struct {
+	x1, y1, x2, y2 float32
+	dir            int // -1 for idle single line, 0 for upload lane, 1 for download lane
+}
+
+func speedTestLinkSegments(xs []float32, nodeY float32, active bool) []speedTestLineSeg {
+	var segs []speedTestLineSeg
+	for i := 0; i < len(xs)-1; i++ {
+		segA := xs[i] + 31
+		segB := xs[i+1] - 31
+		if segB <= segA {
+			continue
+		}
+		if !active {
+			segs = append(segs, speedTestLineSeg{x1: segA, y1: nodeY, x2: segB, y2: nodeY, dir: -1})
+			continue
+		}
+		segs = append(segs,
+			speedTestLineSeg{x1: segA, y1: nodeY - 8, x2: segB, y2: nodeY - 8, dir: 0},
+			speedTestLineSeg{x1: segA, y1: nodeY + 8, x2: segB, y2: nodeY + 8, dir: 1},
+		)
+	}
+	return segs
+}
+
 func paintSpeedTestCanvas(p *ui.Painter, r ui.Rect, anim speedTestAnimSnapshot, tr func(string) string) {
 	if p == nil || r.W <= 0 || r.H <= 0 {
 		return
@@ -256,75 +281,56 @@ func paintSpeedTestCanvas(p *ui.Painter, r ui.Rect, anim speedTestAnimSnapshot, 
 		nowSec = 0
 	}
 
-	for i := 0; i < len(xs)-1; i++ {
-		segA := xs[i] + 31
-		segB := xs[i+1] - 31
-		if segB <= segA {
+	for _, seg := range speedTestLinkSegments(xs, nodeY, active) {
+		if seg.dir < 0 {
+			p.Line(seg.x1, seg.y1, seg.x2, seg.y2, 1.5, border)
 			continue
 		}
-		if !active {
-			p.Line(segA, nodeY, segB, nodeY, 1.5, border)
-			continue
+		highlight := moving && (flow == "bidirectional" || (flow == "upload" && seg.dir == 0) || (flow == "download" && seg.dir == 1))
+		lineCol := border
+		lineW := float32(1.5)
+		if highlight {
+			lineCol = accent
+			lineW = 2.5
 		}
-		for dir := 0; dir < 2; dir++ {
-			laneY := nodeY - 8
-			if dir == 1 {
-				laneY = nodeY + 8
-			}
-			highlight := moving && (flow == "bidirectional" || (flow == "upload" && dir == 0) || (flow == "download" && dir == 1))
-			lineCol := border
-			lineW := float32(1.5)
-			if highlight {
-				lineCol = accent
-				lineW = 2.5
-			}
-			p.Line(segA, laneY, segB, laneY, lineW, lineCol)
-			// Directional arrowhead.
-			if dir == 0 {
-				p.Line(segB-5, laneY-4, segB, laneY, lineW, lineCol)
-				p.Line(segB-5, laneY+4, segB, laneY, lineW, lineCol)
-			} else {
-				p.Line(segA+5, laneY-4, segA, laneY, lineW, lineCol)
-				p.Line(segA+5, laneY+4, segA, laneY, lineW, lineCol)
-			}
+		p.Line(seg.x1, seg.y1, seg.x2, seg.y2, lineW, lineCol)
 
-			// Directional pulse particles (suppressed under Reduced Motion).
-			if highlight && !reduced {
-				var positions []float64
-				if stage == "latency" {
-					var ref time.Time
-					hasPulse := false
-					if dir == 0 {
-						ref = anim.pingAt
-						hasPulse = anim.echoSent > 0 && !ref.IsZero()
-					} else {
-						ref = anim.pongAt
-						hasPulse = anim.echoReceived > 0 && !ref.IsZero()
-					}
-					if hasPulse {
-						age := now.Sub(ref).Seconds()
-						if age >= 0 && age < 0.25 {
-							t := age / 0.25
-							positions = []float64{t * t * (3 - 2*t)}
-						}
-					}
+		// Directional pulse particles (suppressed under Reduced Motion).
+		if highlight && !reduced {
+			var positions []float64
+			if stage == "latency" {
+				var ref time.Time
+				hasPulse := false
+				if seg.dir == 0 {
+					ref = anim.pingAt
+					hasPulse = anim.echoSent > 0 && !ref.IsZero()
 				} else {
-					positions = make([]float64, 3)
-					for k := 0; k < 3; k++ {
-						positions[k] = math.Mod(nowSec*0.65+float64(k)/3.0, 1.0)
+					ref = anim.pongAt
+					hasPulse = anim.echoReceived > 0 && !ref.IsZero()
+				}
+				if hasPulse {
+					age := now.Sub(ref).Seconds()
+					if age >= 0 && age < 0.25 {
+						t := age / 0.25
+						positions = []float64{t * t * (3 - 2*t)}
 					}
 				}
-				span := float64(rightEdge - leftEdge)
-				for _, prog := range positions {
-					var px float32
-					if dir == 0 {
-						px = leftEdge + float32(span*prog)
-					} else {
-						px = rightEdge - float32(span*prog)
-					}
-					if px >= segA && px <= segB {
-						p.Fill(ui.Rect{X: px - 3, Y: laneY - 3, W: 6, H: 6}, accent, 3)
-					}
+			} else {
+				positions = make([]float64, 3)
+				for k := 0; k < 3; k++ {
+					positions[k] = math.Mod(nowSec*0.65+float64(k)/3.0, 1.0)
+				}
+			}
+			span := float64(rightEdge - leftEdge)
+			for _, prog := range positions {
+				var px float32
+				if seg.dir == 0 {
+					px = leftEdge + float32(span*prog)
+				} else {
+					px = rightEdge - float32(span*prog)
+				}
+				if px >= seg.x1 && px <= seg.x2 {
+					p.Fill(ui.Rect{X: px - 3, Y: seg.y1 - 3, W: 6, H: 6}, accent, 3)
 				}
 			}
 		}
