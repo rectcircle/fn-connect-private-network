@@ -1211,7 +1211,7 @@ func (a *app) copyDNSSuffix() {
 }
 
 func (a *app) copyDiagnostics() {
-	raw := formatDiagnosticsJSON(a.diagnostics.Peek(), a.daemonError.Peek())
+	raw := formatDiagnosticsJSON(effectiveDiagnostics(a.diagnostics.Peek(), a.status.Peek()), a.daemonError.Peek())
 	if a.copyText(raw) {
 		a.showFooterFeedback(a.trPeek("已复制"))
 	}

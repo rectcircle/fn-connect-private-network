@@ -575,9 +575,6 @@ func formatDirectSummary(direct model.DirectDiagnostics, tr func(string) string)
 		if direct.Endpoint != "" {
 			return direct.Endpoint
 		}
-		if direct.LastError != nil && direct.LastError.Message != "" {
-			return direct.LastError.Message
-		}
 		return tr("尚未检测")
 	default:
 		return direct.Reason
@@ -597,6 +594,26 @@ func formatPrivilegedStatus(diag model.ClientDiagnostics, tr func(string) string
 	return tr("不可用")
 }
 
+// effectiveDiagnostics overlays live watch-client-status fields (especially
+// LastError and DNS.LastError) onto the latest diagnose snapshot so the
+// diagnostics box reflects connection/probe/DNS failures immediately without
+// waiting for a follow-up diagnose RPC round trip.
+func effectiveDiagnostics(diag model.ClientDiagnostics, st model.ClientStatus) model.ClientDiagnostics {
+	if st.State != "" {
+		diag.Status.State = st.State
+		diag.Status.LastError = st.LastError
+		diag.Status.DNS.LastError = st.DNS.LastError
+	} else {
+		if diag.Status.LastError == nil && st.LastError != nil {
+			diag.Status.LastError = st.LastError
+		}
+		if diag.Status.DNS.LastError == nil && st.DNS.LastError != nil {
+			diag.Status.DNS.LastError = st.DNS.LastError
+		}
+	}
+	return diag
+}
+
 func formatDiagnosticsJSON(diag model.ClientDiagnostics, opErr string) string {
 	payload := map[string]any{
 		"diagnostics": diag,
@@ -613,27 +630,56 @@ func formatDiagnosticsJSON(diag model.ClientDiagnostics, opErr string) string {
 
 func formatDiagnosticsSummary(diag model.ClientDiagnostics, opErr string, tr func(string) string) string {
 	var lines []string
-	if diag.Direct.Endpoint != "" {
-		lines = append(lines, "UDP "+diag.Direct.Endpoint)
+	seen := make(map[string]struct{})
+	appendUnique := func(line string) {
+		clean := strings.TrimSpace(line)
+		if clean == "" {
+			return
+		}
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		lines = append(lines, clean)
 	}
-	if diag.Direct.CandidateCount > 0 || diag.Direct.AttemptCount > 0 {
+
+	// Aligned with legacy macOS FnCPNApp.swift errorValue composition:
+	// connectionDetails -> operationError / status.lastError -> dns.lastError
+	// -> IPv6 direct.lastError -> diag.Errors -> UDP endpoint -> IPv6 candidates -> lanOverlap.
+	for _, detail := range diag.ConnectionDetails {
+		appendUnique(detail)
+	}
+	if opErr != "" {
+		appendUnique(opErr)
+	}
+	if diag.Status.LastError != nil {
+		appendUnique(describeError(diag.Status.LastError, tr))
+	}
+	if diag.Status.DNS.LastError != nil {
+		appendUnique(describeError(diag.Status.DNS.LastError, tr))
+	}
+	if diag.Direct.LastError != nil {
+		if directErr := strings.TrimSpace(describeError(diag.Direct.LastError, tr)); directErr != "" {
+			appendUnique("IPv6: " + directErr)
+		}
+	}
+	for _, e := range diag.Errors {
+		if e != nil {
+			appendUnique(describeError(e, tr))
+		}
+	}
+	if diag.Direct.Endpoint != "" {
+		appendUnique("UDP " + diag.Direct.Endpoint)
+	}
+	if strings.ToLower(strings.TrimSpace(diag.Direct.Reason)) != "disabled" &&
+		(diag.Direct.CandidateCount > 0 || diag.Direct.AttemptCount > 0) {
 		tpl := tr("IPv6 候选 {0}，已尝试 {1}")
 		tpl = strings.ReplaceAll(tpl, "{0}", fmt.Sprintf("%d", diag.Direct.CandidateCount))
 		tpl = strings.ReplaceAll(tpl, "{1}", fmt.Sprintf("%d", diag.Direct.AttemptCount))
-		lines = append(lines, tpl)
+		appendUnique(tpl)
 	}
-	for _, detail := range diag.ConnectionDetails {
-		if clean := strings.TrimSpace(detail); clean != "" {
-			lines = append(lines, clean)
-		}
-	}
-	if opErr != "" {
-		lines = append(lines, opErr)
-	}
-	for _, e := range diag.Errors {
-		if msg := strings.TrimSpace(e.Message); msg != "" {
-			lines = append(lines, msg)
-		}
+	if diag.LANOverlap {
+		appendUnique(tr("本地与 NAS 网段重叠，仅保留隧道内 NAS 路由"))
 	}
 	if len(lines) == 0 {
 		return tr("无异常")

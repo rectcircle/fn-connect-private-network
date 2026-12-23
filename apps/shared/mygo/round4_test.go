@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -422,5 +423,127 @@ func TestRound4cDiagExpandedHeightAndToggleStability(t *testing.T) {
 	if restoredH < 80 || restoredH > 90 {
 		t.Fatalf("restored collapsed diagnostics box height = %d, want ~84", restoredH)
 	}
+	assertCleanTester(t, tt)
+}
+
+func TestRound4dErrorsRoutedToDiagnosticsNotStatusHero(t *testing.T) {
+	b := expfbConnectedBackend()
+	a, tt, _ := expfbNewMain(t, b)
+	defer a.stop()
+
+	waitUntil(t, tt, "connected main loaded", func() bool {
+		return a.statusLoaded.Peek() && tt.HasText("已连接 · IPv6 直连")
+	})
+
+	mustFind := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("expected %q in main window", label)
+		}
+		return r
+	}
+
+	heroBase := mustFind("已连接 · IPv6 直连")
+	kvBase := mustFind("网络链路")
+	toggleBase := mustFind("诊断详情")
+	footerBase := mustFind("更换 NAS")
+
+	// 1. Connection/probe error + DNS error + IPv6 direct error must appear inside
+	// the diagnostics box (below toggle), NOT under the status hero or in KV rows.
+	a.postUI(func(*ui.Context) {
+		a.status.Set(model.ClientStatus{
+			State:     model.ClientProbing,
+			LastError: &model.Error{Code: model.ErrorUnavailable, Message: "probe handshake timed out"},
+			DNS: model.DNSStatus{
+				State:     "degraded",
+				Suffix:    "nas.internal",
+				LastError: &model.Error{Code: model.ErrorInternal, Message: "dns resolver failed"},
+			},
+		})
+		diag := a.diagnostics.Peek()
+		diag.Direct = model.DirectDiagnostics{
+			Reason:    "",
+			LastError: &model.Error{Code: model.ErrorTimeout, Message: "udp6 probe timeout"},
+		}
+		a.diagnostics.Set(diag)
+	})
+	tt.Frame()
+
+	heroProbing := mustFind("正在检测")
+	kvAfterErr := mustFind("网络链路")
+	toggleAfterErr := mustFind("诊断详情")
+	footerAfterErr := mustFind("更换 NAS")
+
+	// Status area and KV list must NOT shift vertically when errors appear
+	// (no error line inserted under hero; allow <=2px font metric delta between titles).
+	absDelta := func(a, b float32) float32 {
+		if a > b {
+			return a - b
+		}
+		return b - a
+	}
+	if absDelta(kvAfterErr.Y, kvBase.Y) > 2.0 || absDelta(toggleAfterErr.Y, toggleBase.Y) > 2.0 || absDelta(footerAfterErr.Y, footerBase.Y) > 1.0 {
+		t.Fatalf("main layout shifted when errors appeared: kv %.1f->%.1f toggle %.1f->%.1f footer %.1f->%.1f",
+			kvBase.Y, kvAfterErr.Y, toggleBase.Y, toggleAfterErr.Y, footerBase.Y, footerAfterErr.Y)
+	}
+	if absDelta(heroProbing.Y, heroBase.Y) > 2.0 {
+		t.Fatalf("status hero shifted vertically: %.1f -> %.1f", heroBase.Y, heroProbing.Y)
+	}
+
+	// Verify all three errors are rendered inside the diagnostics box (Y > toggle bottom).
+	summary := formatDiagnosticsSummary(effectiveDiagnostics(a.diagnostics.Peek(), a.status.Peek()), a.daemonError.Peek(), a.trPeek)
+	for _, want := range []string{"probe handshake timed out", "dns resolver failed", "IPv6: udp6 probe timeout"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("diagnostics summary %q missing %q", summary, want)
+		}
+		if !tt.HasText(want) {
+			t.Fatalf("expected error %q rendered in main window diagnostics box", want)
+		}
+	}
+	rDiag, ok := tt.Find(summary)
+	if !ok {
+		t.Fatalf("expected diagnostics summary node in main window (summary=%q)", summary)
+	}
+	if rDiag.Y <= toggleAfterErr.Y+toggleAfterErr.H {
+		t.Fatalf("diagnostics errors rendered above diagnostics box (Y=%.1f, toggleBottom=%.1f)", rDiag.Y, toggleAfterErr.Y+toggleAfterErr.H)
+	}
+
+	// Direct KV row must show "尚未检测" rather than leaking direct.LastError.Message.
+	if !tt.HasText("尚未检测") {
+		t.Fatalf("expected direct KV row to show 尚未检测 rather than raw direct error")
+	}
+
+	// 2. Daemon/operation error on main status panel must also route into diagnostics
+	// box without pushing down the Hero with a top red banner.
+	a.postUI(func(*ui.Context) {
+		a.daemonError.Set("rpc call failed: socket closed")
+	})
+	tt.Frame()
+	heroAfterDaemonErr := mustFind("正在检测")
+	if heroAfterDaemonErr.Y != heroProbing.Y {
+		t.Fatalf("daemonError pushed status hero down on main view: %.1f -> %.1f", heroProbing.Y, heroAfterDaemonErr.Y)
+	}
+	summaryWithDaemon := formatDiagnosticsSummary(effectiveDiagnostics(a.diagnostics.Peek(), a.status.Peek()), a.daemonError.Peek(), a.trPeek)
+	if !strings.Contains(summaryWithDaemon, "rpc call failed: socket closed") || !tt.HasText("rpc call failed: socket closed") {
+		t.Fatalf("expected daemonError in diagnostics summary, got %q", summaryWithDaemon)
+	}
+	rDaemon, ok := tt.Find(summaryWithDaemon)
+	if !ok {
+		t.Fatalf("expected diagnostics summary node with daemonError")
+	}
+	if rDaemon.Y <= toggleAfterErr.Y+toggleAfterErr.H {
+		t.Fatalf("daemonError rendered above diagnostics box (Y=%.1f, toggleBottom=%.1f)", rDaemon.Y, toggleAfterErr.Y+toggleAfterErr.H)
+	}
+
+	// 3. Expanded diagnostics JSON view shows full error payloads inside expanded box.
+	if err := tt.Click("诊断详情"); err != nil {
+		t.Fatalf("failed to expand diagnostics: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("operationError") || !tt.HasText("probe handshake timed out") {
+		t.Fatalf("expanded diagnostics JSON must contain operationError and status.lastError")
+	}
+
 	assertCleanTester(t, tt)
 }

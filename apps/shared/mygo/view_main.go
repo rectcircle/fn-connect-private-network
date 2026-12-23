@@ -50,8 +50,9 @@ func (a *app) view() {
 				})
 			})
 
-			// Daemon error banner
-			ui.Show(func() bool { return a.daemonError.Get() != "" }, func() {
+			// Daemon error banner: only shown on the login view where the diagnostics box is absent.
+			// On the main status view, daemon/operation errors route into the diagnostics box (matching legacy FnCPNApp.swift).
+			ui.Show(func() bool { return a.showLogin.Get() && a.daemonError.Get() != "" }, func() {
 				uiBanner(toneDanger, a.daemonError, func() {
 					ui.Button(a.trFn("刷新")).Style(styleCompactBtn).OnClick(func() {
 						a.refreshManual(c)
@@ -199,15 +200,6 @@ func (a *app) mainPanelView(c *ui.Context) {
 					return a.busy.Get() || st == model.ClientProbing || st == model.ClientAuthorizing || st == model.ClientReconnecting
 				},
 			)
-
-			ui.Show(func() bool { return a.status.Get().LastError != nil && !isVersionIncompatibleError(a.status.Get().LastError) }, func() {
-				ui.Text(func() string {
-					if err := a.status.Get().LastError; err != nil {
-						return describeError(err, a.tr)
-					}
-					return ""
-				}).Style(styleDangerTxt)
-			})
 		})
 
 		// Core Network Parameters: Left-Aligned Fixed-Column (104px) KV List
@@ -346,7 +338,8 @@ func (a *app) mainPanelView(c *ui.Context) {
 					s.Height(84),
 				).Children(func() {
 					ui.Text(func() string {
-						return formatDiagnosticsSummary(a.diagnostics.Get(), a.daemonError.Get(), a.tr)
+						diag := effectiveDiagnostics(a.diagnostics.Get(), a.status.Get())
+						return formatDiagnosticsSummary(diag, a.daemonError.Get(), a.tr)
 					}).Selectable().Style(styleNativeDiagText, s.Width(s.Fill))
 				})
 			})
@@ -357,7 +350,8 @@ func (a *app) mainPanelView(c *ui.Context) {
 					s.MinHeight(84),
 				).Children(func() {
 					ui.Text(func() string {
-						return formatDiagnosticsJSON(a.diagnostics.Get(), a.daemonError.Get())
+						diag := effectiveDiagnostics(a.diagnostics.Get(), a.status.Get())
+						return formatDiagnosticsJSON(diag, a.daemonError.Get())
 					}).Selectable().Style(styleNativeDiagText, s.Width(s.Fill))
 				})
 			})

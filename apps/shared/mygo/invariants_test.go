@@ -236,6 +236,10 @@ func TestInvariantMainWindowLayoutAndSpeedTestLinks(t *testing.T) {
 		case "mainPanelView":
 			foundMainPanel = true
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && id.Name == "styleDangerTxt" {
+					pos := fset.Position(id.Pos())
+					t.Errorf("%s:%d: mainPanelView must not render error text with styleDangerTxt in status/KV area (route errors to diagnostics box)", pos.Filename, pos.Line)
+				}
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
