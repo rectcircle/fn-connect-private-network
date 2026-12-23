@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -522,45 +521,6 @@ func TestCloudflareOptimizeSlowStreamOccludedRecovery(t *testing.T) {
 		t.Fatalf("expected updated entry IP 104.16.133.229 rendered after window becomes visible")
 	}
 	assertCleanTester(t, tt)
-}
-
-func TestInteractionPolishShots(t *testing.T) {
-	dir := os.Getenv("FNCPN_SHOT_DIR")
-	if dir == "" {
-		t.Skip("FNCPN_SHOT_DIR not set; screenshot harness skipped")
-	}
-
-	// 1. Login page (manual re-login with top-left back button + 2FA step).
-	b := newPhase1Backend(model.ClientStatus{State: model.ClientDirect, Path: "ipv6"})
-	a := newApp(nil, b)
-	a.setPlatformOps(&fakePlatformOps{})
-	tt := ui.NewTester(a.view, mainWindowWidth, mainWindowHeight)
-	waitUntil(t, tt, "connected state", func() bool { return a.status.Peek().State == model.ClientDirect })
-	a.openLogin(nil, false)
-	a.fnID.Set("home-nas")
-	a.username.Set("alice")
-	tt.Frame()
-	saveShot(t, dir, "polish-login-creds-light.png", tt)
-	tt.SetDark(true)
-	tt.Frame()
-	saveShot(t, dir, "polish-login-creds-dark.png", tt)
-	tt.SetDark(false)
-	a.needTwofa.Set(true)
-	tt.Frame()
-	saveShot(t, dir, "polish-login-2fa-light.png", tt)
-
-	// 2. Settings Network tab (selected link row + bottom bar + CF + speedtest dropdown).
-	a2 := newApp(nil, &cfFullFlowBackend{phase1Backend: newPhase1Backend(model.ClientStatus{State: model.ClientRelay, Path: "cloudflare"})})
-	a2.setPlatformOps(&fakePlatformOps{})
-	a2.settings.activeTab.Set("network")
-	tt2 := ui.NewTester(a2.settingsView, settingsWindowWidth, settingsWindowHeight)
-	defer a2.settings.cancelStreams()
-	waitUntil(t, tt2, "settings loaded", func() bool {
-		return len(a2.settings.links.Peek()) == 3 && a2.settings.cfSnapshot.Peek().Controls.Action == "一键配置"
-	})
-	a2.settings.selectLink("fn-connect")
-	tt2.Frame()
-	saveShot(t, dir, "polish-settings-network-light.png", tt2)
 }
 
 type cfDNSReadOnlyBackend struct {

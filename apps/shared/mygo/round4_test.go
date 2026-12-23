@@ -782,3 +782,49 @@ func TestRound4fAdminWindowPositionedAtMainWindow(t *testing.T) {
 		t.Fatalf("expected WindowPosition ok=false when host has no window")
 	}
 }
+
+func optionADiagnostics() model.ClientDiagnostics {
+	return model.ClientDiagnostics{
+		FNID:             "home-nas",
+		Username:         "alice",
+		Administrator:    true,
+		ClientAddress:    "10.253.203.3/32",
+		NASAddress:       "192.168.71.2",
+		PrivilegedActive: true,
+		Direct: model.DirectDiagnostics{
+			Reason:         "connected",
+			Endpoint:       "[240e:38c::1]:54789",
+			CandidateCount: 2,
+			AttemptCount:   1,
+		},
+	}
+}
+
+func expfbConnectedBackend() *phase1Backend {
+	now := time.Now()
+	b := newPhase1Backend(model.ClientStatus{
+		State:         model.ClientDirect,
+		Path:          "ipv6",
+		Interface:     "utun6",
+		MTU:           1280,
+		LastHandshake: &now,
+		DNS:           model.DNSStatus{State: "就绪", Suffix: "home-nas.fncpn"},
+	})
+	b.diagnostics = optionADiagnostics()
+	return b
+}
+
+func expfbNewMain(t *testing.T, b *phase1Backend) (*app, *ui.Tester, *fakePlatformOps) {
+	t.Helper()
+	ops := &fakePlatformOps{}
+	a := newApp(nil, b)
+	a.setPlatformOps(ops)
+	tt := ui.NewTester(a.view, mainWindowWidth, mainWindowHeight)
+	return a, tt, ops
+}
+
+func expfbCopiedTexts(ops *fakePlatformOps) []string {
+	ops.mu.Lock()
+	defer ops.mu.Unlock()
+	return append([]string(nil), ops.copiedTexts...)
+}
