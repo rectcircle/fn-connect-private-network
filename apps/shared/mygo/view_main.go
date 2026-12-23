@@ -337,10 +337,22 @@ func (a *app) mainPanelView(c *ui.Context) {
 					styleNativeDiagBox,
 					s.Height(84),
 				).Children(func() {
-					ui.Text(func() string {
-						diag := effectiveDiagnostics(a.diagnostics.Get(), a.status.Get())
-						return formatDiagnosticsSummary(diag, a.daemonError.Get(), a.tr)
-					}).Selectable().Style(styleNativeDiagText, s.Width(s.Fill))
+					ui.Show(func() bool {
+						return diagnosticsHasError(effectiveDiagnostics(a.diagnostics.Get(), a.status.Get()), a.daemonError.Get())
+					}, func() {
+						ui.Text(func() string {
+							diag := effectiveDiagnostics(a.diagnostics.Get(), a.status.Get())
+							return formatDiagnosticsSummary(diag, a.daemonError.Get(), a.tr)
+						}).Selectable().Style(styleNativeDiagErrorText, s.Width(s.Fill))
+					})
+					ui.Show(func() bool {
+						return !diagnosticsHasError(effectiveDiagnostics(a.diagnostics.Get(), a.status.Get()), a.daemonError.Get())
+					}, func() {
+						ui.Text(func() string {
+							diag := effectiveDiagnostics(a.diagnostics.Get(), a.status.Get())
+							return formatDiagnosticsSummary(diag, a.daemonError.Get(), a.tr)
+						}).Selectable().Style(styleNativeDiagText, s.Width(s.Fill))
+					})
 				})
 			})
 			ui.Show(func() bool { return a.diagnosticsExpanded.Get() }, func() {

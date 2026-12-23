@@ -614,6 +614,31 @@ func effectiveDiagnostics(diag model.ClientDiagnostics, st model.ClientStatus) m
 	return diag
 }
 
+// diagnosticsHasError reports whether the diagnostics area currently contains
+// any error/failure entry (operationError, status.lastError, dns.lastError,
+// direct.lastError, or diag.Errors) so the summary renders in danger red.
+func diagnosticsHasError(diag model.ClientDiagnostics, opErr string) bool {
+	if strings.TrimSpace(opErr) != "" {
+		return true
+	}
+	if diag.Status.LastError != nil || diag.Status.DNS.LastError != nil || diag.Direct.LastError != nil {
+		return true
+	}
+	for _, e := range diag.Errors {
+		if e != nil && (strings.TrimSpace(e.Message) != "" || strings.TrimSpace(e.Detail) != "" || e.Code != "") {
+			return true
+		}
+	}
+	return false
+}
+
+// speedTestDiagramVisible reports whether the live speedtest topology/animation
+// canvas should be rendered. Aligned with legacy FnCPNApp.swift (canvas.isHidden = !active):
+// visible only while a speedtest is actively running; hidden in idle, canceled, failed, and completed states.
+func speedTestDiagramVisible(running bool, st client.SpeedTestStatus) bool {
+	return running || st.Active
+}
+
 func formatDiagnosticsJSON(diag model.ClientDiagnostics, opErr string) string {
 	payload := map[string]any{
 		"diagnostics": diag,

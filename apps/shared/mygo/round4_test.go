@@ -547,3 +547,176 @@ func TestRound4dErrorsRoutedToDiagnosticsNotStatusHero(t *testing.T) {
 
 	assertCleanTester(t, tt)
 }
+
+func TestRound4eDiagErrorRendersRedAndNormalNeutral(t *testing.T) {
+	// Unit-check diagnosticsHasError across all error sources.
+	if diagnosticsHasError(model.ClientDiagnostics{}, "") {
+		t.Fatalf("empty diagnostics must not report error")
+	}
+	if !diagnosticsHasError(model.ClientDiagnostics{}, "rpc failed") {
+		t.Fatalf("opErr must report error")
+	}
+	if !diagnosticsHasError(model.ClientDiagnostics{Status: model.ClientStatus{LastError: &model.Error{Message: "boom"}}}, "") {
+		t.Fatalf("status.LastError must report error")
+	}
+	if !diagnosticsHasError(model.ClientDiagnostics{Status: model.ClientStatus{DNS: model.DNSStatus{LastError: &model.Error{Message: "dns"}}}}, "") {
+		t.Fatalf("dns.LastError must report error")
+	}
+	if !diagnosticsHasError(model.ClientDiagnostics{Direct: model.DirectDiagnostics{LastError: &model.Error{Message: "v6"}}}, "") {
+		t.Fatalf("direct.LastError must report error")
+	}
+
+	b := expfbConnectedBackend()
+	a, tt, _ := expfbNewMain(t, b)
+	defer a.stop()
+
+	waitUntil(t, tt, "connected main loaded", func() bool {
+		return a.statusLoaded.Peek() && tt.HasText("已连接 · IPv6 直连")
+	})
+
+	countRedPixels := func(r ui.Rect) int {
+		img := tt.Image()
+		x0, y0 := int(r.X), int(r.Y)
+		x1, y1 := int(r.X+r.W), int(r.Y+r.H)
+		if x0 < 0 {
+			x0 = 0
+		}
+		if y0 < 0 {
+			y0 = 0
+		}
+		if x1 > img.Bounds().Max.X {
+			x1 = img.Bounds().Max.X
+		}
+		if y1 > img.Bounds().Max.Y {
+			y1 = img.Bounds().Max.Y
+		}
+		red := 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				cr, cg, cb, _ := img.At(x, y).RGBA()
+				r8, g8, b8 := int(cr>>8), int(cg>>8), int(cb>>8)
+				// Danger red (#DC2626) anti-aliased glyph pixels have clear R dominance over G/B.
+				if r8 >= 150 && r8-g8 >= 45 && r8-b8 >= 45 {
+					red++
+				}
+			}
+		}
+		return red
+	}
+
+	// Normal state (no error): diagnostics summary text must be neutral (no red pixels).
+	normalSummary := formatDiagnosticsSummary(effectiveDiagnostics(a.diagnostics.Peek(), a.status.Peek()), "", a.trPeek)
+	rNormal, ok := tt.Find(normalSummary)
+	if !ok {
+		t.Fatalf("normal diagnostics summary not found: %q", normalSummary)
+	}
+	if red := countRedPixels(rNormal); red != 0 {
+		t.Fatalf("normal diagnostics summary should have 0 red pixels, got %d", red)
+	}
+
+	// Error state: diagnostics summary text must render in danger red.
+	a.postUI(func(*ui.Context) {
+		a.status.Set(model.ClientStatus{
+			State:     model.ClientProbing,
+			LastError: &model.Error{Code: model.ErrorUnavailable, Message: "probe handshake timed out"},
+		})
+	})
+	tt.Frame()
+
+	errSummary := formatDiagnosticsSummary(effectiveDiagnostics(a.diagnostics.Peek(), a.status.Peek()), a.daemonError.Peek(), a.trPeek)
+	rErr, ok := tt.Find(errSummary)
+	if !ok {
+		t.Fatalf("error diagnostics summary not found: %q", errSummary)
+	}
+	if red := countRedPixels(rErr); red == 0 {
+		t.Fatalf("error diagnostics summary must render in red (colorNativeDanger), got 0 red pixels in rect %+v", rErr)
+	}
+	assertCleanTester(t, tt)
+}
+
+func TestRound4eSpeedTestDiagramVisibilityByState(t *testing.T) {
+	// Pure state matrix check: idle / running / canceled / completed / failed.
+	for _, tc := range []struct {
+		name    string
+		running bool
+		st      client.SpeedTestStatus
+		want    bool
+	}{
+		{"idle", false, client.SpeedTestStatus{}, false},
+		{"running-flag", true, client.SpeedTestStatus{Stage: "preparing"}, true},
+		{"running-active", false, client.SpeedTestStatus{Active: true, Stage: "download"}, true},
+		{"canceled", false, client.SpeedTestStatus{Active: false, Stage: "canceled"}, false},
+		{"completed", false, client.SpeedTestStatus{Active: false, Stage: "completed"}, false},
+		{"failed", false, client.SpeedTestStatus{Active: false, Stage: "failed"}, false},
+	} {
+		if got := speedTestDiagramVisible(tc.running, tc.st); got != tc.want {
+			t.Fatalf("speedTestDiagramVisible(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// UI layout verification: 184px canvas box is absent in canceled/completed states
+	// and present only during active speedtest.
+	b := newPhase1Backend(model.ClientStatus{State: model.ClientRelay, Path: "cloudflare"})
+	b.diagnostics = optionADiagnostics()
+	a := newApp(nil, b)
+	a.setPlatformOps(&fakePlatformOps{})
+	a.settings.activeTab.Set("network")
+
+	tt := ui.NewTester(a.settingsView, settingsWindowWidth, settingsWindowHeight)
+	defer a.settings.cancelStreams()
+
+	// 1. Canceled state with results row: diagram hidden, table directly below controls.
+	a.settings.speedRunning.Set(false)
+	a.settings.speedStatus.Set(client.SpeedTestStatus{
+		Active:  false,
+		Link:    "ipv6",
+		Stage:   "canceled",
+		Results: []client.SpeedTestResult{{Link: "ipv6"}},
+	})
+	tt.Frame()
+	btnCanceled, ok1 := tt.Find("开始测速")
+	tblCanceled, ok2 := tt.Find("测试结果")
+	if !ok1 || !ok2 {
+		t.Fatalf("canceled state missing controls/table: btn=%v tbl=%v", ok1, ok2)
+	}
+	gapCanceled := tblCanceled.Y - (btnCanceled.Y + btnCanceled.H)
+	if gapCanceled >= 120 {
+		t.Fatalf("canceled state should hide 184px diagram canvas, but gap between button and table is %.1fpx", gapCanceled)
+	}
+
+	// 2. Active running state: 184px diagram canvas mounted, pushing table down >= 184px.
+	a.settings.speedRunning.Set(true)
+	a.settings.speedStatus.Set(client.SpeedTestStatus{
+		Active:  true,
+		Link:    "ipv6",
+		Stage:   "download",
+		Results: []client.SpeedTestResult{{Link: "ipv6"}},
+	})
+	tt.Frame()
+	btnActive, ok1 := tt.Find("开始测速")
+	tblActive, ok2 := tt.Find("测试结果")
+	if !ok1 || !ok2 {
+		t.Fatalf("active state missing controls/table: btn=%v tbl=%v", ok1, ok2)
+	}
+	gapActive := tblActive.Y - (btnActive.Y + btnActive.H)
+	if gapActive < 184 {
+		t.Fatalf("active state should show 184px diagram canvas, but gap between button and table is only %.1fpx", gapActive)
+	}
+
+	// 3. Completed state: diagram unmounted again, table returns directly below controls.
+	a.settings.speedRunning.Set(false)
+	a.settings.speedStatus.Set(client.SpeedTestStatus{
+		Active:  false,
+		Link:    "ipv6",
+		Stage:   "completed",
+		Results: []client.SpeedTestResult{{Link: "ipv6"}},
+	})
+	tt.Frame()
+	btnDone, _ := tt.Find("开始测速")
+	tblDone, _ := tt.Find("测试结果")
+	gapDone := tblDone.Y - (btnDone.Y + btnDone.H)
+	if gapDone >= 120 {
+		t.Fatalf("completed state should hide 184px diagram canvas, but gap between button and table is %.1fpx", gapDone)
+	}
+	assertCleanTester(t, tt)
+}

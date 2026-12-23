@@ -333,6 +333,11 @@ var (
 		s.FontSize(11),
 		s.TextColor(colorNativeMonoText),
 	)
+	styleNativeDiagErrorText = s.Of(
+		s.FontSize(11),
+		s.FontWeight(s.Medium),
+		s.TextColor(colorNativeDanger),
+	)
 	styleNativeFooter = s.Of(
 		s.Width(s.Fill),
 		s.Padding(10, 20, 12, 20),

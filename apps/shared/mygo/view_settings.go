@@ -805,15 +805,17 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				})
 			})
 
-			canvasBox := ui.Box().
-				Style(s.Width(s.Fill), s.Height(184), s.Radius(12)).
-				Draw(func(p *ui.Painter, r ui.Rect) {
-					paintSpeedTestCanvas(p, r, sc.speedAnimSnapshot(), a.trPeek)
+			ui.Show(func() bool { return speedTestDiagramVisible(sc.speedRunning.Get(), sc.speedStatus.Get()) }, func() {
+				canvasBox := ui.Box().
+					Style(s.Width(s.Fill), s.Height(184), s.Radius(12)).
+					Draw(func(p *ui.Painter, r ui.Rect) {
+						paintSpeedTestCanvas(p, r, sc.speedAnimSnapshot(), a.trPeek)
+					})
+				ui.Effect(func() {
+					_ = sc.speedStatus.Get()
+					_ = a.lang.Get()
+					canvasBox.Repaint()
 				})
-			ui.Effect(func() {
-				_ = sc.speedStatus.Get()
-				_ = a.lang.Get()
-				canvasBox.Repaint()
 			})
 
 			// Unified fixed-column 4-column Results Table (reused in-place during active test & after completion)
