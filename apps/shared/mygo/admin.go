@@ -39,22 +39,43 @@ func validateAdminURL(raw string) (*url.URL, error) {
 }
 
 type mygoAdminWindow struct {
-	tr       func(string) string
-	onClosed func()
+	tr        func(string) string
+	onClosed  func()
+	anchorPos func() (x, y int, ok bool)
 
 	mu  sync.Mutex
 	win *mygo.Window
 }
 
-func newMyGoAdminWindow(tr func(string) string, onClosed func()) *mygoAdminWindow {
+func newMyGoAdminWindow(tr func(string) string, onClosed func(), anchorPos ...func() (int, int, bool)) *mygoAdminWindow {
+	var posFn func() (int, int, bool)
+	if len(anchorPos) > 0 {
+		posFn = anchorPos[0]
+	}
 	return &mygoAdminWindow{
-		tr:       tr,
-		onClosed: onClosed,
+		tr:        tr,
+		onClosed:  onClosed,
+		anchorPos: posFn,
 	}
 }
 
+func resolveAdminAnchor(anchorPos func() (int, int, bool)) *mygo.Point {
+	if anchorPos == nil {
+		return nil
+	}
+	x, y, ok := anchorPos()
+	if !ok {
+		return nil
+	}
+	return &mygo.Point{X: x, Y: y}
+}
+
 func adminWindowOptions(title, targetURL string, session *mygo.Session) mygo.WindowOptions {
-	return mygo.WindowOptions{
+	return adminWindowOptionsWithAnchor(title, targetURL, session, nil)
+}
+
+func adminWindowOptionsWithAnchor(title, targetURL string, session *mygo.Session, anchor *mygo.Point) mygo.WindowOptions {
+	opts := mygo.WindowOptions{
 		Title:     title,
 		Width:     1000,
 		Height:    720,
@@ -67,6 +88,14 @@ func adminWindowOptions(title, targetURL string, session *mygo.Session) mygo.Win
 			Untrusted: true,
 		},
 	}
+	if anchor != nil {
+		// Position explicitly at the main window's current origin and clear
+		// StateKey so persisted bounds from a previous session do not override it.
+		p := *anchor
+		opts.Position = &p
+		opts.StateKey = ""
+	}
+	return opts
 }
 
 func adminURLOrigin(u *url.URL) string {
@@ -122,8 +151,12 @@ func (w *mygoAdminWindow) Open(targetURL string) error {
 		prev.Close()
 	}
 
+	anchor := resolveAdminAnchor(w.anchorPos)
 	ephemeral := mygo.NewEphemeralSession()
-	win := mygo.NewWindow(adminWindowOptions(w.tr("FnCPN 管理后台"), "", ephemeral))
+	win := mygo.NewWindow(adminWindowOptionsWithAnchor(w.tr("FnCPN 管理后台"), "", ephemeral, anchor))
+	if anchor != nil {
+		win.SetPosition(anchor.X, anchor.Y)
+	}
 	if icon := loadEmbeddedAppIcon(); len(icon) > 0 {
 		_ = win.SetIcon(icon)
 	}

@@ -214,7 +214,7 @@ func main() {
 
 	host := newMyGoWindowHost(nil)
 	a.setWindowHost(host)
-	a.setAdminWindow(newMyGoAdminWindow(a.trPeek, a.handleAdminClosed))
+	a.setAdminWindow(newMyGoAdminWindow(a.trPeek, a.handleAdminClosed, host.WindowPosition))
 	a.setSettingsHost(&mygoSettingsHost{a: a})
 
 	mygo.App.OnLocaleChanged(func(locale string) {

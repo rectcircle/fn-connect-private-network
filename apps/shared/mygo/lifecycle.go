@@ -50,6 +50,19 @@ func (h *mygoWindowHost) HideWindow() {
 	}
 }
 
+// WindowPosition returns the main window's current top-left origin so child
+// windows (such as the admin WebView) can open at the main window's location.
+func (h *mygoWindowHost) WindowPosition() (x, y int, ok bool) {
+	h.mu.RLock()
+	win := h.win
+	h.mu.RUnlock()
+	if win == nil || win.IsDestroyed() {
+		return 0, 0, false
+	}
+	x, y = win.Position()
+	return x, y, true
+}
+
 func (h *mygoWindowHost) SetActivationPolicy(policy mygo.ActivationPolicy) {
 	mygo.App.SetActivationPolicy(policy)
 }

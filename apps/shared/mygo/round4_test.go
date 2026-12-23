@@ -720,3 +720,65 @@ func TestRound4eSpeedTestDiagramVisibilityByState(t *testing.T) {
 	}
 	assertCleanTester(t, tt)
 }
+
+func TestRound4fAdminWindowPositionedAtMainWindow(t *testing.T) {
+	// 1. No anchor -> fallback preserves default bounds and StateKey, Position nil.
+	optsNil := adminWindowOptionsWithAnchor("FnCPN 管理后台", "", nil, resolveAdminAnchor(nil))
+	if optsNil.Position != nil {
+		t.Fatalf("expected nil Position without anchor, got %+v", optsNil.Position)
+	}
+	if optsNil.StateKey != "admin" {
+		t.Fatalf("expected fallback StateKey \"admin\", got %q", optsNil.StateKey)
+	}
+	if optsNil.Width != 1000 || optsNil.Height != 720 || optsNil.MinWidth != 640 || optsNil.MinHeight != 480 {
+		t.Fatalf("unexpected default admin bounds: %+v", optsNil)
+	}
+
+	// 2. Dynamic anchor follows main window moves on every open, including (0, 0),
+	// and clears StateKey so stale saved bounds cannot override the main window origin.
+	curX, curY, avail := 320, 180, true
+	anchorFn := func() (int, int, bool) { return curX, curY, avail }
+
+	p1 := resolveAdminAnchor(anchorFn)
+	opts1 := adminWindowOptionsWithAnchor("FnCPN 管理后台", "", nil, p1)
+	if opts1.Position == nil || opts1.Position.X != 320 || opts1.Position.Y != 180 {
+		t.Fatalf("expected Position (320,180), got %+v", opts1.Position)
+	}
+	if opts1.StateKey != "" {
+		t.Fatalf("expected empty StateKey when anchored so persisted state does not override Position, got %q", opts1.StateKey)
+	}
+	if opts1.Width != 1000 || opts1.Height != 720 || opts1.MinWidth != 640 || opts1.MinHeight != 480 {
+		t.Fatalf("anchored admin window must keep original size constraints: %+v", opts1)
+	}
+	if !opts1.Page.Untrusted {
+		t.Fatalf("anchored admin window must preserve Untrusted sandbox isolation")
+	}
+
+	// Move main window to (0, 0) and reopen -> Position must still be non-nil (0, 0), not centered.
+	curX, curY = 0, 0
+	p2 := resolveAdminAnchor(anchorFn)
+	opts2 := adminWindowOptionsWithAnchor("FnCPN 管理后台", "", nil, p2)
+	if opts2.Position == nil || opts2.Position.X != 0 || opts2.Position.Y != 0 {
+		t.Fatalf("expected explicit Position (0,0) after moving main window, got %+v", opts2.Position)
+	}
+
+	// Move main window to a secondary monitor with negative X -> follows latest coordinates.
+	curX, curY = -960, 120
+	p3 := resolveAdminAnchor(anchorFn)
+	opts3 := adminWindowOptionsWithAnchor("FnCPN 管理后台", "", nil, p3)
+	if opts3.Position == nil || opts3.Position.X != -960 || opts3.Position.Y != 120 {
+		t.Fatalf("expected Position (-960,120) on secondary monitor, got %+v", opts3.Position)
+	}
+
+	// Unavailable main window -> nil anchor fallback.
+	avail = false
+	if p := resolveAdminAnchor(anchorFn); p != nil {
+		t.Fatalf("expected nil anchor when main window unavailable, got %+v", p)
+	}
+
+	// Nil mygoWindowHost returns ok=false without panicking.
+	host := newMyGoWindowHost(nil)
+	if _, _, ok := host.WindowPosition(); ok {
+		t.Fatalf("expected WindowPosition ok=false when host has no window")
+	}
+}
