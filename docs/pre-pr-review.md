@@ -1,8 +1,8 @@
-# FnCPN MyGo 迁移 Pre-PR 五维总检报告
+# FnCPN MyGo 迁移 Pre-PR 六维总检报告
 
 - **分支与范围**：`feat/mygo`（基于 `0cb5daaf`，累计 35+ 本地提交，涵盖 PoC → Phase 1 → 4 轮体验反馈 → 知识沉淀 → 细节修正）
 - **审计范围**：只审计、不改业务代码、不删除文件、不执行 `git commit`
-- **总体结论**：核心业务代码洁净（0 条 `TODO/FIXME/HACK`、0 处硬编码密钥或 `/Users/` 路径、0 项 `internal/` 协议破坏性变更，全量 `go build`/`go test -race` 全绿），具备提 PR 的代码质量基础；**提 PR 前建议 Owner 拍板处理 3 项卫生问题**：
+- **总体结论**：核心业务代码洁净（0 条 `TODO/FIXME/HACK`、0 处硬编码密钥或 `/Users/` 路径、0 项 `internal/` 协议破坏性变更，全量 `go build`/`go test -race` 全绿），具备提 PR 的代码质量基础；第 6 维日志审计无阻塞提 PR 项（0 处热路径刷屏、0 处敏感凭据泄露，与现有桌面壳薄客户端基线一致，另有 5 项非阻塞可观测性增强建议留待后续迭代）。**提 PR 前建议 Owner 拍板处理 3 项卫生问题**：
   1. 清理已入库的 `docs/e2e-screenshots/`（401 张 PNG、42 MB）及过程态 E2E 流水账文档，避免污染主干 git 历史体积；
   2. 决定 8 个临时证据 harness（`zz_*_test.go`，4,198 行，含 `zz_r4f_e2e_test.go` 中的 `TestMain`）的去留（建议保留核心断言并迁移至正式测试后删除 `zz_*`）；
   3. 确认本地未跟踪二进制（`apps/shared/mygo/mygo`、`mygo.exe`）加入 `.gitignore`，并明确 `cn.rectcircle.fncpn.mygo` Bundle ID 与 macOS 自启 plist 的升级迁移策略。
@@ -97,7 +97,7 @@
 | `docs/adr/000-*.md` ~ `004-*.md`（5 篇） | UI 风格、静默反馈、不过度增强、MyGo 框架暗坑的永久架构决策记录 |
 | `docs/mygo-migration-plan.md` | 总体迁移路线与阶段规划文档 |
 | `docs/mygo-manual-e2e-acceptance.md` | 提 PR / 发版前人工端到端验收剧本 |
-| `docs/pre-pr-review.md` | 本次 Pre-PR 五维总检报告 |
+| `docs/pre-pr-review.md` | 本次 Pre-PR 六维总检报告 |
 
 ### 3.2 建议过程态清理（PR 前裁剪，减轻仓库与评审负担）
 
@@ -148,3 +148,47 @@
 
 - **验收剧本路径**：`docs/mygo-manual-e2e-acceptance.md`
 - **当前运行状态**：客户端（`/tmp/FnCPN-r4.app`）已由统筹启动并在主屏可见，对接真实 `fncpn` daemon；请 Owner 按剧本顺序依次完成主窗状态区、诊断信息区（红色错误/弹性加高/复制）、刷新反馈、登录与 2FA、设置与测速（含动画显隐）、管理后台（主窗锚点定位 + 无白屏）全链路终审。
+
+---
+
+## 维度 6：可观测性与日志规范审计
+
+### 6.1 现状与四项核心指标评估
+
+对 `apps/shared/mygo/` 下全部 29 个非测试 Go 源码文件逐一审计：
+
+| 审计项 | 现状 | 评估 |
+| --- | --- | --- |
+| 日志覆盖总量 | 全包仅 **2 处**标准日志：`main.go:266`（`log.Printf("mygo tray init failed: %v", err)`）与 `main.go:303`（`log.Fatal(err)`） | 与既有桌面壳（`apps/shared/wails` 3 处、`apps/shared/fyne` 1 处）基线一致，核心网络日志由 `fncpn` daemon 承载；但 GUI 侧独立状态机与平台调用在 `.app` 启动时缺乏落盘日志 |
+| 核心链路状态迁移 | 连接/断开（`app.go:762-799`）、登录/2FA（`app.go:884-950`）、管理后台（`app.go:339-420`、`admin.go:139-193`）、CF 入口与测速（`settings_controller.go:695-722, 851-931, 1109-1175`）均 **0 处状态迁移日志** | 依赖 daemon 日志回溯 RPC，GUI 本地状态（`busy` 拦截、WebView 加载/跨源拦截、深链解析）不可观测 |
+| 异常路径与吞错 | 用户主动操作错误大多通过 UI 信号透出，流式 JSON 解码错误（`logic_settings.go:134-137, 173-176`）显式返回；但存在 **5 类静默丢弃或无日志错误点**（详见 6.2） | 无空 `catch` 大面积吞错，但静默路径在排障时缺少线索 |
+| 高频热路径防刷屏 | `view_*.go`、`components.go`、`window_flush_*.go`、`watchLoop`（`app.go:576-620`）、流式测速/优选回调（`settings_controller.go:877-901, 1132-1140`）均为 **0 日志** | **通过**，无渲染/轮询/流式刷屏；后续补日志须对 `watchLoop` 2s 重试做边沿去重 |
+
+### 6.2 分级问题清单
+
+#### 阻塞提 PR（0 项）
+
+- 无。当前实现与仓内旧桌面端薄客户端日志基线一致，无热路径刷屏、无明文凭据打印、核心用户操作错误均有界面反馈，不阻塞 Phase 1 提 PR。
+
+#### 非阻塞建议（5 项，建议后续迭代按序补齐）
+
+1. **核心状态迁移缺少 GUI 侧结构化日志与文件落盘**
+   - **位置**：`main.go:198-305`、`app.go:339-420, 762-799, 884-950`、`settings_controller.go:695-722, 851-931, 1109-1175`、`admin.go:139-193`
+   - **现象**：仅 2 处 `log` 输出到 stderr；macOS `.app` 双击启动后 stderr 不落盘，连接/断开、登录结果、测速与 CF 优选起止、管理后台开关均无本地记录。
+   - **建议**：引入轻量 `log/slog` 写入日志目录（`~/Library/Logs/FnCPN/ui.log` 等，带体积上限轮转），仅记录状态迁移起止、终态与耗时；严格脱敏，禁止记录密码、访问码、2FA 码或代理 URL 中的鉴权 query。
+2. **后台诊断刷新与设置加载存在静默吞错**
+   - **位置**：`app.go:709-711`（`readDiagnosticsAsync`）、`settings_controller.go:220-228`（`loadAll` 中 `entryErr`）、`settings_controller.go:231-233`（已有 `FNID` 时的 `cfErr`）
+   - **现象**：`MethodDiagnose` 失败直接 `return`，`fetchEntrySelection` 失败无 `else` 处理，导致诊断信息或入口策略静默停留在旧快照且无任何日志。
+   - **建议**：保持不打扰 UI 的同时补充 `slog.Warn`（含方法名与错误码）；`watchLoop`（`app.go:601-618`）仅在「连通→失联」及「失联→恢复」边沿各记一次日志，避免 2s 重试刷屏。
+3. **管理后台跨源导航拦截与外部 `fncpn://` 深链解析失败静默丢弃**
+   - **位置**：`admin.go:163-167`（`OnWillNavigate`）、`app.go:1192-1195`（`handleExternalAuthURI`）
+   - **现象**：非同源导航直接 `e.PreventDefault()`、深链解析失败直接 `return`，无任何观测记录，用户反馈「管理后台点链接无反应」或「外部授权没拉起」时难以定位。
+   - **建议**：分别记录 `slog.Warn`，仅输出脱敏后的 `scheme://host`（剥离 query/token）及失败原因。
+4. **启动初始化与系统通知错误以 `_` 静默忽略**
+   - **位置**：`main.go:200, 208`、`app.go:89`、`platform_ops_darwin.go:93, 108`、`platform_ops_windows.go:81, 97`
+   - **现象**：`loadLocalizationCatalog`/`loadEmbeddedCatalog`、`RegisterURLScheme("fncpn")`、`MkdirAll` 及 `NewNotification(...).Show()` 的返回错误均被 `_` 忽略，本地化退化或深链注册失败无感知。
+   - **建议**：对上述失败路径记录 `slog.Warn`（保留当前降级行为不阻断启动）。
+5. **退出清理与托盘图标更新失败无日志留痕**
+   - **位置**：`app.go:259, 462, 836, 966, 1186`、`daemon_darwin.go:118, 120`、`tray.go:283`、`tray_darwin.go:167`
+   - **现象**：退出停 daemon（`MethodShutdown` / `launchctl bootout`）、取消挂起授权、托盘 `SetIcon` 均以 `_ =` 忽略错误。
+   - **建议**：维持退出路径 best-effort 不阻塞的原则，对 `launchctl bootout`、`MethodShutdown` 与 `tray.SetIcon` 失败补充 `slog.Warn`，便于排查残留 daemon 或托盘图标异常。
