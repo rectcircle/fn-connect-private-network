@@ -522,18 +522,18 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 						ui.Show(func() bool { return sc.cfAddrEditor.Get().Pending }, func() {
 							ui.Show(func() bool { return sc.cfAddrEditor.Get().Placeholder == "当前网络待选择" }, func() {
 								ui.TextInput(pendingEmpty).
-									Placeholder(a.trPeek("当前网络待选择")).
+									Placeholder(a.trFn("当前网络待选择")).
 									Disabled(true).
 									Style(s.Width(260), s.Radius(radiusInput))
 							}, func() {
 								ui.TextInput(pendingEmpty).
-									Placeholder(a.trPeek("待选择")).
+									Placeholder(a.trFn("待选择")).
 									Disabled(true).
 									Style(s.Width(260), s.Radius(radiusInput))
 							})
 						}, func() {
 							ipInput := ui.TextInput(sc.cfAddrSuffix).
-								Placeholder(a.trPeek("填写地址后缀或粘贴完整 IP")).
+								Placeholder(a.trFn("填写地址后缀或粘贴完整 IP")).
 								OnSubmit(func() { sc.submitManualCloudflareEntry(c) }).
 								Disabled(isAddrDisabled).
 								Style(s.Width(260), s.Radius(radiusInput))

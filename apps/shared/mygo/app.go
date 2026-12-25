@@ -890,6 +890,10 @@ func (a *app) openLogin(c *ui.Context, clearFields bool) {
 }
 
 func (a *app) detectAccessCodeAction(c *ui.Context) {
+	a.detectAccessCodeWithOptions(c, true)
+}
+
+func (a *app) detectAccessCodeWithOptions(c *ui.Context, clearMessage bool) {
 	rawFNID := strings.TrimSpace(a.fnID.Peek())
 	if rawFNID == "" {
 		a.loginMessage.Set(a.trPeek("请输入 FN Connect ID、用户名和密码。"))
@@ -901,7 +905,9 @@ func (a *app) detectAccessCodeAction(c *ui.Context) {
 	a.mu.Unlock()
 
 	a.detectingAccessCode.Set(true)
-	a.loginMessage.Set("")
+	if clearMessage {
+		a.loginMessage.Set("")
+	}
 	ctx := a.baseContext()
 
 	go func() {
@@ -1258,7 +1264,7 @@ func (a *app) handleExternalAuthURI(rawURI string) {
 		a.fnID.Set(fnID)
 		a.openLogin(c, false)
 		a.loginMessage.Set(fmt.Sprintf("%s (%s)", a.trPeek("已收到外部授权请求，请登录确认"), reqID))
-		a.detectAccessCodeAction(c)
+		a.detectAccessCodeWithOptions(c, false)
 	})
 }
 

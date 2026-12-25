@@ -28,7 +28,7 @@ func (a *app) loginPanelView(c *ui.Context) {
 				ui.Row().Style(styleLoginRow).Children(func() {
 					ui.Text("FN Connect ID").Style(styleLoginLabel)
 					fnInput := ui.TextInput(a.fnID).
-						Placeholder(a.trPeek("例如 home-nas")).
+						Placeholder(a.trFn("例如 home-nas")).
 						OnSubmit(func() {
 							if strings.TrimSpace(a.fnID.Peek()) != "" && !a.busy.Peek() && !a.detectingAccessCode.Peek() {
 								a.detectAccessCodeAction(c)
@@ -46,8 +46,8 @@ func (a *app) loginPanelView(c *ui.Context) {
 				ui.Row().Style(styleLoginRow).Children(func() {
 					ui.Text(a.trFn("用户名")).Style(styleLoginLabel)
 					ui.TextInput(a.username).
-						Placeholder(a.trPeek("fnOS 用户名")).
-						Label(a.trPeek("用户名")).
+						Placeholder(a.trFn("fnOS 用户名")).
+						Label(a.trFn("用户名")).
 						Style(styleLoginInput)
 				})
 
@@ -55,9 +55,9 @@ func (a *app) loginPanelView(c *ui.Context) {
 					ui.Text(a.trFn("密码")).Style(styleLoginLabel)
 					ui.TextInput(a.password).
 						Password(true).
-						Placeholder(a.trPeek("fnOS 密码")).
+						Placeholder(a.trFn("fnOS 密码")).
 						OnSubmit(func() { a.submitLogin(c) }).
-						Label(a.trPeek("密码")).
+						Label(a.trFn("密码")).
 						Style(styleLoginInput)
 				})
 
@@ -66,9 +66,9 @@ func (a *app) loginPanelView(c *ui.Context) {
 						ui.Text(a.trFn("访问码")).Style(styleLoginLabel)
 						ui.TextInput(a.accessCode).
 							Password(true).
-							Placeholder(a.trPeek("fnOS 访问码")).
+							Placeholder(a.trFn("fnOS 访问码")).
 							OnSubmit(func() { a.submitLogin(c) }).
-							Label(a.trPeek("访问码")).
+							Label(a.trFn("访问码")).
 							Style(styleLoginInput)
 					})
 				})
@@ -81,9 +81,9 @@ func (a *app) loginPanelView(c *ui.Context) {
 				ui.Row().Style(styleLoginRow).Children(func() {
 					ui.Text(a.trFn("验证码")).Style(styleLoginLabel)
 					ui.TextInput(a.twofaCode).
-						Placeholder(a.trPeek("6 位 OTP")).
+						Placeholder(a.trFn("6 位 OTP")).
 						OnSubmit(func() { a.submitLogin(c) }).
-						Label(a.trPeek("验证码")).
+						Label(a.trFn("验证码")).
 						Style(s.Width(140), s.Height(30), s.Radius(radiusInput))
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 118), s.Align(s.Center)).Children(func() {
