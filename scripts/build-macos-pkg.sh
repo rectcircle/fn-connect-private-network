@@ -8,32 +8,51 @@ export COPYFILE_DISABLE=1
 export COPY_EXTENDED_ATTRIBUTES_DISABLE=1
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UI=native
+UI=mygo
+BUNDLE_ID="${BUNDLE_ID:-cn.rectcircle.fncpn}"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+PKG_SIGN_IDENTITY="${PKG_SIGN_IDENTITY:-}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --ui)
       [ "$#" -ge 2 ] || { echo 'Missing --ui value' >&2; exit 2; }
       UI="$2"; shift 2 ;;
-    --help|-h) echo "Usage: $0 [--ui native|wails] (default: native)"; exit 0 ;;
+    --bundle-id)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || { echo 'Missing --bundle-id value' >&2; exit 2; }
+      BUNDLE_ID="$2"; shift 2 ;;
+    --dev)
+      BUNDLE_ID="cn.rectcircle.fncpn.mygo"; shift ;;
+    --help|-h)
+      echo "Usage: $0 [--ui mygo|native|wails] [--bundle-id <id>] [--dev] (default: --ui mygo --bundle-id cn.rectcircle.fncpn)"
+      exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
-case "$UI" in native|wails) ;; *) echo 'UI must be native or wails' >&2; exit 2 ;; esac
-# The native release location stays stable; alternate UI packages are isolated.
-if [ "$UI" = native ]; then
-  DIST_DIR="${DIST_DIR:-${ROOT_DIR}/dist}"
-else
-  DIST_DIR="${DIST_DIR:-${ROOT_DIR}/dist/wails-v2}"
+case "$UI" in mygo|native|wails) ;; *) echo 'UI must be mygo, native, or wails' >&2; exit 2 ;; esac
+# The default MyGo release location stays stable; dev and alternate UI packages are isolated.
+if [ -z "${DIST_DIR:-}" ]; then
+  if [ "$BUNDLE_ID" != "cn.rectcircle.fncpn" ]; then
+    DIST_DIR="${ROOT_DIR}/dist/dev"
+  elif [ "$UI" = mygo ]; then
+    DIST_DIR="${ROOT_DIR}/dist"
+  else
+    DIST_DIR="${ROOT_DIR}/dist/${UI}"
+  fi
 fi
 source "${ROOT_DIR}/scripts/release-version.sh"
 ARCH="${ARCH:-arm64}"
 case "$ARCH" in
   arm64) GO_ARCH=arm64; MACH_ARCH=arm64 ;;
-  x64) GO_ARCH=amd64; MACH_ARCH=x86_64 ;;
+  amd64|x64) ARCH=x64; GO_ARCH=amd64; MACH_ARCH=x86_64 ;;
   *) echo "Unsupported macOS architecture: $ARCH (expected arm64 or x64)" >&2; exit 1 ;;
 esac
+if [ -n "$PKG_SIGN_IDENTITY" ]; then
+  RELEASE_ARTIFACT="${DIST_DIR}/fncpn-${VERSION}-macos-${ARCH}.pkg"
+else
+  RELEASE_ARTIFACT="${DIST_DIR}/fncpn-${VERSION}-macos-${ARCH}-unsigned.pkg"
+fi
 if [ "${RELEASE:-0}" = 1 ]; then
- for artifact in "${DIST_DIR}/fncpn-${VERSION}-macos-${ARCH}-unsigned.pkg"; do
+ for artifact in "$RELEASE_ARTIFACT"; do
   if [ -e "$artifact" ]; then echo "Refusing to replace release artifact: $artifact" >&2; exit 1; fi
  done
 fi
@@ -73,9 +92,10 @@ mkdir -p \
     ./cmd/fncpn
 )
 
-# Both UI builders output a complete App bundle with the same product identity.
-ARCH="$ARCH" "$ROOT_DIR/scripts/build-${UI}-macos.sh" \
-  --output "$APP_DIR" --daemon "${TOOL_DIR}/fncpn"
+# UI builders output a complete App bundle with parameterized Bundle ID (ADR-005).
+ARCH="$ARCH" BUNDLE_ID="$BUNDLE_ID" CODESIGN_IDENTITY="$CODESIGN_IDENTITY" \
+  "$ROOT_DIR/scripts/build-${UI}-macos.sh" \
+  --output "$APP_DIR" --daemon "${TOOL_DIR}/fncpn" --bundle-id "$BUNDLE_ID"
 # Installed Apps use the fixed helper path. Standalone Apps bundle their daemon.
 rm "${APP_DIR}/Contents/Resources/fncpn"
 
@@ -106,8 +126,22 @@ chmod 0644 \
   "${APP_DIR}/Contents/Resources/client-agent.plist" \
   "${PAYLOAD}/Library/LaunchDaemons/cn.rectcircle.fncpn.privileged.plist"
 
-codesign --force --sign - "${TOOL_DIR}/fncpn"
-codesign --force --sign - "${APP_DIR}"
+python3 - "${APP_DIR}/Contents/Info.plist" "$BUNDLE_ID" "$MACOSX_DEPLOYMENT_TARGET" <<'PYINFO'
+import pathlib, plistlib, sys
+info = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+if info.get("CFBundleIdentifier") != sys.argv[2]:
+    sys.exit(f"CFBundleIdentifier mismatch: got {info.get('CFBundleIdentifier')!r}, want {sys.argv[2]!r}")
+if info.get("LSMinimumSystemVersion") != sys.argv[3]:
+    sys.exit(f"LSMinimumSystemVersion mismatch: got {info.get('LSMinimumSystemVersion')!r}, want {sys.argv[3]!r}")
+PYINFO
+
+if [ "$CODESIGN_IDENTITY" = "-" ]; then
+  codesign --force --sign - "${TOOL_DIR}/fncpn"
+  codesign --force --sign - "${APP_DIR}"
+else
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "${TOOL_DIR}/fncpn"
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "${APP_DIR}"
+fi
 codesign --verify --strict "${TOOL_DIR}/fncpn"
 codesign --verify --deep --strict "${APP_DIR}"
 find "$PAYLOAD" -name '._*' -delete
@@ -119,10 +153,15 @@ ln -s "/Library/PrivilegedHelperTools/cn.rectcircle.fncpn/fncpn" \
   "${PAYLOAD}/usr/local/bin/fncpn"
 
 OUTPUT="${DIST_DIR}/fncpn-${VERSION}-macos-${ARCH}-unsigned.pkg"
+if [ -n "${PKG_SIGN_IDENTITY:-}" ]; then
+  OUTPUT="${DIST_DIR}/fncpn-${VERSION}-macos-${ARCH}.pkg"
+fi
+PKG_BUNDLE_ID="${BUNDLE_ID:-cn.rectcircle.fncpn}"
 RAW_OUTPUT="${BUILD_DIR}/raw.pkg"
+FLATTENED_OUTPUT="${BUILD_DIR}/flattened.pkg"
 EXPANDED_PACKAGE="${BUILD_DIR}/expanded"
 BOM_LIST="${BUILD_DIR}/bom.list"
-rm -f "$OUTPUT" "$RAW_OUTPUT"
+rm -f "$OUTPUT" "$RAW_OUTPUT" "$FLATTENED_OUTPUT"
 # App, helper and launchd templates form one installation unit at fixed paths.
 # Explicit metadata is required: older pkgbuild versions default to relocation.
 COMPONENT_PLIST="${BUILD_DIR}/components.plist"
@@ -144,7 +183,7 @@ pkgbuild \
   --root "$PAYLOAD" \
   --component-plist "$COMPONENT_PLIST" \
   --scripts "$SCRIPTS" \
-  --identifier cn.rectcircle.fncpn \
+  --identifier "$PKG_BUNDLE_ID" \
   --version "$PACKAGE_VERSION" \
   --install-location / \
   --ownership preserve \
@@ -153,10 +192,12 @@ pkgbuild \
   "$RAW_OUTPUT"
 
 pkgutil --expand "$RAW_OUTPUT" "$EXPANDED_PACKAGE"
-python3 - "$EXPANDED_PACKAGE/PackageInfo" <<'PYVERIFY'
+python3 - "$EXPANDED_PACKAGE/PackageInfo" "$PKG_BUNDLE_ID" <<'PYVERIFY'
 import sys
 import xml.etree.ElementTree as ET
 info = ET.parse(sys.argv[1]).getroot()
+if info.get("identifier") != sys.argv[2]:
+    sys.exit(f"PackageInfo identifier mismatch: got {info.get('identifier')!r}, want {sys.argv[2]!r}")
 if info.findall("./relocate/bundle"):
     sys.exit("relocatable bundle found in built package")
 if not any(bundle.get("path", "").lstrip("./") == "Applications/FnCPN.app"
@@ -202,7 +243,13 @@ if ! bsdtar -tv --numeric-owner -f "$EXPANDED_PACKAGE/Payload" |
   echo "non-root owner found in built package payload" >&2
   exit 1
 fi
-pkgutil --flatten "$EXPANDED_PACKAGE" "$OUTPUT"
+if [ -n "${PKG_SIGN_IDENTITY:-}" ]; then
+  pkgutil --flatten "$EXPANDED_PACKAGE" "$FLATTENED_OUTPUT"
+  productsign --sign "$PKG_SIGN_IDENTITY" "$FLATTENED_OUTPUT" "$OUTPUT"
+  pkgutil --check-signature "$OUTPUT" >/dev/null
+else
+  pkgutil --flatten "$EXPANDED_PACKAGE" "$OUTPUT"
+fi
 
 if pkgutil --payload-files "$OUTPUT" | grep -Eq '(^|/)\._'; then
   echo "AppleDouble file found in built package" >&2

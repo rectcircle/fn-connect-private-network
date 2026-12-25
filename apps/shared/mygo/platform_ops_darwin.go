@@ -10,7 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"unsafe"
 
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
 )
 
@@ -25,9 +29,131 @@ type platformOps interface {
 	CanRepairPrivilegedService() bool
 }
 
+const (
+	smAppServiceStatusNotRegistered    int64 = 0
+	smAppServiceStatusEnabled          int64 = 1
+	smAppServiceStatusRequiresApproval int64 = 2
+	smAppServiceStatusNotFound         int64 = 3
+)
+
+var (
+	smLoadOnce             sync.Once
+	smLoadErr              error
+	selMainAppService      = objc.RegisterName("mainAppService")
+	selSMStatus            = objc.RegisterName("status")
+	selRegisterAndError    = objc.RegisterName("registerAndReturnError:")
+	selUnregisterAndError  = objc.RegisterName("unregisterAndReturnError:")
+	selLocalizedDesc       = objc.RegisterName("localizedDescription")
+	legacyAutoStartCleanup sync.Once
+)
+
+func loadServiceManagement() error {
+	smLoadOnce.Do(func() {
+		_, smLoadErr = purego.Dlopen(
+			"/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement",
+			purego.RTLD_LAZY,
+		)
+	})
+	return smLoadErr
+}
+
+func smAppServiceMainApp() (objc.ID, error) {
+	if err := loadServiceManagement(); err != nil {
+		return 0, fmt.Errorf("load ServiceManagement framework: %w", err)
+	}
+	cls := objc.GetClass("SMAppService")
+	if cls == 0 {
+		return 0, errors.New("SMAppService class unavailable")
+	}
+	svc := objc.Send[objc.ID](objc.ID(cls), selMainAppService)
+	if svc == 0 {
+		return 0, errors.New("SMAppService.mainAppService returned nil")
+	}
+	return svc, nil
+}
+
+func smAppServiceStatus() (int64, error) {
+	svc, err := smAppServiceMainApp()
+	if err != nil {
+		return smAppServiceStatusNotFound, err
+	}
+	return objc.Send[int64](svc, selSMStatus), nil
+}
+
+func smAppServiceSetEnabled(enabled bool) error {
+	svc, err := smAppServiceMainApp()
+	if err != nil {
+		return err
+	}
+	var nsErr objc.ID
+	var ok bool
+	if enabled {
+		ok = objc.Send[bool](svc, selRegisterAndError, unsafe.Pointer(&nsErr))
+	} else {
+		ok = objc.Send[bool](svc, selUnregisterAndError, unsafe.Pointer(&nsErr))
+	}
+	if ok {
+		return nil
+	}
+	if nsErr != 0 {
+		desc := objcStringToGo(objc.Send[objc.ID](nsErr, selLocalizedDesc))
+		if desc != "" {
+			return errors.New(desc)
+		}
+	}
+	if enabled {
+		return errors.New("SMAppService register failed")
+	}
+	return errors.New("SMAppService unregister failed")
+}
+
+// isRunningInMacOSAppBundle reports whether exePath is located inside a macOS
+// .app bundle (e.g. /Applications/FnCPN.app/Contents/MacOS/FnCPN).
+func isRunningInMacOSAppBundle(exePath string) bool {
+	cleaned := filepath.ToSlash(filepath.Clean(strings.TrimSpace(exePath)))
+	return strings.Contains(cleaned, ".app/Contents/MacOS/")
+}
+
+func isCurrentProcessMacOSAppBundle() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return isRunningInMacOSAppBundle(exe)
+}
+
+func removeLegacyAutoStartPlistAt(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	appLogger().Info("removed legacy autostart launchagent plist", "path", path)
+	return nil
+}
+
+func cleanupLegacyAutoStartPlist() {
+	p, err := macOSAutoStartPlistPath()
+	if err != nil {
+		return
+	}
+	if err := removeLegacyAutoStartPlistAt(p); err != nil {
+		appLogger().Warn("remove legacy autostart plist failed", "path", p, "err", err)
+	}
+}
+
 type darwinPlatformOps struct{}
 
-func newPlatformOps() platformOps { return darwinPlatformOps{} }
+func newPlatformOps() platformOps {
+	if isCurrentProcessMacOSAppBundle() {
+		legacyAutoStartCleanup.Do(cleanupLegacyAutoStartPlist)
+	}
+	return darwinPlatformOps{}
+}
 
 func macOSAutoStartPlistPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -38,6 +164,14 @@ func macOSAutoStartPlistPath() (string, error) {
 }
 
 func (darwinPlatformOps) IsAutoStartEnabled() bool {
+	if isCurrentProcessMacOSAppBundle() {
+		status, err := smAppServiceStatus()
+		if err != nil {
+			appLogger().Warn("read SMAppService autostart status failed", "err", err)
+			return false
+		}
+		return status == smAppServiceStatusEnabled
+	}
 	p, err := macOSAutoStartPlistPath()
 	if err != nil {
 		return false
@@ -47,6 +181,10 @@ func (darwinPlatformOps) IsAutoStartEnabled() bool {
 }
 
 func (darwinPlatformOps) SetAutoStart(enabled bool) error {
+	if isCurrentProcessMacOSAppBundle() {
+		cleanupLegacyAutoStartPlist()
+		return smAppServiceSetEnabled(enabled)
+	}
 	p, err := macOSAutoStartPlistPath()
 	if err != nil {
 		return err

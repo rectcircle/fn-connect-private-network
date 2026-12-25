@@ -3,13 +3,19 @@
 macos_app_init() {
   APP_OUTPUT=""
   DAEMON_BINARY=""
+  BUNDLE_ID="${BUNDLE_ID:-cn.rectcircle.fncpn}"
+  CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --output|--daemon)
+      --output|--daemon|--bundle-id)
         [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "Missing value for $1" >&2; return 2; }
-        case "$1" in --output) APP_OUTPUT="$2" ;; --daemon) DAEMON_BINARY="$2" ;; esac
+        case "$1" in
+          --output) APP_OUTPUT="$2" ;;
+          --daemon) DAEMON_BINARY="$2" ;;
+          --bundle-id) BUNDLE_ID="$2" ;;
+        esac
         shift 2 ;;
-      --help|-h) echo "Usage: $0 [--output /path/FnCPN.app] [--daemon /path/fncpn]"; exit 0 ;;
+      --help|-h) echo "Usage: $0 [--output /path/FnCPN.app] [--daemon /path/fncpn] [--bundle-id cn.rectcircle.fncpn]"; exit 0 ;;
       *) echo "Unknown option: $1" >&2; return 2 ;;
     esac
   done
@@ -56,19 +62,26 @@ macos_app_finish() {
   fi
   cp -R "$ROOT_DIR/assets/branding" "$APP_WORK/assets"
   swift "$ROOT_DIR/scripts/generate-icons.swift" "$APP_WORK/assets"
-  iconutil -c icns "$APP_WORK/assets/AppIcon.iconset"
+  if ! iconutil -c icns "$APP_WORK/assets/AppIcon.iconset" 2>/dev/null; then
+    if [ ! -s "$APP_WORK/assets/AppIcon.icns" ]; then
+      echo "iconutil failed and no prebuilt AppIcon.icns found" >&2
+      return 1
+    fi
+    echo "Warning: iconutil -c icns failed on this macOS version; using prebuilt assets/branding/AppIcon.icns" >&2
+  fi
   cp -X "$APP_WORK/assets/"Status-*.png "$resources/"
   cp -X "$APP_WORK/assets/AppIcon.icns" "$resources/"
   cp -R "$ROOT_DIR/apps/macos/packaging/en.lproj" "$ROOT_DIR/apps/macos/packaging/zh-Hans.lproj" "$resources/"
   cp -X "$ROOT_DIR/LICENSE" "$ROOT_DIR/THIRD_PARTY_NOTICES.md" "$resources/"
   cp -X "$ROOT_DIR/apps/macos/packaging/install-prompt.applescript" "$ROOT_DIR/apps/macos/packaging/install-prompt.plist" "$resources/"
-  python3 - "$ROOT_DIR" "$APP" "$APP_OUTPUT" "$VERSION" "$BUILD_NUMBER" "$MACOSX_DEPLOYMENT_TARGET" "$REVISION" <<'PY'
+  python3 - "$ROOT_DIR" "$APP" "$APP_OUTPUT" "$VERSION" "$BUILD_NUMBER" "$MACOSX_DEPLOYMENT_TARGET" "$REVISION" "$BUNDLE_ID" <<'PY'
 import pathlib, plistlib, sys
 root, app, final_app = map(pathlib.Path, sys.argv[1:4])
 path = app/'Contents/Info.plist'
 info = plistlib.loads(path.read_bytes(), fmt=plistlib.FMT_XML) if path.exists() else {}
 # Preserve runtime-specific bundle keys, but share product identity and metadata.
 info.update(plistlib.loads((root/'apps/macos/packaging/Info.plist').read_bytes()))
+info['CFBundleIdentifier'] = sys.argv[8]
 info['FnCPNProductVersion'] = info['CFBundleShortVersionString'] = sys.argv[4]
 info['CFBundleVersion'] = sys.argv[5]
 info['LSMinimumSystemVersion'] = sys.argv[6]
@@ -86,8 +99,13 @@ PY
     minos="$(otool -l "$binary" | awk '/minos/{print $2; exit}')"
     [ "$minos" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "Minimum macOS $minos differs from $MACOSX_DEPLOYMENT_TARGET: $binary" >&2; return 1; }
   done
-  codesign --force --sign - "$resources/fncpn"
-  codesign --force --sign - "$APP"
+  if [ "$CODESIGN_IDENTITY" = "-" ]; then
+    codesign --force --sign - "$resources/fncpn"
+    codesign --force --sign - "$APP"
+  else
+    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$resources/fncpn"
+    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
+  fi
   codesign --verify --deep --strict "$APP"
   mv "$APP" "$APP_OUTPUT"
   printf '%s\n' "$APP_OUTPUT"
