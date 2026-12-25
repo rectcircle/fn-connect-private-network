@@ -215,6 +215,7 @@ func (sc *settingsController) loadAll(c *ui.Context) {
 				}
 				sc.linkError.Set("")
 			} else {
+				appLogger().Warn("settings refresh failed for link preferences; will retry on next open", "err", linkErr)
 				sc.linkError.Set(describeError(linkErr, sc.app.trPeek))
 			}
 			if entryErr == nil {
@@ -225,11 +226,16 @@ func (sc *settingsController) loadAll(c *ui.Context) {
 					sc.entryMode.Set(entryView.Mode)
 					sc.cfRendering = false
 				}
+			} else {
+				appLogger().Warn("settings refresh failed for entry selection; will retry on next open", "err", entryErr)
 			}
 			if cfErr == nil {
 				sc.applyCloudflareSnapshot(cfSt)
-			} else if sc.cfSnapshot.Peek().FNID == "" {
-				sc.cfError.Set(sc.app.trPeek("读取入口配置失败"))
+			} else {
+				appLogger().Warn("settings refresh failed for cloudflare entry; will retry on next open", "err", cfErr)
+				if sc.cfSnapshot.Peek().FNID == "" {
+					sc.cfError.Set(sc.app.trPeek("读取入口配置失败"))
+				}
 			}
 		})
 	}()
@@ -344,6 +350,7 @@ func (sc *settingsController) loadCloudflareEntry(c *ui.Context) {
 		}
 		sc.post(c, func() {
 			if err != nil {
+				appLogger().Warn("cloudflare entry refresh failed; will retry on next interaction", "err", err)
 				sc.cfError.Set(sc.app.trPeek("读取入口配置失败"))
 				return
 			}
@@ -544,6 +551,7 @@ func (sc *settingsController) selectEntryMode(c *ui.Context, mode string) {
 		sc.post(c, func() {
 			sc.cfBusy.Set(false)
 			if err != nil {
+				appLogger().Error("cloudflare entry mode change failed", "mode", mode, "err", err)
 				sc.cfError.Set(describeError(err, sc.app.trPeek))
 				sc.loadCloudflareEntry(c)
 				return
@@ -554,6 +562,7 @@ func (sc *settingsController) selectEntryMode(c *ui.Context, mode string) {
 			if view.Mode != "" {
 				nextMode = view.Mode
 			}
+			appLogger().Info("cloudflare entry mode changed", "mode", nextMode, "changed", view.Changed)
 			sc.renderedEntryMode = nextMode
 			sc.entryMode.Set(nextMode)
 			snap := sc.cfSnapshot.Peek()
@@ -709,12 +718,14 @@ func (sc *settingsController) applyCloudflareEntryRequest(c *ui.Context, req cli
 		sc.post(c, func() {
 			sc.cfBusy.Set(false)
 			if err != nil {
+				appLogger().Error("cloudflare entry save failed", "mode", req.Mode, "manual", req.ManualAddress, "err", err)
 				msg := describeError(err, sc.app.trPeek)
 				sc.cfAddrError.Set(msg)
 				sc.cfError.Set(msg)
 				sc.showEntryFailure(msg)
 				return
 			}
+			appLogger().Info("cloudflare entry saved", "mode", req.Mode, "manual", req.ManualAddress, "actual_ip", st.ActualIP)
 			sc.applyCloudflareSnapshot(st)
 			sc.finishEntryInteraction(c)
 		})
@@ -866,6 +877,7 @@ func (sc *settingsController) runOptimizeEntry(c *ui.Context, method string, rev
 	sc.cfError.Set("")
 	sc.cfReviewOpen.Set(false)
 	sc.cfProgressView.Set(cf.MeasurementView{})
+	appLogger().Info("cloudflare optimize started", "method", method, "review", review)
 
 	go func() {
 		defer func() {
@@ -903,16 +915,19 @@ func (sc *settingsController) runOptimizeEntry(c *ui.Context, method string, rev
 			sc.cfOptimizing.Set(false)
 			sc.cfCanceling.Set(false)
 			if errors.Is(err, context.Canceled) {
+				appLogger().Info("cloudflare optimize canceled", "method", method)
 				sc.cfSuppressBgProg = true
 				sc.finishEntryInteraction(c)
 				return
 			}
 			if err != nil {
+				appLogger().Error("cloudflare optimize failed", "method", method, "err", err)
 				msg := describeError(err, sc.app.trPeek)
 				sc.cfError.Set(msg)
 				sc.showEntryFailure(msg)
 				return
 			}
+			appLogger().Info("cloudflare optimize finished", "method", method, "stage", last.Stage, "outcome", last.Outcome, "review", review)
 			if last.Stage != "" || last.Outcome != "" {
 				sc.applyCloudflareSnapshot(last)
 			}
@@ -1008,6 +1023,7 @@ func (sc *settingsController) startSpeedTest(c *ui.Context) {
 			return
 		}
 		if err != nil {
+			appLogger().Error("speedtest preview failed", "target", target, "err", err)
 			sc.post(c, func() {
 				sc.speedError.Set(describeError(err, sc.app.trPeek))
 			})
@@ -1121,6 +1137,7 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 	sc.resetSpeedAnim()
 	sc.speedRunning.Set(true)
 	sc.speedError.Set("")
+	appLogger().Info("speedtest started", "target", target)
 
 	go func() {
 		defer func() {
@@ -1141,6 +1158,7 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 		sc.post(c, func() {
 			sc.speedRunning.Set(false)
 			if errors.Is(err, context.Canceled) {
+				appLogger().Info("speedtest canceled", "target", target)
 				finalSt := last
 				if finalSt.Stage == "" && finalSt.Link == "" {
 					finalSt = sc.speedStatus.Peek()
@@ -1153,6 +1171,7 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 				return
 			}
 			if err != nil {
+				appLogger().Error("speedtest failed", "target", target, "err", err)
 				finalSt := last
 				if finalSt.Stage == "" && finalSt.Link == "" {
 					finalSt = sc.speedStatus.Peek()
@@ -1165,6 +1184,7 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 				sc.speedError.Set(describeError(err, sc.app.trPeek))
 				return
 			}
+			appLogger().Info("speedtest finished", "target", target, "stage", last.Stage, "outcome", last.Outcome, "results", len(last.Results))
 			if last.Stage != "" || last.Outcome != "" || len(last.Results) > 0 {
 				last.Active = false
 				sc.recordSpeedStatus(last, time.Now())

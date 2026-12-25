@@ -158,10 +158,13 @@ func (w *mygoAdminWindow) Open(targetURL string) error {
 		win.SetPosition(anchor.X, anchor.Y)
 	}
 	if icon := loadEmbeddedAppIcon(); len(icon) > 0 {
-		_ = win.SetIcon(icon)
+		if err := win.SetIcon(icon); err != nil {
+			appLogger().Warn("set window icon failed", "window", "admin", "err", err)
+		}
 	}
 	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
 		if !adminNavigationAllowed(e.URL, expectedOrigin) {
+			appLogger().Warn("admin navigation blocked", "target_url", sanitizeLogURL(e.URL), "expected_origin", expectedOrigin)
 			e.PreventDefault()
 		}
 	})

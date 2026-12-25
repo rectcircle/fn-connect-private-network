@@ -280,7 +280,9 @@ func (c *mygoTrayController) Apply(st trayState) {
 	c.mu.Unlock()
 
 	if st.Variant != prevVariant && len(icon) > 0 {
-		_ = tray.SetIcon(icon, true)
+		if err := tray.SetIcon(icon, true); err != nil {
+			appLogger().Warn("tray set icon failed", "variant", st.Variant, "err", err)
+		}
 	}
 	tray.SetToolTip(st.ToolTip)
 	// Detach the previous NSMenu before installing the new snapshot, then eagerly

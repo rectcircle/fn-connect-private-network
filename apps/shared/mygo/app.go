@@ -86,7 +86,11 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 		backend = newIPCDaemonClient("")
 	}
 	if catalog == nil {
-		catalog, _ = loadEmbeddedCatalog()
+		var err error
+		catalog, err = loadEmbeddedCatalog()
+		if err != nil {
+			appLogger().Warn("embedded localization catalog load failed", "err", err)
+		}
 	}
 	a := &app{
 		backend:         backend,
@@ -221,7 +225,9 @@ func (a *app) start(c *ui.Context) {
 				a.mu.Lock()
 				a.daemonStartedUs = true
 				a.mu.Unlock()
+				appLogger().Info("daemon started by ui")
 			} else if err != nil && ctx.Err() == nil {
+				appLogger().Error("daemon ensure started failed", "err", err)
 				msg := err.Error()
 				c.Post(func() {
 					if ctx.Err() != nil {
@@ -256,7 +262,9 @@ func (a *app) stop() {
 	if a.authFlow.hasPending() {
 		ctx, stop := context.WithTimeout(context.Background(), time.Second)
 		defer stop()
-		_ = a.authFlow.cancel(ctx, a.backend)
+		if err := a.authFlow.cancel(ctx, a.backend); err != nil {
+			appLogger().Warn("cancel pending authorization flow on stop failed", "err", err)
+		}
 	}
 }
 
@@ -304,6 +312,7 @@ func (a *app) handleWindowClose() bool {
 // handleAdminClosed restores ActivationPolicyAccessory when the admin WebView
 // window closes and the main window is currently hidden in the menu bar.
 func (a *app) handleAdminClosed() {
+	appLogger().Info("admin window closed")
 	if a.isQuitting() {
 		return
 	}
@@ -344,6 +353,7 @@ func (a *app) openAdmin(c *ui.Context) {
 	a.adminNotice.Set("")
 	a.daemonError.Set("")
 	a.lastAction.Set(client.MethodAdminProxy)
+	appLogger().Info("admin window open requested")
 	ctx := a.baseContext()
 
 	go func() {
@@ -362,6 +372,7 @@ func (a *app) openAdmin(c *ui.Context) {
 			requireLogin := failure != nil && (failure.Code == model.ErrorAuthRequired ||
 				failure.Code == model.ErrorPermissionDenied ||
 				client.RequiresAdditionalCredential(err))
+			appLogger().Warn("admin proxy request failed", "require_login", requireLogin, "err", err)
 			errMsg := describeError(err, a.trPeek)
 			c.Post(func() {
 				if ctx.Err() != nil {
@@ -380,6 +391,7 @@ func (a *app) openAdmin(c *ui.Context) {
 
 		parsed, parseErr := validateAdminURL(result.URL)
 		if parseErr != nil {
+			appLogger().Warn("admin proxy url invalid", "url", sanitizeLogURL(result.URL), "err", parseErr)
 			errMsg := a.trPeek(parseErr.Error())
 			c.Post(func() {
 				if ctx.Err() != nil {
@@ -403,15 +415,18 @@ func (a *app) openAdmin(c *ui.Context) {
 			}
 			a.busy.Set(false)
 			if adminWin == nil {
+				appLogger().Warn("admin window controller unavailable")
 				a.showMainWindow()
 				a.daemonError.Set(a.trPeek("管理后台暂不可用"))
 				return
 			}
 			if openErr := adminWin.Open(parsed.String()); openErr != nil {
+				appLogger().Error("admin window open failed", "origin", adminURLOrigin(parsed), "err", openErr)
 				a.showMainWindow()
 				a.daemonError.Set(openErr.Error())
 				return
 			}
+			appLogger().Info("admin window opened", "origin", adminURLOrigin(parsed))
 			if host != nil {
 				host.SetActivationPolicy(mygo.ActivationPolicyRegular)
 			}
@@ -443,6 +458,7 @@ func (a *app) cleanupOnQuit() {
 	startedByUs := a.daemonStartedUs
 	a.mu.Unlock()
 
+	appLogger().Info("app cleanup on quit", "daemon_started_by_us", startedByUs)
 	if a.settings != nil {
 		a.settings.cancelStreams()
 	}
@@ -459,7 +475,9 @@ func (a *app) cleanupOnQuit() {
 	if lc != nil && startedByUs {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = lc.StopIfStarted(ctx, a.backend)
+		if err := lc.StopIfStarted(ctx, a.backend); err != nil {
+			appLogger().Error("stop daemon during quit cleanup failed", "err", err)
+		}
 	}
 }
 
@@ -479,6 +497,8 @@ func (a *app) cleanupOnSessionEnding() {
 	adminWin := a.adminWin
 	settingsHost := a.settingsHost
 	a.mu.Unlock()
+
+	appLogger().Info("app cleanup on session ending")
 
 	if a.settings != nil {
 		a.settings.cancelStreams()
@@ -575,6 +595,7 @@ func (a *app) baseContext() context.Context {
 
 func (a *app) watchLoop(ctx context.Context, c *ui.Context) {
 	var generation uint64
+	var lastWatchErr string
 	for ctx.Err() == nil {
 		var result client.StatusWatchResult
 		err := a.backend.Call(ctx, client.MethodWatchStatus, client.StatusWatchRequest{After: generation}, &result)
@@ -582,6 +603,10 @@ func (a *app) watchLoop(ctx context.Context, c *ui.Context) {
 			return
 		}
 		if err == nil {
+			if lastWatchErr != "" {
+				appLogger().Info("status watch recovered")
+				lastWatchErr = ""
+			}
 			generation = result.Generation
 			st := result.Status
 			c.Post(func() {
@@ -599,6 +624,14 @@ func (a *app) watchLoop(ctx context.Context, c *ui.Context) {
 			continue
 		}
 		generation = 0
+		delay := a.watchRetryDelay
+		if delay <= 0 {
+			delay = 2 * time.Second
+		}
+		if errText := err.Error(); errText != lastWatchErr {
+			lastWatchErr = errText
+			appLogger().Warn("status watch failed; will retry", "retry_delay", delay, "err", err)
+		}
 		errMsg := describeError(err, a.trPeek)
 		c.Post(func() {
 			if ctx.Err() != nil {
@@ -607,10 +640,6 @@ func (a *app) watchLoop(ctx context.Context, c *ui.Context) {
 			a.daemonReachable.Set(false)
 			a.daemonError.Set(errMsg)
 		})
-		delay := a.watchRetryDelay
-		if delay <= 0 {
-			delay = 2 * time.Second
-		}
 		select {
 		case <-ctx.Done():
 			return
@@ -671,6 +700,7 @@ func (a *app) refreshAsyncWithFeedback(ctx context.Context, c *ui.Context, showF
 		if ctx.Err() != nil {
 			return
 		}
+		appLogger().Warn("status refresh failed; will retry on next update", "err", err)
 		errMsg := describeError(err, a.trPeek)
 		c.Post(func() {
 			if ctx.Err() != nil {
@@ -683,7 +713,11 @@ func (a *app) refreshAsyncWithFeedback(ctx context.Context, c *ui.Context, showF
 	}
 
 	var report model.ClientDiagnostics
-	hasReport := a.backend.Call(callCtx, client.MethodDiagnose, nil, &report) == nil
+	diagErr := a.backend.Call(callCtx, client.MethodDiagnose, nil, &report)
+	hasReport := diagErr == nil
+	if diagErr != nil && ctx.Err() == nil {
+		appLogger().Warn("diagnostics refresh failed; will retry on next update", "err", diagErr)
+	}
 	if hasReport && report.Status.State != "" {
 		status = report.Status
 	}
@@ -707,6 +741,9 @@ func (a *app) readDiagnosticsAsync(ctx context.Context, c *ui.Context, applyStat
 	defer cancel()
 	var report model.ClientDiagnostics
 	if err := a.backend.Call(callCtx, client.MethodDiagnose, nil, &report); err != nil {
+		if ctx.Err() == nil {
+			appLogger().Warn("background diagnostics refresh failed; will retry on next update", "err", err)
+		}
 		return
 	}
 	if ctx.Err() != nil {
@@ -725,6 +762,15 @@ func (a *app) readDiagnosticsAsync(ctx context.Context, c *ui.Context, applyStat
 
 // applyStatus updates UI signals from a daemon status snapshot on the main thread.
 func (a *app) applyStatus(st model.ClientStatus) {
+	prev := a.status.Peek()
+	if prev.State != st.State || prev.Path != st.Path || prev.LocalNetworkWaiting != st.LocalNetworkWaiting {
+		appLogger().Info("connection state changed",
+			"from_state", string(prev.State),
+			"to_state", string(st.State),
+			"path", st.Path,
+			"local_network_waiting", st.LocalNetworkWaiting,
+		)
+	}
 	a.status.Set(st)
 	a.statusLoaded.Set(true)
 	a.daemonReachable.Set(true)
@@ -766,6 +812,7 @@ func (a *app) runCommand(c *ui.Context, method string) {
 	a.busy.Set(true)
 	a.lastAction.Set(method)
 	a.daemonError.Set("")
+	appLogger().Info("daemon command started", "method", method)
 	ctx := a.baseContext()
 
 	go func() {
@@ -775,6 +822,7 @@ func (a *app) runCommand(c *ui.Context, method string) {
 			return
 		}
 		if err != nil {
+			appLogger().Error("daemon command failed", "method", method, "err", err)
 			errMsg := describeError(err, a.trPeek)
 			c.Post(func() {
 				if ctx.Err() != nil {
@@ -785,6 +833,7 @@ func (a *app) runCommand(c *ui.Context, method string) {
 			})
 			return
 		}
+		appLogger().Info("daemon command succeeded", "method", method, "state", string(status.State), "path", status.Path)
 		c.Post(func() {
 			if ctx.Err() != nil {
 				return
@@ -833,7 +882,9 @@ func (a *app) openLogin(c *ui.Context, clearFields bool) {
 	if a.authFlow.hasPending() {
 		ctx := a.baseContext()
 		go func() {
-			_ = a.authFlow.cancel(ctx, a.backend)
+			if err := a.authFlow.cancel(ctx, a.backend); err != nil {
+				appLogger().Warn("cancel pending authorization flow failed", "err", err)
+			}
 		}()
 	}
 }
@@ -909,6 +960,7 @@ func (a *app) submitLogin(c *ui.Context) {
 	a.busy.Set(true)
 	a.loginMessage.Set("")
 	a.lastAction.Set(client.MethodAuthorizeNative)
+	appLogger().Info("login submitted", "pending_flow", a.authFlow.hasPending(), "trust_device", input.TrustDevice)
 	ctx := a.baseContext()
 
 	go func() {
@@ -918,6 +970,7 @@ func (a *app) submitLogin(c *ui.Context) {
 		}
 		if err != nil {
 			msg, needAccess, needOTP := classifyAuthFactor(err, a.trPeek)
+			appLogger().Warn("login failed", "need_access_code", needAccess, "need_twofa", needOTP, "err", err)
 			c.Post(func() {
 				if ctx.Err() != nil {
 					return
@@ -933,6 +986,7 @@ func (a *app) submitLogin(c *ui.Context) {
 			})
 			return
 		}
+		appLogger().Info("login succeeded")
 		c.Post(func() {
 			if ctx.Err() != nil {
 				return
@@ -963,7 +1017,9 @@ func (a *app) cancelLogin(c *ui.Context) {
 	if a.authFlow.hasPending() {
 		ctx := a.baseContext()
 		go func() {
-			_ = a.authFlow.cancel(ctx, a.backend)
+			if err := a.authFlow.cancel(ctx, a.backend); err != nil {
+				appLogger().Warn("cancel pending authorization flow failed", "err", err)
+			}
 		}()
 	}
 	if !a.loginRequired.Peek() && !needsLoginState(a.status.Peek().State) {
@@ -1183,7 +1239,9 @@ func (a *app) backToCredentials(c *ui.Context) {
 	if a.authFlow.hasPending() {
 		ctx := a.baseContext()
 		go func() {
-			_ = a.authFlow.cancel(ctx, a.backend)
+			if err := a.authFlow.cancel(ctx, a.backend); err != nil {
+				appLogger().Warn("cancel pending authorization flow failed", "err", err)
+			}
 		}()
 	}
 }
@@ -1191,8 +1249,10 @@ func (a *app) backToCredentials(c *ui.Context) {
 func (a *app) handleExternalAuthURI(rawURI string) {
 	fnID, reqID, ok := parseAuthorizationURI(rawURI)
 	if !ok {
+		appLogger().Warn("external auth deeplink parse failed", "uri", sanitizeLogURL(rawURI))
 		return
 	}
+	appLogger().Info("external auth deeplink received", "req_id", reqID)
 	a.showMainWindow()
 	a.postUI(func(c *ui.Context) {
 		a.fnID.Set(fnID)

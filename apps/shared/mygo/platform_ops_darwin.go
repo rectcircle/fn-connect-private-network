@@ -90,7 +90,9 @@ func (darwinPlatformOps) OpenLogsDir() error {
 		return err
 	}
 	dir := filepath.Join(home, "Library", "Logs", "FnCPN")
-	_ = os.MkdirAll(dir, 0o755)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		appLogger().Warn("create logs directory failed", "dir", dir, "err", err)
+	}
 	return exec.Command("/usr/bin/open", dir).Start()
 }
 
@@ -105,11 +107,13 @@ func (darwinPlatformOps) NotifyPrivilegedUnavailable(title, body string) {
 		if !mygo.NotificationsSupported() {
 			return
 		}
-		_ = mygo.NewNotification(mygo.NotificationOptions{
+		if err := mygo.NewNotification(mygo.NotificationOptions{
 			ID:    "fncpn.privileged.unavailable",
 			Title: title,
 			Body:  body,
-		}).Show()
+		}).Show(); err != nil {
+			appLogger().Warn("show privileged unavailable notification failed", "err", err)
+		}
 	}()
 }
 

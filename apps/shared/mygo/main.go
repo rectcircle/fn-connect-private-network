@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,7 +125,9 @@ func (h *mygoSettingsHost) Open() {
 		ui.View(h.a.settingsView),
 	))
 	if icon := loadEmbeddedAppIcon(); len(icon) > 0 {
-		_ = win.SetIcon(icon)
+		if err := win.SetIcon(icon); err != nil {
+			appLogger().Warn("set window icon failed", "window", "settings", "err", err)
+		}
 	}
 	h.mu.Lock()
 	h.win = win
@@ -197,15 +198,22 @@ func buildAppMenu(a *app) *mygo.Menu {
 
 func main() {
 	repoRoot := filepath.Join("..", "..", "..")
-	catalog, _ := loadLocalizationCatalog(repoRoot)
+	catalog, err := loadLocalizationCatalog(repoRoot)
+	if err != nil {
+		appLogger().Warn("localization catalog load failed; falling back to default strings", "err", err)
+	}
 	socketPath := defaultSocketPath()
 	launchBackground, launchAuthURIs := parseLaunchArgs(os.Args[1:])
 
 	if envLang := strings.TrimSpace(os.Getenv("FNCPN_LANG")); envLang != "" && strings.TrimSpace(os.Getenv("MYGO_LOCALE")) == "" {
-		_ = os.Setenv("MYGO_LOCALE", normalizeLocale(envLang))
+		if err := os.Setenv("MYGO_LOCALE", normalizeLocale(envLang)); err != nil {
+			appLogger().Warn("set MYGO_LOCALE failed", "err", err)
+		}
 	}
 	mygo.App.SetLanguages("zh-Hans", "en")
-	_ = mygo.App.RegisterURLScheme("fncpn")
+	if err := mygo.App.RegisterURLScheme("fncpn"); err != nil {
+		appLogger().Warn("register url scheme failed", "scheme", "fncpn", "err", err)
+	}
 
 	a := newApp(catalog, newIPCDaemonClient(socketPath))
 	a.setLocale(detectInitialLocale(mygo.App.Locale(), mygo.App.PreferredLanguages()...))
@@ -263,7 +271,7 @@ func main() {
 			onQuit:            a.quit,
 		})
 		if err != nil {
-			log.Printf("mygo tray init failed: %v", err)
+			appLogger().Error("mygo tray init failed", "err", err)
 		} else {
 			a.setTray(tray)
 		}
@@ -274,7 +282,9 @@ func main() {
 		}
 		win := mygo.NewWindow(mainWindowOptions(launchBackground, stateKey, ui.View(a.view)))
 		if icon := loadEmbeddedAppIcon(); len(icon) > 0 {
-			_ = win.SetIcon(icon)
+			if err := win.SetIcon(icon); err != nil {
+				appLogger().Warn("set window icon failed", "window", "main", "err", err)
+			}
 		}
 		host.setWindow(win)
 		if launchBackground {
@@ -294,12 +304,14 @@ func main() {
 			}
 		})
 
+		appLogger().Info("mygo app ready", "background", launchBackground, "locale", a.lang.Peek(), "launch_auth_uris", len(launchAuthURIs))
 		for _, uri := range launchAuthURIs {
 			a.handleExternalAuthURI(uri)
 		}
 	})
 
 	if err := mygo.App.Run(); err != nil {
-		log.Fatal(err)
+		appLogger().Error("mygo app run failed", "err", err)
+		os.Exit(1)
 	}
 }

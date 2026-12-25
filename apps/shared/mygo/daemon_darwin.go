@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -115,8 +116,12 @@ func (l *macOSDaemonLifecycle) StopIfStarted(ctx context.Context, backend daemon
 	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if backend != nil {
-		_ = backend.Call(stopCtx, client.MethodShutdown, nil, nil)
+		if err := backend.Call(stopCtx, client.MethodShutdown, nil, nil); err != nil {
+			appLogger().Warn("daemon shutdown rpc failed during stop", "err", err)
+		}
 	}
-	_ = exec.CommandContext(stopCtx, "/bin/launchctl", "bootout", l.serviceTarget()).Run()
+	if out, err := exec.CommandContext(stopCtx, "/bin/launchctl", "bootout", l.serviceTarget()).CombinedOutput(); err != nil {
+		appLogger().Warn("launchctl bootout failed during daemon stop", "target", l.serviceTarget(), "output", strings.TrimSpace(string(out)), "err", err)
+	}
 	return nil
 }
