@@ -24,4 +24,4 @@
 
 ---
 
-迁移期 parity 规则见 `docs/mygo-migration-guardrails.md`（仅 feat/mygo 迁移期有效，迁移合入后删除本行）。
+迁移期 parity 规则与 Bundle ID 兼容裁定见 `docs/adr/005-打包与-bundle-id-兼容裁定.md`（临时护栏文档已归档至 ADR）。
