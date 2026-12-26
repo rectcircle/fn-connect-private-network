@@ -415,11 +415,12 @@ func directControlRequest(request *http.Request, origin url.URL) *http.Request {
 	direct.Host = origin.Host
 	direct.Header.Del("Cookie")
 	// Browser-domain/Secure cookie selection already happened at the canonical
-	// origin. Adapt only the account token; relay/access-code cookies stay on WAN.
+	// origin. Forward the account token and access-code session cookie (fnOS
+	// local nginx safe_code_access enforces os-access-code on LAN/direct routes
+	// too); keep relay routing cookies (mode=relay) on WAN only.
 	for _, cookie := range request.Cookies() {
-		if cookie.Name == "fnos-token" {
+		if cookie.Name == "fnos-token" || cookie.Name == accessCodeCookieName {
 			direct.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
-			break
 		}
 	}
 	if direct.Header.Get("Origin") != "" {

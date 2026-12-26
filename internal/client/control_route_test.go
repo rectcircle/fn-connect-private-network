@@ -61,8 +61,13 @@ func TestControlRouteDirectRequestsKeepAuthenticationAndAvoidWAN(t *testing.T) {
 				if req.URL.Host != "192.168.71.2:5666" || req.URL.Scheme != "http" || req.Host != req.URL.Host {
 					t.Error("wrong direct destination")
 				}
-				if req.Header.Get("Cookie") != "fnos-token=cli-token" {
-					t.Error("direct route leaked routing/access-code cookies or dropped token")
+				tokenCookie, tokenErr := req.Cookie("fnos-token")
+				accessCookie, accessErr := req.Cookie(accessCodeCookieName)
+				if tokenErr != nil || tokenCookie.Value != "cli-token" || accessErr != nil || accessCookie.Value != "access-cookie" {
+					t.Errorf("direct route must forward fnos-token and os-access-code, got Cookie=%q", req.Header.Get("Cookie"))
+				}
+				if _, err := req.Cookie("mode"); err == nil {
+					t.Errorf("direct route leaked WAN relay cookie: %q", req.Header.Get("Cookie"))
 				}
 				if req.Header.Get("X-FnCPN-Client-Version") != version.Current {
 					t.Error("version header lost")
@@ -277,8 +282,13 @@ func TestControlRouteWebSocketUsesNASWithoutGateway(t *testing.T) {
 		if req.URL.Path != "/websocket" || req.URL.Query().Get("type") != "main" {
 			t.Error("wrong WebSocket path")
 		}
-		if req.Header.Get("Cookie") != "fnos-token=web-token" {
-			t.Error("wrong WebSocket credential adaptation")
+		tokenCookie, tokenErr := req.Cookie("fnos-token")
+		accessCookie, accessErr := req.Cookie(accessCodeCookieName)
+		if tokenErr != nil || tokenCookie.Value != "web-token" || accessErr != nil || accessCookie.Value != "private" {
+			t.Errorf("wrong WebSocket credential adaptation, got Cookie=%q", req.Header.Get("Cookie"))
+		}
+		if _, err := req.Cookie("mode"); err == nil {
+			t.Errorf("WebSocket direct route leaked WAN relay cookie: %q", req.Header.Get("Cookie"))
 		}
 		if req.Header.Get("Origin") != "http://"+req.Host {
 			t.Error("WebSocket Origin was not adapted")
@@ -426,5 +436,61 @@ func TestControlRoutePathSwitchDropsOldOrigin(t *testing.T) {
 	r.deactivate()
 	if endpoint, err := r.endpointFor(t.Context(), "other-nas"); endpoint != nil || err != nil {
 		t.Fatal("disconnected route remained active")
+	}
+}
+
+func TestControlRouteForwardsAccessCodeToLocalNASNginx(t *testing.T) {
+	// Simulate fnOS 1.2+ local nginx safe_code_access.conf enforcing os-access-code
+	// on direct LAN HTTP requests (e.g. http://192.168.71.2:5666/app/fncpn/version).
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if _, err := req.Cookie("mode"); err == nil {
+			t.Errorf("unexpected relay cookie on direct NAS request: %q", req.Header.Get("Cookie"))
+		}
+		accessCookie, err := req.Cookie(accessCodeCookieName)
+		if err != nil || accessCookie.Value != "valid-access-session" {
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set(accessCodeChallengeHead, "1")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html><form action=\"/access_code_verify\"></form></html>"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"serverVersion":"` + version.Current + `"}`))
+	}))
+	defer server.Close()
+
+	r := controlTestRouter(t)
+	origin, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlPin(r, model.ClientLocal, server.Client().Transport)
+	r.endpoint.origin = *origin
+
+	cookies := append(
+		nativeGatewayCookies("home-nas", "cli-token"),
+		Cookie{
+			Name:     accessCodeCookieName,
+			Value:    "valid-access-session",
+			Domain:   "home-nas.fnos.net",
+			Path:     "/",
+			Secure:   true,
+			HostOnly: true,
+		},
+	)
+	client, err := NewRemoteClient(
+		"https://home-nas.fnos.net/app/fncpn",
+		cookies,
+		&http.Client{Transport: r.transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("unexpected WAN fallback")
+		}))},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CheckVersion(t.Context()); err != nil {
+		t.Fatalf("LOCAL direct CheckVersion with os-access-code failed: %v", err)
 	}
 }

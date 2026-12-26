@@ -594,3 +594,54 @@ func TestCloudflareConnectingWarningIsPublishedBeforePreparationTimeout(t *testi
 		}
 	}
 }
+
+func TestCloudflareUnreadyWatchdogRestartsStuckProcess(t *testing.T) {
+	directory := t.TempDir()
+	record := filepath.Join(directory, "processes")
+	t.Setenv("FNCPN_CF_TEST_HELPER", "1")
+	t.Setenv("FNCPN_CF_TEST_UNREADY", "1")
+	t.Setenv("FNCPN_CF_TEST_RECORD", record)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(directory, "cloudflared")
+	if err = os.WriteFile(script, []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(executable, "'", "'\\''")+"' -test.run=^TestCloudflareProcessHelper$ -- \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	service, err := OpenService(t.TempDir(), testNetwork{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.cfUnreadyTimeout = 200 * time.Millisecond
+	service.cfPollInterval = 50 * time.Millisecond
+	device, _, err := service.RegisterDevice(t.Context(), "client", apiTestPublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.ActivateCloudflare(device.Device.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	service.cfResolver = cfTestResolver{}
+	go func() { defer close(done); service.RunCloudflare(ctx, script, 54790) }()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.After(6 * time.Second)
+	for {
+		data, readErr := os.ReadFile(record)
+		if readErr == nil {
+			lines := strings.Fields(string(data))
+			if len(lines) >= 2 && lines[0] != lines[1] {
+				return
+			}
+		}
+		select {
+		case <-deadline:
+			data, _ := os.ReadFile(record)
+			t.Fatalf("expected watchdog to terminate and restart stuck cloudflared; recorded pids=%q", strings.TrimSpace(string(data)))
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+}

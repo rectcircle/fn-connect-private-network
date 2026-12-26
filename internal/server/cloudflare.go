@@ -93,6 +93,15 @@ func (s *Service) RunCloudflare(ctx context.Context, executable string, originPo
 	var retryAt time.Time
 	backoff := time.Second
 	started := time.Time{}
+	unreadySince := time.Time{}
+	unreadyThreshold := s.cfUnreadyTimeout
+	if unreadyThreshold <= 0 {
+		unreadyThreshold = 3 * time.Minute
+	}
+	pollInterval := s.cfPollInterval
+	if pollInterval <= 0 {
+		pollInterval = time.Second
+	}
 	status := model.CloudflareStatus{State: "disabled"}
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
@@ -101,6 +110,7 @@ func (s *Service) RunCloudflare(ctx context.Context, executable string, originPo
 	var actualEdge, actualProtocol string
 	var diagnostic string
 	terminate := func() {
+		unreadySince = time.Time{}
 		if process != nil {
 			stop()
 			<-done
@@ -109,7 +119,7 @@ func (s *Service) RunCloudflare(ctx context.Context, executable string, originPo
 		}
 	}
 	defer func() { s.publishCloudflare(model.CloudflareStatus{State: "disabled"}); terminate() }()
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	for {
 		settings := s.cfRuntimeSettings()
@@ -223,6 +233,7 @@ func (s *Service) RunCloudflare(ctx context.Context, executable string, originPo
 				}
 				if err == nil {
 					started = time.Now()
+					unreadySince = time.Time{}
 					done = make(chan error, 1)
 					logMu.Lock()
 					locations = nil
@@ -349,13 +360,19 @@ func (s *Service) RunCloudflare(ctx context.Context, executable string, originPo
 					}
 				}
 				if err == nil {
+					unreadySince = time.Time{}
 					status.State = "ready"
 					status.RelayURL = endpoint
 					if time.Since(started) > 30*time.Second {
 						backoff = time.Second
 					}
-				} else if time.Since(started) < 30*time.Second {
-					status.State = "starting"
+				} else {
+					if unreadySince.IsZero() {
+						unreadySince = time.Now()
+					}
+					if time.Since(started) < 30*time.Second {
+						status.State = "starting"
+					}
 				}
 				logMu.Lock()
 				detail := diagnostic
@@ -371,7 +388,20 @@ func (s *Service) RunCloudflare(ctx context.Context, executable string, originPo
 					}
 					status.LastError = model.PublicError(model.WrapError(model.ErrorUnavailable, "NAS 尚未连通 Cloudflare", true, cause))
 				}
-				s.publishCloudflare(status)
+				if err != nil && !unreadySince.IsZero() && time.Since(unreadySince) >= unreadyThreshold {
+					unreadyFor := time.Since(unreadySince)
+					s.logger.Warn("cloudflared unready watchdog triggered; restarting",
+						"unready_for", unreadyFor.Round(time.Second).String(),
+						"error", model.SafeText(err.Error()),
+					)
+					status.State = "reconnecting"
+					s.publishCloudflare(status)
+					terminate()
+					retryAt = time.Now().Add(backoff)
+					backoff = min(backoff*2, 30*time.Second)
+				} else {
+					s.publishCloudflare(status)
+				}
 			}
 		}
 		select {
