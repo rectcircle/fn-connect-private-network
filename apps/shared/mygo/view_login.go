@@ -15,9 +15,30 @@ func (a *app) loginPanelView(c *ui.Context) {
 			return a.tr("登录 fnOS")
 		}).Style(styleLoginTitle)
 
-		// Inline danger banner for auth errors
+		// Inline danger banner for auth errors (with actionable web login link for TWO_FACTOR_SETUP_REQUIRED)
 		ui.Show(func() bool { return a.loginMessage.Get() != "" }, func() {
-			uiBanner(toneDanger, a.loginMessage)
+			ui.Show(func() bool { return a.twofaSetupURL.Get() != "" }, func() {
+				ui.Column().Style(styleBannerFor(toneDanger), s.Gap(spaceSM)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(spaceSM)).Children(func() {
+						ui.Text(toneGlyph(toneDanger)).Style(s.FontSize(12), s.TextColor(toneColor(toneDanger)))
+						ui.Text(a.loginMessage).Style(styleCaption)
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(spaceSM), s.Padding(0, 0, 0, 20)).Children(func() {
+						ui.Text(a.twofaSetupURL).Selectable().Style(styleMonoMuted)
+						uiLabeledIconButton(
+							iconExternalLink,
+							a.trFn("打开 fnOS 登录页"),
+							a.trFn("在浏览器中打开 fnOS 网页登录页"),
+							false,
+							nil,
+							func() { a.openTwofaSetupURL() },
+							styleNativeAccentOutlineBtn,
+						)
+					})
+				})
+			}, func() {
+				uiBanner(toneDanger, a.loginMessage)
+			})
 		})
 
 		// Credentials step (2-column grid: 104px label + 14px gap + input)

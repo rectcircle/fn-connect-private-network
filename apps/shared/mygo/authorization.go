@@ -108,6 +108,27 @@ func detectAccessCode(ctx context.Context, backend daemonClient, rawFNID string)
 	return status.Required, nil
 }
 
+// fnOSWebLoginURL builds the fnOS web login URL for guiding users to bind 2FA
+// when TWO_FACTOR_SETUP_REQUIRED is returned. It prefers the normalized FN
+// Connect ID (https://<fnid>.fnos.net/login), falling back to diagnostics.FNID
+// and finally diagnostics.NASAddress (http://<ip>:5666/login).
+func fnOSWebLoginURL(rawFNID string, diag model.ClientDiagnostics) string {
+	if normalized, err := client.NormalizeFNID(rawFNID); err == nil {
+		return "https://" + normalized + ".fnos.net/login"
+	}
+	if normalized, err := client.NormalizeFNID(diag.FNID); err == nil {
+		return "https://" + normalized + ".fnos.net/login"
+	}
+	ip := strings.TrimSpace(diag.NASAddress)
+	if ip != "" {
+		if strings.Contains(ip, ":") {
+			return "http://[" + ip + "]:5666/login"
+		}
+		return "http://" + ip + ":5666/login"
+	}
+	return ""
+}
+
 // classifyAuthFactor mirrors apps/macos/FnCPNApp.swift loginFailureMessage and
 // showLoginChallenge, mapping daemon RemoteCode and ErrorCode to localized UI
 // hints and challenge-step transitions.

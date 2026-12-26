@@ -516,3 +516,156 @@ func TestF4LoginUIAlignsWithLegacyAccessCodeFlow(t *testing.T) {
 	}
 	assertCleanTester(t, tt)
 }
+
+func TestFnOSWebLoginURL(t *testing.T) {
+	fnosURL := func(id string) string { return "https://" + id + ".fnos.net/login" }
+	lanURL := func(host string) string { return "http://" + host + ":5666/login" }
+	cases := []struct {
+		name    string
+		rawFNID string
+		diag    model.ClientDiagnostics
+		want    string
+	}{
+		{
+			name:    "bare fnid",
+			rawFNID: "rectcircle-mi-nuc",
+			want:    fnosURL("rectcircle-mi-nuc"),
+		},
+		{
+			name:    "url and mixed case fnid",
+			rawFNID: "https://" + "RectCircle-Mi-NUC" + ".fnos.net/",
+			want:    fnosURL("rectcircle-mi-nuc"),
+		},
+		{
+			name:    "prefers input fnid over diagnostics",
+			rawFNID: "new-nas",
+			diag:    model.ClientDiagnostics{FNID: "old-nas", NASAddress: "192.168.1.10"},
+			want:    fnosURL("new-nas"),
+		},
+		{
+			name:    "fallback to diagnostics fnid",
+			rawFNID: "",
+			diag:    model.ClientDiagnostics{FNID: "home-nas", NASAddress: "192.168.1.10"},
+			want:    fnosURL("home-nas"),
+		},
+		{
+			name:    "fallback to diagnostics ipv4",
+			rawFNID: "",
+			diag:    model.ClientDiagnostics{NASAddress: "192.168.1.10"},
+			want:    lanURL("192.168.1.10"),
+		},
+		{
+			name:    "fallback to diagnostics ipv6",
+			rawFNID: "",
+			diag:    model.ClientDiagnostics{NASAddress: "fd00::1"},
+			want:    lanURL("[fd00::1]"),
+		},
+		{
+			name: "empty",
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fnOSWebLoginURL(tc.rawFNID, tc.diag); got != tc.want {
+				t.Fatalf("fnOSWebLoginURL(%q, %+v) = %q, want %q", tc.rawFNID, tc.diag, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTwoFactorSetupRequiredGuidanceLink guards the TWO_FACTOR_SETUP_REQUIRED
+// actionable guidance link and verifies other error branches keep their semantics.
+func TestTwoFactorSetupRequiredGuidanceLink(t *testing.T) {
+	catalog, err := loadEmbeddedCatalog()
+	if err != nil {
+		t.Fatalf("loadEmbeddedCatalog: %v", err)
+	}
+	var currentErr error
+	errSetup := model.NewError(model.ErrorFailedPrecondition, "2fa setup required", false)
+	errSetup.RemoteCode = "TWO_FACTOR_SETUP_REQUIRED"
+	currentErr = errSetup
+
+	daemon := newFakeDaemon(model.ClientStatus{State: model.ClientUnconfigured})
+	daemon.authHandler = func(in client.NativeAuthorization) error {
+		return currentErr
+	}
+	ops := &fakePlatformOps{}
+
+	a := newApp(catalog, daemon)
+	a.setPlatformOps(ops)
+	a.setLocale("zh-Hans")
+	a.watchRetryDelay = 15 * time.Millisecond
+	tt := ui.NewTester(a.view, mainWindowWidth, mainWindowHeight)
+	defer func() {
+		a.stop()
+		tt.Close()
+	}()
+
+	waitUntil(t, tt, "login opened", func() bool { return a.showLogin.Peek() })
+	a.fnID.Set("rectcircle-mi-nuc")
+	a.username.Set("alice")
+	a.password.Set("secret-pass")
+	tt.Frame()
+
+	if err := tt.Click("登录并连接"); err != nil {
+		t.Fatalf("click login: %v", err)
+	}
+	wantURL := "https://" + "rectcircle-mi-nuc" + ".fnos.net/login"
+	waitUntil(t, tt, "2fa setup guidance link shown", func() bool {
+		return !a.busy.Peek() &&
+			a.twofaSetupURL.Peek() == wantURL &&
+			tt.HasText(wantURL) &&
+			tt.HasText("打开 fnOS 登录页")
+	})
+
+	if err := tt.Click("打开 fnOS 登录页"); err != nil {
+		t.Fatalf("click open fnOS login page: %v", err)
+	}
+	ops.mu.Lock()
+	opened := append([]string(nil), ops.openedURLs...)
+	ops.mu.Unlock()
+	if len(opened) != 1 || opened[0] != wantURL {
+		t.Fatalf("expected OpenURL(%q), got %v", wantURL, opened)
+	}
+
+	// Verify English localization renders translated guidance and action button.
+	a.setLocale("en")
+	tt.Frame()
+	if !tt.HasText("Open fnOS sign-in page") {
+		t.Fatalf("expected English guidance button label 'Open fnOS sign-in page'")
+	}
+	a.setLocale("zh-Hans")
+	tt.Frame()
+
+	// Other error branch (ErrorAuthRequired) must clear guidance link and keep its own semantics.
+	currentErr = model.NewError(model.ErrorAuthRequired, "invalid credentials", false)
+	currentErr.(*model.Error).Operation = "native_session.authenticate"
+	if err := tt.Click("登录并连接"); err != nil {
+		t.Fatalf("click login for auth error: %v", err)
+	}
+	waitUntil(t, tt, "auth error clears setup link", func() bool {
+		return !a.busy.Peek() && tt.HasText("用户名或密码无效，请重试")
+	})
+	if a.twofaSetupURL.Peek() != "" {
+		t.Fatalf("expected twofaSetupURL cleared on non-setup error, got %q", a.twofaSetupURL.Peek())
+	}
+	if tt.HasText("打开 fnOS 登录页") {
+		t.Fatalf("guidance link must not appear on non-TWO_FACTOR_SETUP_REQUIRED error")
+	}
+
+	// TWO_FACTOR_REQUIRED must still enter OTP step without guidance link.
+	errOTP := model.NewError(model.ErrorFailedPrecondition, "otp required", false)
+	errOTP.RemoteCode = "TWO_FACTOR_REQUIRED"
+	currentErr = errOTP
+	if err := tt.Click("登录并连接"); err != nil {
+		t.Fatalf("click login for otp challenge: %v", err)
+	}
+	waitUntil(t, tt, "otp challenge entered", func() bool {
+		return !a.busy.Peek() && a.needTwofa.Peek() && tt.HasText("该账号需要两步验证，请输入 OTP")
+	})
+	if a.twofaSetupURL.Peek() != "" || tt.HasText("打开 fnOS 登录页") {
+		t.Fatalf("TWO_FACTOR_REQUIRED must not render setup guidance link")
+	}
+	assertCleanTester(t, tt)
+}

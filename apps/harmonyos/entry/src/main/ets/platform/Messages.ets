@@ -853,6 +853,8 @@ const english: Record<string, string> = {
   "降级运行": "Degraded",
   "Cloudflare WSS/WG": "Cloudflare WSS/WG",
   "已复制": "Copied",
-  "已刷新": "Refreshed"
+  "已刷新": "Refreshed",
+  "打开 fnOS 登录页": "Open fnOS sign-in page",
+  "在浏览器中打开 fnOS 网页登录页": "Open the fnOS web sign-in page in your browser"
 };
 export function tr(text: string): string { return i18n.System.getSystemLanguage().startsWith('zh') ? text : (english[text] ?? text); }

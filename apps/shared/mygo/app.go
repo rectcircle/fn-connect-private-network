@@ -80,6 +80,7 @@ type app struct {
 	needAccessCode      *ui.Signal[bool]
 	needTwofa           *ui.Signal[bool]
 	loginMessage        *ui.Signal[string]
+	twofaSetupURL       *ui.Signal[string]
 	detectingAccessCode *ui.Signal[bool]
 	loginFocus          *ui.Signal[string]
 }
@@ -125,6 +126,7 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 		needAccessCode:      ui.NewSignal(false),
 		needTwofa:           ui.NewSignal(false),
 		loginMessage:        ui.NewSignal(""),
+		twofaSetupURL:       ui.NewSignal(""),
 		detectingAccessCode: ui.NewSignal(false),
 		loginFocus:          ui.NewSignal(""),
 	}
@@ -890,6 +892,7 @@ func (a *app) openLogin(c *ui.Context, clearFields bool) {
 	a.needTwofa.Set(false)
 	a.accessCodeProbedFNID = ""
 	a.loginMessage.Set("")
+	a.twofaSetupURL.Set("")
 
 	// Mirror legacy FnCPNApp.swift presentLogin: if the last daemon error for
 	// this saved NAS was an ACCESS_CODE_* challenge, reveal the field right away.
@@ -1031,6 +1034,7 @@ func (a *app) resetAccessCodeProbeState() {
 	a.needAccessCode.Set(false)
 	a.needTwofa.Set(false)
 	a.loginMessage.Set("")
+	a.twofaSetupURL.Set("")
 	if a.authFlow.hasPending() {
 		ctx := a.baseContext()
 		go func() {
@@ -1054,18 +1058,22 @@ func (a *app) submitLogin(c *ui.Context) {
 		TrustDevice: a.trustDevice.Peek(),
 	}
 	if input.FNID == "" {
+		a.twofaSetupURL.Set("")
 		a.loginMessage.Set(a.trPeek("请输入 FN Connect ID、用户名和密码。"))
 		return
 	}
 	if !a.authFlow.hasPending() && (input.Username == "" || input.Password == "") {
+		a.twofaSetupURL.Set("")
 		a.loginMessage.Set(a.trPeek("请输入 FN Connect ID、用户名和密码。"))
 		return
 	}
 	if a.needAccessCode.Peek() && input.AccessCode == "" {
+		a.twofaSetupURL.Set("")
 		a.loginMessage.Set(a.trPeek("请输入 fnOS 访问码"))
 		return
 	}
 	if a.needTwofa.Peek() && input.TwofaCode == "" {
+		a.twofaSetupURL.Set("")
 		a.loginMessage.Set(a.trPeek("请输入 OTP"))
 		return
 	}
@@ -1075,6 +1083,7 @@ func (a *app) submitLogin(c *ui.Context) {
 	// (aligned with legacy apps/macos/FnCPNApp.swift submitLogin/operationFinished).
 	a.busy.Set(true)
 	a.loginMessage.Set("")
+	a.twofaSetupURL.Set("")
 	a.lastAction.Set(client.MethodAuthorizeNative)
 	appLogger().Info("login submitted", "pending_flow", a.authFlow.hasPending(), "trust_device", input.TrustDevice)
 	ctx := a.baseContext()
@@ -1116,7 +1125,9 @@ func (a *app) submitLogin(c *ui.Context) {
 					a.accessCode.Set("")
 					a.needTwofa.Set(false)
 					a.twofaCode.Set("")
+					a.twofaSetupURL.Set(fnOSWebLoginURL(input.FNID, a.diagnostics.Peek()))
 				default:
+					a.twofaSetupURL.Set("")
 					if needAccess {
 						a.needAccessCode.Set(true)
 						a.loginFocus.Set("accessCode")
@@ -1146,6 +1157,7 @@ func (a *app) submitLogin(c *ui.Context) {
 			a.twofaCode.Set("")
 			a.trustDevice.Set(false)
 			a.loginMessage.Set("")
+			a.twofaSetupURL.Set("")
 			a.showLogin.Set(false)
 		})
 		a.refreshAsync(ctx, c)
@@ -1160,6 +1172,7 @@ func (a *app) cancelLogin(c *ui.Context) {
 	a.needTwofa.Set(false)
 	a.accessCodeProbedFNID = ""
 	a.loginMessage.Set("")
+	a.twofaSetupURL.Set("")
 	a.password.Set("")
 	a.accessCode.Set("")
 	a.twofaCode.Set("")
@@ -1387,6 +1400,7 @@ func (a *app) backToCredentials(c *ui.Context) {
 	a.twofaCode.Set("")
 	a.trustDevice.Set(false)
 	a.loginMessage.Set("")
+	a.twofaSetupURL.Set("")
 	a.loginFocus.Set("password")
 	if a.authFlow.hasPending() {
 		ctx := a.baseContext()
@@ -1458,6 +1472,14 @@ func (a *app) openNASInBrowser() {
 	target := "http://" + ip + ":5666"
 	if strings.Contains(ip, ":") {
 		target = "http://[" + ip + "]:5666"
+	}
+	a.openExternalURL(target)
+}
+
+func (a *app) openTwofaSetupURL() {
+	target := strings.TrimSpace(a.twofaSetupURL.Peek())
+	if target == "" {
+		return
 	}
 	a.openExternalURL(target)
 }
