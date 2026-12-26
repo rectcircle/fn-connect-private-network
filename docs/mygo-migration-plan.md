@@ -118,7 +118,7 @@ Phase 0 验证的是技术可行性；本阶段把 MyGo 桌面 UI 从"能跑通�
 
 按「收益最高、风险可控」顺序逐端替换并单独验收（2026-12-26 Owner 裁定调整为 **macOS 优先**——本机可实机验收；Windows 顺延）：
 
-1. **macOS 优先**：替换 `apps/macos` Swift/AppKit 默认 UI，验证 PKG 安装/覆盖升级、Homebrew Cask 流程与 Apple Silicon / Intel 双架构实机验收；
+1. **macOS 优先**：替换 `apps/macos` Swift/AppKit 默认 UI，验证 PKG 安装/覆盖升级、Homebrew Cask 流程与 Apple Silicon / Intel 双架构实机验收。**✅ 已完成（2026-12-26 Owner 实机验收全部通过）**：PKG 打包链路默认 MyGo、Bundle ID 参数化（ADR-005）、SMAppService 自启对齐、覆盖升级与卸载重装验证通过；Intel 真机与 Cask 真实发布留 Release 时验证；
 2. **Windows 跟进**：替换 `apps/windows` C++ Win32 UI，保留现有 MSI 升级维护协议、Named Pipe 权限校验与历史版本兼容测试（需 Windows 真机/CI 环境）。
 
 ### Phase 3：Linux 与移动端决策落地
