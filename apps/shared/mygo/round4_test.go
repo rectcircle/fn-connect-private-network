@@ -351,6 +351,10 @@ func TestRound4cDiagExpandedHeightAndToggleStability(t *testing.T) {
 	if collapsedH < 80 || collapsedH > 90 {
 		t.Fatalf("collapsed diagnostics box height = %d (top=%d bot=%d), want ~84", collapsedH, cTop, cBot)
 	}
+	// Collapsed state must leave a clear visual gap above the footer (only expanded state fills to footer).
+	if collapsedGap := int(footerCollapsed.Y) - cBot; collapsedGap < 80 {
+		t.Fatalf("collapsed diagnostics box gap above footer = %dpx (bot=%d footerY=%.1f), want >= 80px", collapsedGap, cBot, footerCollapsed.Y)
+	}
 
 	// Expand diagnostics details.
 	if err := tt.Click("诊断详情"); err != nil {
@@ -422,6 +426,14 @@ func TestRound4cDiagExpandedHeightAndToggleStability(t *testing.T) {
 	restoredH := rBot - rTop + 1
 	if restoredH < 80 || restoredH > 90 {
 		t.Fatalf("restored collapsed diagnostics box height = %d, want ~84", restoredH)
+	}
+	if restoredGap := int(footerCollapsed.Y) - rBot; restoredGap < 80 {
+		t.Fatalf("restored collapsed diagnostics box gap above footer = %dpx, want >= 80px", restoredGap)
+	}
+	// Guardrail: fixed-size main window must not reuse legacy "main" StateKey
+	// (which could restore stale 520x500 bounds from window-state.json and crush the collapsed gap).
+	if mainWindowStateKey == "main" || mainWindowStateKey != "main-480x620" {
+		t.Fatalf("mainWindowStateKey = %q, want dimension-versioned key \"main-480x620\"", mainWindowStateKey)
 	}
 	assertCleanTester(t, tt)
 }

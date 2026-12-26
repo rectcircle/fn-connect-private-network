@@ -62,6 +62,7 @@ func brandingIconPath(repoRoot string) string {
 const (
 	mainWindowWidth         = 480
 	mainWindowHeight        = 620
+	mainWindowStateKey      = "main-480x620"
 	settingsWindowWidth     = 860
 	settingsWindowHeight    = 640
 	settingsWindowMinWidth  = 780
@@ -276,7 +277,7 @@ func main() {
 			a.setTray(tray)
 		}
 
-		stateKey := "main"
+		stateKey := mainWindowStateKey
 		if os.Getenv("FNCPN_CLIENT_SOCKET") != "" {
 			stateKey = ""
 		}

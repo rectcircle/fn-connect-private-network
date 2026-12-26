@@ -336,6 +336,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 				ui.ScrollView().Style(
 					styleNativeDiagBox,
 					s.Height(84),
+					s.Shrink(0),
 				).Children(func() {
 					ui.Show(func() bool {
 						return diagnosticsHasError(effectiveDiagnostics(a.diagnostics.Get(), a.status.Get()), a.daemonError.Get())
