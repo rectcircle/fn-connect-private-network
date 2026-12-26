@@ -8,7 +8,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -507,17 +509,31 @@ func (s *stubRuntime) Retry(context.Context) error  { return nil }
 func (s *stubRuntime) Logout(context.Context) error { return nil }
 func (s *stubRuntime) Forget(context.Context) error { return nil }
 
-func TestRealUnixSocketIPCRoundtrip(t *testing.T) {
-	socketPath := fmt.Sprintf("/tmp/fncpn-mygo-ipc-%d.sock", os.Getpid())
+var testIPCSeq atomic.Uint64
+
+func testIPCEndpoint(t *testing.T, name string) string {
+	t.Helper()
+	seq := testIPCSeq.Add(1)
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf(`\\.\pipe\fncpn-mygo-%s-%d-%d`, name, os.Getpid(), seq)
+	}
+	socketPath := fmt.Sprintf("/tmp/fncpn-mygo-%s-%d-%d.sock", name, os.Getpid(), seq)
 	_ = os.Remove(socketPath)
 	t.Cleanup(func() { _ = os.Remove(socketPath) })
+	return socketPath
+}
+
+func TestRealUnixSocketIPCRoundtrip(t *testing.T) {
+	socketPath := testIPCEndpoint(t, "ipc")
 	rt := &stubRuntime{status: model.ClientStatus{State: model.ClientPaused}}
 	svc := client.NewWithRuntime(rt)
 
+	ready := make(chan struct{})
 	srv := &ipc.Server{
 		SocketPath: socketPath,
 		Mode:       0o600,
 		Handler:    svc,
+		OnReady:    func() { close(ready) },
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -527,13 +543,12 @@ func TestRealUnixSocketIPCRoundtrip(t *testing.T) {
 		errCh <- srv.Serve(ctx)
 	}()
 
-	// Wait for socket file to appear
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(socketPath); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-ready:
+	case err := <-errCh:
+		t.Fatalf("ipc server exited before ready: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for ipc server ready")
 	}
 
 	c := newIPCDaemonClient(socketPath)
@@ -1188,9 +1203,7 @@ func (f testIPCHandler) Handle(ctx context.Context, req ipc.Request) ipc.Respons
 }
 
 func TestWatchReconnectAndDiagnoseReconcile(t *testing.T) {
-	socketPath := fmt.Sprintf("/tmp/fncpn-mygo-reconnect-%d.sock", os.Getpid())
-	_ = os.Remove(socketPath)
-	t.Cleanup(func() { _ = os.Remove(socketPath) })
+	socketPath := testIPCEndpoint(t, "reconnect")
 
 	type daemonState struct {
 		mu                  sync.Mutex
@@ -1267,18 +1280,18 @@ func TestWatchReconnectAndDiagnoseReconcile(t *testing.T) {
 				}
 			}),
 		}
+		ready := make(chan struct{})
+		srv.OnReady = func() { close(ready) }
 		srvCtx, srvCancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			_ = srv.Serve(srvCtx)
 		}()
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(socketPath); err == nil {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ready:
+		case <-done:
+		case <-time.After(3 * time.Second):
 		}
 		return func() {
 			srvCancel()

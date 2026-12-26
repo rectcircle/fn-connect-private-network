@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('all', 'arm64', 'x64')][string]$Architecture = 'all',
+    [ValidateSet('mygo', 'native')][string]$Ui = 'mygo',
     [string]$OutputRoot = 'dist/windows-native'
 )
 
@@ -47,6 +48,7 @@ $wintunRoot = Join-Path $projectRoot '.dev/dependencies/wintun/0.14.1'
 $wintunLicense = Join-Path $wintunRoot 'LICENSE.txt'
 $webView2Bootstrapper = Join-Path $projectRoot '.dev/dependencies/webview2/MicrosoftEdgeWebView2Setup.exe'
 $nativeUiSource = Join-Path $projectRoot 'apps/windows'
+$mygoUiSource = Join-Path $projectRoot 'apps/shared/mygo'
 $nativeUiSdkProject = Join-Path $nativeUiSource 'WebView2SDK.csproj'
 $nativeUiNuget = Join-Path $projectRoot '.dev/native-ui-nuget'
 $nativeUiSdkRoot = Join-Path $nativeUiNuget 'microsoft.web.webview2/1.0.4258.31'
@@ -111,18 +113,164 @@ function Assert-WindowsDpiAwarenessManifest([string]$ManifestPath) {
     Write-Host '[windows-build] Native UI manifest PerMonitorV2 DPI awareness validated'
 }
 
-function Find-WindowsManifestTool {
+function Find-WindowsSdkTool([string]$ToolName) {
     $kitsRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
     $toolArchitecture = if ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -eq [Runtime.InteropServices.Architecture]::Arm64) { 'arm64' } else { 'x64' }
     $candidates = foreach ($kit in Get-ChildItem -LiteralPath $kitsRoot -Directory -ErrorAction SilentlyContinue) {
-        $version = $null
-        if (-not [version]::TryParse($kit.Name, [ref]$version)) { continue }
-        $path = Join-Path $kit.FullName "$toolArchitecture/mt.exe"
-        if (Test-Path -LiteralPath $path -PathType Leaf) { [pscustomobject]@{ Version = $version; Path = $path } }
+        $kitVersion = $null
+        if (-not [version]::TryParse($kit.Name, [ref]$kitVersion)) { continue }
+        $path = Join-Path $kit.FullName "$toolArchitecture/$ToolName"
+        if (Test-Path -LiteralPath $path -PathType Leaf) { [pscustomobject]@{ Version = $kitVersion; Path = $path } }
     }
     $selected = $candidates | Sort-Object Version -Descending | Select-Object -First 1
-    if ($null -eq $selected) { throw "Windows SDK mt.exe ($toolArchitecture) is required to verify the published application manifest" }
+    if ($null -eq $selected) { throw "Windows SDK $ToolName ($toolArchitecture) is required for Windows UI packaging" }
     return $selected.Path
+}
+
+function Find-WindowsManifestTool {
+    return Find-WindowsSdkTool 'mt.exe'
+}
+
+function Embed-WindowsResFile([string]$ExecutablePath, [string]$ResFilePath) {
+    if (-not ('FnCPNResEmbedder' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class FnCPNResEmbedder {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr BeginUpdateResourceW(string pFileName, bool bDeleteExistingResources);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool UpdateResourceW(IntPtr hUpdate, IntPtr lpType, IntPtr lpName, ushort wLanguage, byte[] lpData, uint cbData);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool EndUpdateResourceW(IntPtr hUpdate, bool fDiscard);
+
+    private static void ReadIdOrString(byte[] buf, ref int pos, out IntPtr ptr, out IntPtr alloc) {
+        ushort first = BitConverter.ToUInt16(buf, pos);
+        if (first == 0xFFFF) {
+            ushort id = BitConverter.ToUInt16(buf, pos + 2);
+            pos += 4;
+            ptr = new IntPtr(id);
+            alloc = IntPtr.Zero;
+        } else {
+            int start = pos;
+            while (BitConverter.ToUInt16(buf, pos) != 0) { pos += 2; }
+            string s = Encoding.Unicode.GetString(buf, start, pos - start);
+            pos += 2;
+            alloc = Marshal.StringToHGlobalUni(s);
+            ptr = alloc;
+        }
+    }
+
+    public static void Embed(string exePath, string resPath) {
+        byte[] buf = File.ReadAllBytes(resPath);
+        IntPtr hUpdate = BeginUpdateResourceW(exePath, false);
+        if (hUpdate == IntPtr.Zero) {
+            throw new InvalidOperationException("BeginUpdateResourceW failed: " + Marshal.GetLastWin32Error());
+        }
+        bool ok = false;
+        try {
+            int pos = 0;
+            while (pos + 8 <= buf.Length) {
+                int recordStart = pos;
+                uint dataSize = BitConverter.ToUInt32(buf, pos);
+                uint headerSize = BitConverter.ToUInt32(buf, pos + 4);
+                pos += 8;
+                IntPtr typePtr, typeAlloc, namePtr, nameAlloc;
+                ReadIdOrString(buf, ref pos, out typePtr, out typeAlloc);
+                ReadIdOrString(buf, ref pos, out namePtr, out nameAlloc);
+                try {
+                    pos = (pos + 3) & ~3;
+                    ushort langId = BitConverter.ToUInt16(buf, pos + 6);
+                    int dataOffset = recordStart + (int)headerSize;
+                    if (dataSize > 0) {
+                        byte[] data = new byte[dataSize];
+                        Array.Copy(buf, dataOffset, data, 0, (int)dataSize);
+                        if (!UpdateResourceW(hUpdate, typePtr, namePtr, langId, data, dataSize)) {
+                            throw new InvalidOperationException("UpdateResourceW failed: " + Marshal.GetLastWin32Error());
+                        }
+                    }
+                    pos = (dataOffset + (int)dataSize + 3) & ~3;
+                } finally {
+                    if (typeAlloc != IntPtr.Zero) Marshal.FreeHGlobal(typeAlloc);
+                    if (nameAlloc != IntPtr.Zero) Marshal.FreeHGlobal(nameAlloc);
+                }
+            }
+            if (!EndUpdateResourceW(hUpdate, false)) {
+                throw new InvalidOperationException("EndUpdateResourceW failed: " + Marshal.GetLastWin32Error());
+            }
+            ok = true;
+        } finally {
+            if (!ok) EndUpdateResourceW(hUpdate, true);
+        }
+    }
+}
+'@
+    }
+    [FnCPNResEmbedder]::Embed($ExecutablePath, $ResFilePath)
+}
+
+function Build-MyGoWindowsUI([string]$Architecture, [string]$GoArch, [string]$StageDir, [string]$OutputExecutable) {
+    $rcTool = Find-WindowsSdkTool 'rc.exe'
+    $iconPath = (Join-Path $projectRoot 'assets/branding/AppIcon.ico') -replace '\\', '/'
+    $manifestPath = (Join-Path $nativeUiSource 'app.manifest') -replace '\\', '/'
+    $numericParts = @($installerVersion.Split('.'))
+    while ($numericParts.Count -lt 3) { $numericParts += '0' }
+    $versionResource = ($numericParts[0..2] -join ',')
+    $rcPath = Join-Path $StageDir "FnCPN-$Architecture.rc"
+    $resPath = Join-Path $StageDir "FnCPN-$Architecture.res"
+    $rcContent = @"
+#define IDI_APP 1
+IDI_APP ICON "$iconPath"
+1 24 "$manifestPath"
+
+1 VERSIONINFO
+ FILEVERSION $versionResource,0
+ PRODUCTVERSION $versionResource,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "FnCPN\0"
+      VALUE "Comments", "Source: $sourceRevision\0"
+      VALUE "FileDescription", "FnCPN Windows Client\0"
+      VALUE "FileVersion", "$version\0"
+      VALUE "InternalName", "FnCPN\0"
+      VALUE "OriginalFilename", "FnCPN.UI.exe\0"
+      VALUE "ProductName", "FnCPN\0"
+      VALUE "ProductVersion", "$version\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
+"@
+    [IO.File]::WriteAllText($rcPath, $rcContent, [Text.UTF8Encoding]::new($false))
+    $previous = @{}
+    foreach ($key in @('GOOS', 'GOARCH', 'CGO_ENABLED')) { $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+    Push-Location $mygoUiSource
+    try {
+        Invoke-Checked $rcTool @('/nologo', '/fo', $resPath, $rcPath)
+        $env:GOOS = 'windows'; $env:GOARCH = $GoArch; $env:CGO_ENABLED = '0'
+        Invoke-Checked 'go' @('build', '-trimpath', '-ldflags', '-H windowsgui -s -w', '-o', $OutputExecutable, '.')
+        Embed-WindowsResFile -ExecutablePath $OutputExecutable -ResFilePath $resPath
+    }
+    finally {
+        Pop-Location
+        foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process') }
+    }
 }
 
 function Assert-PeArchitecture([string]$Path, [uint16]$ExpectedMachine) {
@@ -561,9 +709,11 @@ if (-not (Test-Path -LiteralPath $webView2Bootstrapper -PathType Leaf)) { throw 
 $appManifest = Join-Path $nativeUiSource 'app.manifest'
 Assert-WindowsDpiAwarenessManifest $appManifest
 $manifestTool = Find-WindowsManifestTool
-$null = New-Item -ItemType Directory -Force -Path $nativeUiNuget
-Invoke-Checked 'dotnet' @('restore', $nativeUiSdkProject, "-p:RestorePackagesPath=$nativeUiNuget")
-if (-not (Test-Path -LiteralPath (Join-Path $nativeUiSdkRoot 'build/native/include/WebView2.h') -PathType Leaf)) { throw 'Restored WebView2 native SDK is incomplete' }
+if ($Ui -eq 'native') {
+    $null = New-Item -ItemType Directory -Force -Path $nativeUiNuget
+    Invoke-Checked 'dotnet' @('restore', $nativeUiSdkProject, "-p:RestorePackagesPath=$nativeUiNuget")
+    if (-not (Test-Path -LiteralPath (Join-Path $nativeUiSdkRoot 'build/native/include/WebView2.h') -PathType Leaf)) { throw 'Restored WebView2 native SDK is incomplete' }
+}
 $webView2Signature = Get-AuthenticodeSignature -LiteralPath $webView2Bootstrapper
 if ($webView2Signature.Status -ne 'Valid' -or $webView2Signature.SignerCertificate.Subject -notlike '*Microsoft Corporation*') { throw "WebView2 Bootstrapper Authenticode 签名无效：$($webView2Signature.Status)" }
 
@@ -592,23 +742,31 @@ foreach ($architecture in $architectures) {
 
     $uiOutput = Join-Path $payload 'ui'
     $null = New-Item -ItemType Directory -Force -Path $uiOutput
-    $nativeBuild = Join-Path $projectRoot ".dev/windows-ui-$architecture"
-    $cmakeArch = if ($architecture -eq 'arm64') { 'ARM64' } else { 'x64' }
-    Invoke-Checked 'cmake' @('--fresh', '-S', $nativeUiSource, '-B', $nativeBuild, '-G', 'Visual Studio 17 2022', '-A', $cmakeArch, "-DWEBVIEW2_SDK_ROOT=$nativeUiSdkRoot", "-DFNCPN_UI_REVISION=$sourceRevision")
-    Invoke-Checked 'cmake' @('--build', $nativeBuild, '--config', 'Release', '--clean-first')
-    $hostArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-    if ($architecture -eq $hostArch -or ($hostArch -eq 'arm64' -and $architecture -eq 'x64')) {
-        Invoke-Checked 'ctest' @('--test-dir', $nativeBuild, '-C', 'Release', '--output-on-failure')
-    }
-    Copy-Item -LiteralPath (Join-Path $nativeBuild 'Release/FnCPN.UI.exe') -Destination (Join-Path $uiOutput 'FnCPN.UI.exe')
     $publishedExecutable = Join-Path $uiOutput 'FnCPN.UI.exe'
-    # --fresh resets CMake configuration, not MSBuild objects. Rebuild all UI
-    # objects and verify its own embedded revision rather than the daemon's.
+    $hostArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+    if ($Ui -eq 'mygo') {
+        Build-MyGoWindowsUI -Architecture $architecture -GoArch $goArch -StageDir $stage -OutputExecutable $publishedExecutable
+        $hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
+        Write-Host "[windows-build] [$architecture] MyGo UI built with Go ($goArch, CGO_ENABLED=0, host process: $hostArchitecture)"
+    }
+    else {
+        $nativeBuild = Join-Path $projectRoot ".dev/windows-ui-$architecture"
+        $cmakeArch = if ($architecture -eq 'arm64') { 'ARM64' } else { 'x64' }
+        Invoke-Checked 'cmake' @('--fresh', '-S', $nativeUiSource, '-B', $nativeBuild, '-G', 'Visual Studio 17 2022', '-A', $cmakeArch, "-DWEBVIEW2_SDK_ROOT=$nativeUiSdkRoot", "-DFNCPN_UI_REVISION=$sourceRevision")
+        Invoke-Checked 'cmake' @('--build', $nativeBuild, '--config', 'Release', '--clean-first')
+        if ($architecture -eq $hostArch -or ($hostArch -eq 'arm64' -and $architecture -eq 'x64')) {
+            Invoke-Checked 'ctest' @('--test-dir', $nativeBuild, '-C', 'Release', '--output-on-failure')
+        }
+        Copy-Item -LiteralPath (Join-Path $nativeBuild 'Release/FnCPN.UI.exe') -Destination $publishedExecutable
+        $hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
+        Write-Host "[windows-build] [$architecture] native UI built with the $cmakeArch toolchain (host process: $hostArchitecture)"
+    }
+    # Verify the published UI executable's own embedded revision, version, manifest, and icon.
     if ((Get-Item -LiteralPath $publishedExecutable).VersionInfo.Comments -ne "Source: $sourceRevision") {
-        throw 'Native UI source revision does not match this package build'
+        throw 'Windows UI source revision does not match this package build'
     }
     if ((Get-Item -LiteralPath $publishedExecutable).VersionInfo.ProductVersion -ne $version) {
-        throw "Native UI version resource does not match product version $version"
+        throw "Windows UI version resource does not match product version $version"
     }
     $embeddedManifest = Join-Path $stage "FnCPN-$architecture.manifest.xml"
     Invoke-Checked $manifestTool @("-inputresource:$publishedExecutable;#1", "-out:$embeddedManifest")
@@ -620,11 +778,9 @@ foreach ($architecture in $architectures) {
         throw "Published UI icon is missing or differs from the product icon: $publishedIcon"
     }
     Add-Type -AssemblyName System.Drawing
-    $embeddedIcon = [Drawing.Icon]::ExtractAssociatedIcon((Join-Path $uiOutput 'FnCPN.UI.exe'))
-    if ($null -eq $embeddedIcon) { throw "Native UI executable has no embedded application icon: $(Join-Path $uiOutput 'FnCPN.UI.exe')" }
+    $embeddedIcon = [Drawing.Icon]::ExtractAssociatedIcon($publishedExecutable)
+    if ($null -eq $embeddedIcon) { throw "Windows UI executable has no embedded application icon: $publishedExecutable" }
     $embeddedIcon.Dispose()
-    $hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
-    Write-Host "[windows-build] [$architecture] native UI built with the $cmakeArch toolchain (host process: $hostArchitecture)"
 
     $goOutput = Join-Path $payload 'fncpn.exe'
     $installerHelper = Join-Path $stage 'fncpn-installer.exe'
@@ -767,7 +923,7 @@ foreach ($architecture in $architectures) {
         productVersion = $version; installerVersion = $installerVersion; commit = $revision; workingTreeDirty = $sourceDirty; sourceFingerprint = $sourceFingerprint; architecture = $architecture
         installerLanguages = @('en-US', 'zh-CN')
         installerHelperBytes = (Get-Item -LiteralPath $installerHelper).Length; goDebugInfo = $false
-        uiTechnology = 'Win32'; uiRuntime = 'static MSVC'; webViewRuntime = 'shared Evergreen'
+        uiTechnology = if ($Ui -eq 'mygo') { 'MyGo' } else { 'Win32' }; uiRuntime = if ($Ui -eq 'mygo') { 'static Go (CGO_ENABLED=0, Direct3D 11)' } else { 'static MSVC' }; webViewRuntime = 'shared Evergreen'
         uiSourceRevision = $sourceRevision; uiSha256 = (Get-FileHash -LiteralPath $publishedExecutable -Algorithm SHA256).Hash
         builtAtUtc = [DateTime]::UtcNow.ToString('o'); signed = $false
         managedPaths = @((Split-Path -Leaf $msi), 'payload')

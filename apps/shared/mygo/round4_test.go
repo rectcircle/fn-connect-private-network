@@ -607,8 +607,11 @@ func TestRound4eDiagErrorRendersRedAndNormalNeutral(t *testing.T) {
 			for x := x0; x < x1; x++ {
 				cr, cg, cb, _ := img.At(x, y).RGBA()
 				r8, g8, b8 := int(cr>>8), int(cg>>8), int(cb>>8)
-				// Danger red (#DC2626) anti-aliased glyph pixels have clear R dominance over G/B.
-				if r8 >= 150 && r8-g8 >= 45 && r8-b8 >= 45 {
+				// Danger red (#DC2626, RGB 220,38,38) glyph pixels have strong R dominance
+				// over both G and B (threshold >= 100 avoids false positives from Windows
+				// DirectWrite ClearType subpixel AA fringes on neutral dark text, which
+				// produce warm orange-ish edges with R-G ~ 55..75).
+				if r8 >= 160 && r8-g8 >= 100 && r8-b8 >= 100 {
 					red++
 				}
 			}

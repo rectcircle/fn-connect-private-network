@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -258,7 +259,9 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		a.setLocale(detectInitialLocale(mygo.App.Locale(), mygo.App.PreferredLanguages()...))
-		mygo.App.SetMenu(buildAppMenu(a))
+		if runtime.GOOS == "darwin" {
+			mygo.App.SetMenu(buildAppMenu(a))
+		}
 
 		tray, err := newMyGoTrayController(repoRoot, a.trPeek, trayActions{
 			onShowWindow:      a.showMainWindow,

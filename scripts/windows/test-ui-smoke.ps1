@@ -8,8 +8,17 @@ $build = Join-Path $root ".dev/windows-ui-$Architecture"
 if (-not $PackageRoot) { $PackageRoot = Join-Path $root 'dist/windows-native' }
 $PackageRoot = [IO.Path]::GetFullPath($PackageRoot)
 $payload = Join-Path $PackageRoot "$Architecture/payload"
-& ctest --test-dir $build -C Release --output-on-failure
-if ($LASTEXITCODE) { throw 'Native protocol and window regressions failed.' }
+$manifest = Get-Content (Join-Path $PackageRoot "$Architecture/build-manifest.json") -Raw | ConvertFrom-Json
+if ($manifest.uiTechnology -eq 'MyGo') {
+    Push-Location (Join-Path $root 'apps/shared/mygo')
+    try {
+        & go test -count=1 ./...
+        if ($LASTEXITCODE) { throw 'MyGo UI regressions failed.' }
+    } finally { Pop-Location }
+} else {
+    & ctest --test-dir $build -C Release --output-on-failure
+    if ($LASTEXITCODE) { throw 'Native protocol and window regressions failed.' }
+}
 $ui = Join-Path $payload 'ui/FnCPN.UI.exe'
 if (-not (Test-Path -LiteralPath $ui)) { throw "Build the native package first: $ui" }
 $forbidden = @(Get-ChildItem -LiteralPath (Join-Path $payload 'ui') -Recurse -File | Where-Object {

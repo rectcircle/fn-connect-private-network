@@ -593,8 +593,12 @@ func TestPhase1AutoStartTrayBidirectionalSync(t *testing.T) {
 		if !ok {
 			t.Fatal("expected auto-start label in settings general tab")
 		}
+		clickY := r.Center().Y
+		if rSub, ok := ttSettings.Find("登录系统后自动在后台启动 FnCPN"); ok {
+			clickY = (r.Y + rSub.Y + rSub.H) / 2
+		}
 		// The switch sits at the right end of the same KV row as "开机自动启动".
-		ttSettings.ClickAt(ui.Point{X: settingsWindowWidth - 48, Y: r.Center().Y})
+		ttSettings.ClickAt(ui.Point{X: settingsWindowWidth - 48, Y: clickY})
 		ttSettings.Frame()
 		ttMain.Frame()
 	}
