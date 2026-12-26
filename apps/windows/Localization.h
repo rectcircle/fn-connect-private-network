@@ -356,6 +356,7 @@ inline std::wstring L(std::wstring_view source) {
         {L"保留当前配置", L"Keep current settings"},
         {L"测试目标", L"Test target"},
         {L"状态", L"Status"},
+        {L"打开 fnOS 登录页", L"Open fnOS sign-in page"},
         {L"选择本设备连接当前 NAS 时使用的 Cloudflare 入口 IP。可由客户端自动选择，也可手动指定。仅在使用 Cloudflare 隧道时生效。", L"Choose the Cloudflare entry IP this device uses to reach the current NAS. The client can select it automatically, or you can specify it manually. Applies only to Cloudflare tunnel connections."},
     };
     const auto found = catalog.find(source);
@@ -712,6 +713,7 @@ inline const wchar_t* L(const char* source) {
         {"保留当前配置", {L"Keep current settings", L"保留当前配置"}},
         {"测试目标", {L"Test target", L"测试目标"}},
         {"状态", {L"Status", L"状态"}},
+        {"打开 fnOS 登录页", {L"Open fnOS sign-in page", L"打开 fnOS 登录页"}},
         {"选择本设备连接当前 NAS 时使用的 Cloudflare 入口 IP。可由客户端自动选择，也可手动指定。仅在使用 Cloudflare 隧道时生效。", {L"Choose the Cloudflare entry IP this device uses to reach the current NAS. The client can select it automatically, or you can specify it manually. Applies only to Cloudflare tunnel connections.", L"选择本设备连接当前 NAS 时使用的 Cloudflare 入口 IP。可由客户端自动选择，也可手动指定。仅在使用 Cloudflare 隧道时生效。"}},
     };
     const auto found = catalog.find(source);

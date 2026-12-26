@@ -95,6 +95,7 @@ constexpr int kSettings = 1041;
 constexpr int kCopyDNSSuffix = 1034;
 constexpr int kAccessCode = 1035, kAccessCodeLabel = 1036;
 constexpr int kOTP = 1037, kOTPLabel = 1038, kTrustDevice = 1039, kLoginBack = 1040;
+constexpr int kOpenTwofaSetup = 1042;
 
 HWND g_window{};
 HWND g_state{};
@@ -131,7 +132,8 @@ HWND g_dnsLabel{}, g_dnsValue{}, g_copyDNSSuffix{};
 std::wstring g_dnsSuffix;
 HWND g_statusError{};
 HWND g_loginReturn{};
-HWND g_loginCancel{}, g_loginBack{};
+HWND g_loginCancel{}, g_loginBack{}, g_openTwofaSetup{};
+std::wstring g_twofaSetupUrl;
 HANDLE g_singleInstance{};
 std::wstring g_daemonPath;
 std::wstring g_fnId;
@@ -702,6 +704,23 @@ std::wstring NormalizeFnId(std::wstring value) {
     return value;
 }
 
+std::wstring FnOSWebLoginURL(const std::wstring& rawFnId) {
+    auto id = NormalizeFnId(rawFnId);
+    if (id.empty()) id = NormalizeFnId(g_fnId);
+    if (!id.empty()) return L"https://" + id + L".fnos.net/login";
+    if (g_diagnostics && g_diagnostics.HasKey(L"nasAddress")) {
+        auto ip = JsonString(g_diagnostics, L"nasAddress");
+        while (!ip.empty() && iswspace(ip.front())) ip.erase(ip.begin());
+        while (!ip.empty() && iswspace(ip.back())) ip.pop_back();
+        if (!ip.empty()) {
+            return ip.find(L':') != std::wstring::npos
+                ? L"http://[" + ip + L"]:5666/login"
+                : L"http://" + ip + L":5666/login";
+        }
+    }
+    return {};
+}
+
 void PublishLoginResult(std::wstring message, unsigned generation, std::wstring remoteCode = {}) {
     PostPayload(kLoginResult, new LoginResult{std::move(message), std::move(remoteCode)}, generation);
 }
@@ -769,17 +788,23 @@ void ResetLoginFactors() {
     ++g_probeGeneration;
     g_probeTarget.clear(); g_loginTarget.clear();
     g_accessCodeRequired = false; g_otpRequired = false;
+    g_twofaSetupUrl.clear();
     SetWindowTextW(g_accessCodeInput, L""); SetWindowTextW(g_otpInput, L"");
     SendMessageW(g_trustDevice, BM_SETCHECK, BST_UNCHECKED, 0);
 }
 
 void ApplyCredentialChallenge(const std::wstring& remote) {
     if (remote.starts_with(L"ACCESS_CODE_")) {
-        g_accessCodeRequired = true; g_otpRequired = false;
+        g_accessCodeRequired = true; g_otpRequired = false; g_twofaSetupUrl.clear();
         SetWindowTextW(g_accessCodeInput, L""); SetWindowTextW(g_otpInput, L"");
     } else if (remote == L"TWO_FACTOR_REQUIRED" || remote == L"TWO_FACTOR_CODE_INVALID") {
-        g_accessCodeRequired = false; g_otpRequired = true;
+        g_accessCodeRequired = false; g_otpRequired = true; g_twofaSetupUrl.clear();
         SetWindowTextW(g_accessCodeInput, L""); SetWindowTextW(g_otpInput, L"");
+    } else if (remote == L"TWO_FACTOR_SETUP_REQUIRED") {
+        g_accessCodeRequired = false; g_otpRequired = false;
+        g_twofaSetupUrl = FnOSWebLoginURL(GetText(g_fnIdInput));
+    } else {
+        g_twofaSetupUrl.clear();
     }
 }
 
@@ -1029,13 +1054,17 @@ void Layout(HWND window) {
             Move(window, g_trustDevice, margin + 166, 183, contentWidth - 166, 34);
             extra = -164;
         }
+        const int setupBtnOffset = g_twofaSetupUrl.empty() ? 0 : 38;
         Move(window, g_loginError, margin, 398 + extra, contentWidth, 48);
-        Move(window, g_loginButton, margin, 458 + extra, 158, 34);
-        Move(window, g_loginCancel, margin + (g_otpRequired ? 288 : 168), 458 + extra, 110, 34);
-        Move(window, g_loginReturn, margin + 168, 458 + extra, 158, 34);
-        Move(window, g_loginBack, margin + 168, 458 + extra, 110, 34);
+        Move(window, g_openTwofaSetup, margin, 450 + extra, 180, 30);
+        Move(window, g_loginButton, margin, 458 + extra + setupBtnOffset, 158, 34);
+        Move(window, g_loginCancel, margin + (g_otpRequired ? 288 : 168), 458 + extra + setupBtnOffset, 110, 34);
+        Move(window, g_loginReturn, margin + 168, 458 + extra + setupBtnOffset, 158, 34);
+        Move(window, g_loginBack, margin + 168, 458 + extra + setupBtnOffset, 110, 34);
         ShowControls(g_otpRequired, {g_loginBack});
         EnableWindow(g_loginBack, !g_loginInFlight);
+        ShowControls(!g_twofaSetupUrl.empty(), {g_openTwofaSetup});
+        EnableWindow(g_openTwofaSetup, !g_loginInFlight);
         ShowControls(g_accessCodeRequired && !g_otpRequired, {g_accessCodeLabel, g_accessCodeInput});
         ShowControls(g_otpRequired, {g_otpLabel, g_otpInput, g_trustDevice});
         for (auto control : {g_accessCodeInput, g_otpInput, g_trustDevice}) EnableWindow(control, !g_loginInFlight);
@@ -1098,7 +1127,7 @@ void Layout(HWND window) {
         ShowControls(false, {g_statusError});
         ShowControls(g_configured && g_administrator, {g_admin}); EnableWindow(g_admin, !g_adminOpening);
         ShowControls(repairVisible, {g_repair});
-        ShowControls(false, {g_loginBack, g_accessCodeLabel, g_accessCodeInput, g_otpLabel, g_otpInput, g_trustDevice, g_fnIdLabel, g_fnIdInput, g_usernameLabel, g_usernameInput, g_passwordLabel, g_passwordInput, g_loginError, g_loginButton, g_loginReturn, g_loginCancel});
+        ShowControls(false, {g_loginBack, g_openTwofaSetup, g_accessCodeLabel, g_accessCodeInput, g_otpLabel, g_otpInput, g_trustDevice, g_fnIdLabel, g_fnIdInput, g_usernameLabel, g_usernameInput, g_passwordLabel, g_passwordInput, g_loginError, g_loginButton, g_loginReturn, g_loginCancel});
         for (HWND control : g_fieldLabels) ShowWindow(control, SW_SHOW);
         for (HWND control : g_values) ShowWindow(control, SW_SHOW);
     }
@@ -1651,6 +1680,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         SendMessageW(g_accessCodeInput, EM_SETLIMITTEXT, 128, 0);
         SendMessageW(g_otpInput, EM_SETLIMITTEXT, 6, 0);
         g_loginError = AddControl(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, kLoginError);
+        g_openTwofaSetup = AddControl(L"BUTTON", L("打开 fnOS 登录页"), BS_PUSHBUTTON, kOpenTwofaSetup);
         g_loginButton = AddControl(L"BUTTON", L("登录并连接"), BS_DEFPUSHBUTTON, kLogin);
         g_loginReturn = AddControl(L"BUTTON", L("返回详情"), BS_PUSHBUTTON, kLoginReturn);
         g_loginCancel = AddControl(L"BUTTON", L("取消"), BS_PUSHBUTTON, kLoginCancel);
@@ -1671,7 +1701,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         SendMessageW(g_identity, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         SendMessageW(g_state, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         for (int id : {kSettings, kConnect, kRefresh, kExit, kRetry, kRelogin, kChangeServer, kAdmin, kCopyDiagnostics, kCopyDNSSuffix, kOpenLog, kOpenNas, kAutostart, kRepair, kStatusError, kDiagnosticValue, kLoginReturn, kLoginCancel}) SendMessageW(GetDlgItem(window, id), WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
-        for (int id : {kFnIdLabel, kFnId, kUsernameLabel, kUsername, kPasswordLabel, kPassword, kAccessCodeLabel, kAccessCode, kOTPLabel, kOTP, kTrustDevice, kLoginError, kLogin})
+        for (int id : {kFnIdLabel, kFnId, kUsernameLabel, kUsername, kPasswordLabel, kPassword, kAccessCodeLabel, kAccessCode, kOTPLabel, kOTP, kTrustDevice, kLoginError, kOpenTwofaSetup, kLogin})
             SendMessageW(GetDlgItem(window, id), WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         for (int i = 0; i < 7; ++i) { SendMessageW(g_values[i], WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE); SendMessageW(g_fieldLabels[i], WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE); }
         for (auto input : {g_passwordInput, g_accessCodeInput, g_otpInput}) SendMessageW(input, EM_SETPASSWORDCHAR, L'●', 0);
@@ -1877,8 +1907,11 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             SetStatus(L("登录成功，正在读取状态"), L"FnCPN · " + g_fnId);
             StartRefresh();
         } else {
-            SetWindowTextW(g_loginError, loginMessage->message.c_str());
             ApplyCredentialChallenge(loginMessage->remoteCode);
+            const auto displayMessage = (loginMessage->remoteCode == L"TWO_FACTOR_SETUP_REQUIRED" && !g_twofaSetupUrl.empty())
+                ? loginMessage->message + L"\r\n" + g_twofaSetupUrl
+                : loginMessage->message;
+            SetWindowTextW(g_loginError, displayMessage.c_str());
         }
         g_loginInFlight = false;
         if (!AdditionalCredential(loginMessage->remoteCode)) {
@@ -1971,6 +2004,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             SetWindowTextW(g_fnIdInput, fnId.c_str());
             ++g_probeGeneration; g_probeTarget.clear();
             SetWindowTextW(g_loginError, L("正在登录并连接…"));
+            g_twofaSetupUrl.clear();
+            Layout(window);
             g_busy = true;
             g_loginRequested = true;
             g_loginInFlight = true;
@@ -2030,6 +2065,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         case kCopyDNSSuffix: if (!g_dnsSuffix.empty()) CopyText(window, g_dnsSuffix); return 0;
         case kOpenLog: OpenLogs(); return 0;
         case kOpenNas: OpenNas(); return 0;
+        case kOpenTwofaSetup:
+            if (!g_twofaSetupUrl.empty()) ShellExecuteW(window, L"open", g_twofaSetupUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return 0;
         case kAutostart: SetAutoStart(SendMessageW(g_autostart, BM_GETCHECK, 0, 0) == BST_CHECKED); return 0;
         case kRepair: {
             if (g_operationInFlight) return 0;

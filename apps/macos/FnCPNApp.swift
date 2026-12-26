@@ -120,6 +120,20 @@ private func normalizeFNID(_ input: String) -> String? {
     return candidate
 }
 
+private func fnOSWebLoginURL(_ rawFNID: String, diagnostics: [String: Any] = [:]) -> String {
+    if let id = normalizeFNID(rawFNID) {
+        return "https://" + id + ".fnos.net/login"
+    }
+    if let id = normalizeFNID(diagnostics["fnId"] as? String ?? "") {
+        return "https://" + id + ".fnos.net/login"
+    }
+    let ip = (diagnostics["nasAddress"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !ip.isEmpty {
+        return ip.contains(":") ? "http://[\(ip)]:5666/login" : "http://\(ip):5666/login"
+    }
+    return ""
+}
+
 private func clientSocketPath() -> String {
     FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/FnCPN/run/client.sock")
@@ -503,6 +517,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     private let directValue = NSTextField(wrappingLabelWithString: L("尚未检测"))
     private let errorValue = NSTextView()
     private let setupError = NSTextField(wrappingLabelWithString: "")
+    private let twofaSetupURLField = NSTextField(labelWithString: "")
+    private var twofaSetupButton = NSButton()
+    private var twofaSetupRow = NSStackView()
     private let fnIDField = NSTextField()
     private let accessCodeField = NSSecureTextField()
     private let usernameField = NSTextField()
@@ -545,6 +562,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     // The daemon keeps an authorization request open when the gateway or the
     // account asks for one more factor, so a retry reuses this request ID.
     private var loginMessage: String?
+    private var twofaSetupURL = ""
     private var accessCodeRequired = false
     private var accessCodeProbeInFlight = false
     private var accessCodeProbedFNID = ""
@@ -711,6 +729,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         setupView.addArrangedSubview(loginBackButton)
         setupError.textColor = .systemRed
         fill(setupError, in: setupView)
+        twofaSetupURLField.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        twofaSetupURLField.textColor = .secondaryLabelColor
+        twofaSetupURLField.isSelectable = true
+        twofaSetupURLField.lineBreakMode = .byTruncatingMiddle
+        twofaSetupButton = button(L("打开 fnOS 登录页"), symbol: "arrow.up.right.square", action: #selector(openTwofaSetupURL), help: L("在浏览器中打开 fnOS 网页登录页"))
+        twofaSetupRow = horizontal([twofaSetupURLField, twofaSetupButton])
+        twofaSetupRow.isHidden = true
+        fill(twofaSetupRow, in: setupView)
         returnButton = button(L("返回连接详情"), symbol: "arrow.left", action: #selector(returnToDetails))
         setupView.addArrangedSubview(returnButton)
 
@@ -1170,6 +1196,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         accessCodeRequired = false
         accessCodeProbedFNID = ""
         twofaChallenge = false
+        twofaSetupURL = ""
         loginMessage = ""
         render()
         window.makeFirstResponder(fnIDField)
@@ -1179,6 +1206,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         cancelExternalAuthorization()
         editingServer = false
         loginMessage = nil
+        twofaSetupURL = ""
         passwordField.stringValue = ""
         accessCodeField.stringValue = ""
         twofaField.stringValue = ""
@@ -1192,11 +1220,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     @objc private func backToCredentials() {
         guard !busy else { return }
         twofaChallenge = false
+        twofaSetupURL = ""
         twofaField.stringValue = ""
         trustDeviceButton.state = .off
         loginMessage = ""
         render()
         window?.makeFirstResponder(passwordField)
+    }
+
+    @objc private func openTwofaSetupURL() {
+        guard !twofaSetupURL.isEmpty, let url = URL(string: twofaSetupURL) else { return }
+        NSWorkspace.shared.open(url)
     }
 
     @objc private func submitLogin() {
@@ -1243,6 +1277,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         busy = true
         operationError = nil
         loginMessage = ""
+        twofaSetupURL = ""
         let existingRequest = externalAuthorizationRequest
         externalAuthorizationRequest = ""
         render()
@@ -1296,15 +1331,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         case "ACCESS_CODE_REQUIRED", "ACCESS_CODE_INVALID", "ACCESS_CODE_RATE_LIMITED":
             accessCodeRequired = true
             accessCodeProbedFNID = fnIDField.stringValue
+            twofaSetupURL = ""
         case "TWO_FACTOR_REQUIRED", "TWO_FACTOR_CODE_INVALID":
             accessCodeRequired = false
             accessCodeField.stringValue = ""
             twofaChallenge = true
+            twofaSetupURL = ""
             if remoteCode == "TWO_FACTOR_CODE_INVALID" { twofaField.stringValue = "" }
         case "TWO_FACTOR_SETUP_REQUIRED":
             accessCodeRequired = false
             accessCodeField.stringValue = ""
             twofaChallenge = false
+            twofaSetupURL = fnOSWebLoginURL(fnIDField.stringValue, diagnostics: diagnostics)
         default:
             return false
         }
@@ -1649,6 +1687,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
         setupError.stringValue = setup ? (waitingForLocalNetwork ? L("正在等待局域网访问权限") : loginMessage ?? loginFailureMessage(status["lastError"] as? [String: Any])) : ""
         setupError.maximumNumberOfLines = 3
         setupError.toolTip = setupError.stringValue
+        let showTwofaSetup = setup && !waitingForLocalNetwork && !twofaSetupURL.isEmpty
+        twofaSetupURLField.stringValue = showTwofaSetup ? twofaSetupURL : ""
+        twofaSetupRow.isHidden = !showTwofaSetup
         if busy || waitingForLocalNetwork { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
         let iconState = presentation.needsLogin ? "AUTH_REQUIRED" :
             (busy ? "PROBING" : presentation.state)
@@ -1691,7 +1732,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDel
     /// width remains user-resizable.
     private func adjustWindowHeightForPage(_ loginPage: Bool) {
         guard let window else { return }
-        let targetHeight: CGFloat = loginPage ? (twofaChallenge ? 390 : 520 + (accessCodeRequired ? 46 : 0)) : 640
+        let targetHeight: CGFloat = loginPage ? (twofaChallenge ? 390 : 520 + (accessCodeRequired ? 46 : 0) + (twofaSetupURL.isEmpty ? 0 : 36)) : 640
         // Resize to the target content height first, then lock min == max so
         // the user cannot drag the height.
         window.setContentSize(NSSize(width: window.contentLayoutRect.width, height: targetHeight))

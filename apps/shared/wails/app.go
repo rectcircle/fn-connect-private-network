@@ -295,11 +295,33 @@ func (a *App) OpenNAS(address string) error {
 }
 func (a *App) OpenLogs() error { return uiOpenLogs() }
 
+func isSupportedFNOSLoginURL(address string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Path != "/login" {
+		return false
+	}
+	if parsed.Scheme == "https" && parsed.Port() == "" {
+		host := strings.ToLower(parsed.Hostname())
+		if !strings.HasSuffix(host, ".fnos.net") {
+			return false
+		}
+		_, err := clientcore.NormalizeFNID(strings.TrimSuffix(host, ".fnos.net"))
+		return err == nil
+	}
+	if parsed.Scheme == "http" && parsed.Port() == "5666" {
+		return net.ParseIP(parsed.Hostname()) != nil
+	}
+	return false
+}
+
 func (a *App) OpenExternal(address string) error {
 	switch address {
 	case "https://github.com/rectcircle/fn-connect-private-network", "https://github.com/rectcircle/fn-connect-private-network/releases", "https://fncpn.rectcircle.cn/", "https://fncpn.rectcircle.cn/#donate":
 		return uiOpenExternal(address)
 	default:
+		if isSupportedFNOSLoginURL(address) {
+			return uiOpenExternal(address)
+		}
 		return fmt.Errorf("unsupported external link")
 	}
 }
