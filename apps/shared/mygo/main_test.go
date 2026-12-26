@@ -392,14 +392,8 @@ func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
 	if tt.HasText("自动检测") {
 		t.Fatalf("login view must not render 自动检测 button")
 	}
+	// Submit username + password before access code is known -> ACCESS_CODE_REQUIRED keeps pending requestId and preserves password
 	a.fnID.Set("home-nas")
-	a.postUI(func(c *ui.Context) { a.detectAccessCodeAction(c) })
-	tt.Frame()
-	waitUntil(t, tt, "access code detected", func() bool {
-		return a.needAccessCode.Peek() && tt.HasText("该 NAS 开启了访问码，请输入访问码")
-	})
-
-	// Submit username + password without access code -> ACCESS_CODE_REQUIRED keeps pending requestId
 	a.username.Set("alice")
 	a.password.Set("secret-pass")
 	tt.Frame()
@@ -407,10 +401,19 @@ func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
 		t.Fatalf("click submit 1: %v", err)
 	}
 	waitUntil(t, tt, "first attempt challenge", func() bool {
-		return !a.busy.Peek() && len(attempts) == 1 && a.needAccessCode.Peek()
+		return !a.busy.Peek() && len(attempts) == 1 && a.needAccessCode.Peek() && tt.HasText("该 NAS 开启了访问码，请输入访问码")
 	})
-	if a.password.Peek() != "" {
-		t.Fatalf("password should be cleared after submit")
+	if a.password.Peek() != "secret-pass" {
+		t.Fatalf("password should be preserved on access-code challenge, got %q", a.password.Peek())
+	}
+
+	// Submitting with access code still empty validates locally without calling daemon
+	if err := tt.Click("登录并连接"); err != nil {
+		t.Fatalf("click submit empty access code: %v", err)
+	}
+	tt.Frame()
+	if len(attempts) != 1 || !tt.HasText("请输入 fnOS 访问码") {
+		t.Fatalf("expected local empty access code validation, attempts=%d", len(attempts))
 	}
 
 	// Submit with access code -> TWO_FACTOR_REQUIRED reveals OTP field & reuses same requestId
@@ -426,10 +429,13 @@ func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
 		t.Fatalf("expected reused requestId %q, got %q", attempts[0].RequestID, attempts[1].RequestID)
 	}
 	if attempts[1].Password != "secret-pass" {
-		t.Fatalf("expected cached password to be reused on second factor")
+		t.Fatalf("expected password to be sent on second factor")
+	}
+	if a.needAccessCode.Peek() || a.accessCode.Peek() != "" {
+		t.Fatalf("expected access code state cleared when advancing to 2FA")
 	}
 
-	// Submit with OTP + trustDevice -> succeeds and returns to main status view
+	// Submit with OTP + trustDevice -> succeeds, clears sensitive fields, and returns to main status view
 	a.twofaCode.Set("123456")
 	a.trustDevice.Set(true)
 	tt.Frame()
@@ -439,6 +445,9 @@ func TestNativeLoginWithAccessCodeAnd2FA(t *testing.T) {
 	waitUntil(t, tt, "login success returns to main panel", func() bool {
 		return !a.busy.Peek() && !a.showLogin.Peek() && tt.HasText("已连接 · 局域网")
 	})
+	if a.password.Peek() != "" || a.accessCode.Peek() != "" || a.twofaCode.Peek() != "" || a.trustDevice.Peek() {
+		t.Fatalf("expected sensitive login fields cleared after login success")
+	}
 	if attempts[2].RequestID != attempts[0].RequestID {
 		t.Fatalf("expected reused requestId %q on 2FA submit, got %q", attempts[0].RequestID, attempts[2].RequestID)
 	}

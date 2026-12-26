@@ -97,6 +97,7 @@ type settingsController struct {
 	speedRunning     *ui.Signal[bool]
 	speedCanceling   *ui.Signal[bool]
 	speedStatus      *ui.Signal[client.SpeedTestStatus]
+	speedView        *ui.Signal[cf.MeasurementView]
 	speedError       *ui.Signal[string]
 	speedDetailsOpen *ui.Signal[bool]
 }
@@ -148,6 +149,7 @@ func newSettingsController(a *app) *settingsController {
 		speedRunning:        ui.NewSignal(false),
 		speedCanceling:      ui.NewSignal(false),
 		speedStatus:         ui.NewSignalFunc(client.SpeedTestStatus{}, func(_, _ client.SpeedTestStatus) bool { return false }),
+		speedView:           ui.NewSignalFunc(cf.MeasurementView{}, func(_, _ cf.MeasurementView) bool { return false }),
 		speedError:          ui.NewSignal(""),
 		speedDetailsOpen:    ui.NewSignal(false),
 	}
@@ -1136,6 +1138,7 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 
 	sc.resetSpeedAnim()
 	sc.speedRunning.Set(true)
+	sc.speedView.Set(cf.MeasurementView{})
 	sc.speedError.Set("")
 	appLogger().Info("speedtest started", "target", target)
 
@@ -1146,20 +1149,21 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 			sc.mu.Unlock()
 			cancel()
 		}()
-		last, err := streamSpeedTest(spdCtx, sc.app.backend, target, func(st client.SpeedTestStatus) {
-			sc.recordSpeedStatus(st, time.Now())
+		last, err := streamSpeedTest(spdCtx, sc.app.backend, target, func(snap speedTestSnapshot) {
+			sc.recordSpeedStatus(snap.SpeedTestStatus, time.Now())
 			sc.post(c, func() {
 				if !sc.speedRunning.Peek() {
 					return
 				}
-				sc.speedStatus.Set(st)
+				sc.speedStatus.Set(snap.SpeedTestStatus)
+				sc.speedView.Set(snap.View)
 			})
 		})
 		sc.post(c, func() {
 			sc.speedRunning.Set(false)
 			if errors.Is(err, context.Canceled) {
 				appLogger().Info("speedtest canceled", "target", target)
-				finalSt := last
+				finalSt := last.SpeedTestStatus
 				if finalSt.Stage == "" && finalSt.Link == "" {
 					finalSt = sc.speedStatus.Peek()
 				}
@@ -1172,7 +1176,7 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 			}
 			if err != nil {
 				appLogger().Error("speedtest failed", "target", target, "err", err)
-				finalSt := last
+				finalSt := last.SpeedTestStatus
 				if finalSt.Stage == "" && finalSt.Link == "" {
 					finalSt = sc.speedStatus.Peek()
 				}
@@ -1187,8 +1191,14 @@ func (sc *settingsController) runSpeedTest(c *ui.Context, target string) {
 			appLogger().Info("speedtest finished", "target", target, "stage", last.Stage, "outcome", last.Outcome, "results", len(last.Results))
 			if last.Stage != "" || last.Outcome != "" || len(last.Results) > 0 {
 				last.Active = false
-				sc.recordSpeedStatus(last, time.Now())
-				sc.speedStatus.Set(last)
+				sc.recordSpeedStatus(last.SpeedTestStatus, time.Now())
+				sc.speedStatus.Set(last.SpeedTestStatus)
+				sc.speedView.Set(last.View)
+			}
+			if failures := formatSpeedTestFailures(last, sc.app.trPeek); failures != "" {
+				sc.speedError.Set(failures)
+			} else if last.Error != "" {
+				sc.speedError.Set(sc.app.trPeek(cf.FailureSummary(last.Error)))
 			}
 		})
 	}()

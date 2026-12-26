@@ -108,8 +108,9 @@ func detectAccessCode(ctx context.Context, backend daemonClient, rawFNID string)
 	return status.Required, nil
 }
 
-// classifyAuthFactor mirrors apps/shared/wails/frontend/src/presentation.js
-// factorMessages and maps daemon RemoteCode to UI hints.
+// classifyAuthFactor mirrors apps/macos/FnCPNApp.swift loginFailureMessage and
+// showLoginChallenge, mapping daemon RemoteCode and ErrorCode to localized UI
+// hints and challenge-step transitions.
 func classifyAuthFactor(err error, tr func(string) string) (message string, needAccessCode bool, needTwofa bool) {
 	if err == nil {
 		return "", false, false
@@ -130,10 +131,23 @@ func classifyAuthFactor(err error, tr func(string) string) (message string, need
 	case "TWO_FACTOR_CODE_INVALID":
 		return tr("OTP 不正确，请重试"), false, true
 	case "TWO_FACTOR_SETUP_REQUIRED":
-		return tr("该账号要求两步验证，请先在 fnOS 网页端完成绑定"), false, true
+		// Account has not bound 2FA on fnOS web yet; stay on credentials step
+		// rather than entering the OTP input screen (matches FnCPNApp.swift).
+		return tr("该账号要求两步验证，请先在 fnOS 网页端完成绑定"), false, false
 	}
 	if failure.Operation == "native_session.connect" && (failure.Code == model.ErrorUnavailable || failure.Code == model.ErrorTimeout) {
 		return tr("服务不可用。请检查网络连接、NAS 上的 FN Connect 是否已启用，以及 FN Connect ID 是否正确。"), false, false
+	}
+	switch failure.Code {
+	case model.ErrorAuthRequired:
+		if strings.Contains(failure.Operation, "native_session.authenticate") {
+			return tr("用户名或密码无效，请重试"), false, false
+		}
+		return tr("登录已失效，请重新输入密码"), false, false
+	case model.ErrorPermissionDenied:
+		return tr("该账号权限不足，无法完成授权"), false, false
+	case model.ErrorUnavailable, model.ErrorTimeout:
+		return tr("暂时无法连接 fnOS，请检查网络后重试"), false, false
 	}
 	return describeError(err, tr), false, false
 }
@@ -174,6 +188,9 @@ func describeError(err error, tr func(string) string) string {
 		return tr("客户端服务不可用")
 	}
 	if failure.Detail != "" && failure.Message != "" {
+		if strings.EqualFold(strings.TrimSpace(failure.Detail), strings.TrimSpace(failure.Message)) {
+			return failure.Message
+		}
 		return failure.Message + " (" + failure.Detail + ")"
 	}
 	if failure.Message != "" {

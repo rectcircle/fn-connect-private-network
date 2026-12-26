@@ -1,8 +1,6 @@
 package main
 
 import (
-	"strings"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -23,6 +21,8 @@ func (a *app) loginPanelView(c *ui.Context) {
 		})
 
 		// Credentials step (2-column grid: 104px label + 14px gap + input)
+		// Field order aligned 1:1 with legacy FnCPNApp.swift & screenshot 6:
+		// FN Connect ID -> 访问码 (conditional) -> 用户名 -> 密码
 		ui.Show(func() bool { return !a.needTwofa.Get() }, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 				ui.Row().Style(styleLoginRow).Children(func() {
@@ -30,35 +30,14 @@ func (a *app) loginPanelView(c *ui.Context) {
 					fnInput := ui.TextInput(a.fnID).
 						Placeholder(a.trFn("例如 home-nas")).
 						OnSubmit(func() {
-							if strings.TrimSpace(a.fnID.Peek()) != "" && !a.busy.Peek() && !a.detectingAccessCode.Peek() {
-								a.detectAccessCodeAction(c)
-							}
+							a.scheduleAccessCodeProbe(c)
 						}).
 						Label("FN Connect ID").
 						Style(styleLoginInput)
+					fnInput.FocusBind(a.loginFocus, "fnID")
 					fnInput.OnFocusLeave(func() {
-						if strings.TrimSpace(a.fnID.Peek()) != "" && !a.busy.Peek() && !a.detectingAccessCode.Peek() {
-							a.detectAccessCodeAction(c)
-						}
+						a.scheduleAccessCodeProbe(c)
 					})
-				})
-
-				ui.Row().Style(styleLoginRow).Children(func() {
-					ui.Text(a.trFn("用户名")).Style(styleLoginLabel)
-					ui.TextInput(a.username).
-						Placeholder(a.trFn("fnOS 用户名")).
-						Label(a.trFn("用户名")).
-						Style(styleLoginInput)
-				})
-
-				ui.Row().Style(styleLoginRow).Children(func() {
-					ui.Text(a.trFn("密码")).Style(styleLoginLabel)
-					ui.TextInput(a.password).
-						Password(true).
-						Placeholder(a.trFn("fnOS 密码")).
-						OnSubmit(func() { a.submitLogin(c) }).
-						Label(a.trFn("密码")).
-						Style(styleLoginInput)
 				})
 
 				ui.Show(func() bool { return a.needAccessCode.Get() }, func() {
@@ -69,8 +48,29 @@ func (a *app) loginPanelView(c *ui.Context) {
 							Placeholder(a.trFn("fnOS 访问码")).
 							OnSubmit(func() { a.submitLogin(c) }).
 							Label(a.trFn("访问码")).
-							Style(styleLoginInput)
+							Style(styleLoginInput).
+							FocusBind(a.loginFocus, "accessCode")
 					})
+				})
+
+				ui.Row().Style(styleLoginRow).Children(func() {
+					ui.Text(a.trFn("用户名")).Style(styleLoginLabel)
+					ui.TextInput(a.username).
+						Placeholder(a.trFn("fnOS 用户名")).
+						Label(a.trFn("用户名")).
+						Style(styleLoginInput).
+						FocusBind(a.loginFocus, "username")
+				})
+
+				ui.Row().Style(styleLoginRow).Children(func() {
+					ui.Text(a.trFn("密码")).Style(styleLoginLabel)
+					ui.TextInput(a.password).
+						Password(true).
+						Placeholder(a.trFn("fnOS 密码")).
+						OnSubmit(func() { a.submitLogin(c) }).
+						Label(a.trFn("密码")).
+						Style(styleLoginInput).
+						FocusBind(a.loginFocus, "password")
 				})
 			})
 		})
@@ -84,7 +84,8 @@ func (a *app) loginPanelView(c *ui.Context) {
 						Placeholder(a.trFn("6 位 OTP")).
 						OnSubmit(func() { a.submitLogin(c) }).
 						Label(a.trFn("验证码")).
-						Style(s.Width(140), s.Height(30), s.Radius(radiusInput))
+						Style(s.Width(140), s.Height(30), s.Radius(radiusInput)).
+						FocusBind(a.loginFocus, "twofa")
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 118), s.Align(s.Center)).Children(func() {
 					ui.Checkbox(a.trustDevice, a.trPeek("信任此设备")).Style(styleClickable)
@@ -92,8 +93,8 @@ func (a *app) loginPanelView(c *ui.Context) {
 			})
 		})
 
-		// Action row aligned with form inputs (narrow primary CTA + secondary back buttons)
-		ui.Row().Style(s.Width(s.Fill), s.Padding(2, 0, 0, 118), s.Align(s.Center), s.Gap(8)).Children(func() {
+		// Action buttons left-aligned to match legacy FnCPNApp.swift & screenshot 6
+		ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(12), s.Padding(2, 0, 0, 0)).Children(func() {
 			uiLabeledIconButton(
 				iconArrowRight,
 				a.trFn("登录并连接"),
@@ -105,19 +106,29 @@ func (a *app) loginPanelView(c *ui.Context) {
 			)
 
 			ui.Show(func() bool { return a.needTwofa.Get() }, func() {
-				ui.Button(a.trFn("上一步")).
-					Style(styleNativeActionBtn).
-					Disabled(func() bool { return a.busy.Get() }).
-					OnClick(func() { a.backToCredentials(c) })
+				uiLabeledIconButton(
+					iconArrowLeft,
+					a.trFn("上一步"),
+					a.trFn("上一步"),
+					false,
+					func() bool { return a.busy.Get() },
+					func() { a.backToCredentials(c) },
+					styleNativeActionBtn,
+				)
 			})
 
 			ui.Show(func() bool {
 				return !a.needTwofa.Get() && !a.loginRequired.Get() && !needsLoginState(a.status.Get().State)
 			}, func() {
-				ui.Button(a.trFn("返回连接详情")).
-					Style(styleNativeActionBtn).
-					Disabled(func() bool { return a.busy.Get() }).
-					OnClick(func() { a.cancelLogin(c) })
+				uiLabeledIconButton(
+					iconArrowLeft,
+					a.trFn("返回连接详情"),
+					a.trFn("返回连接详情"),
+					false,
+					func() bool { return a.busy.Get() },
+					func() { a.cancelLogin(c) },
+					styleNativeActionBtn,
+				)
 			})
 		})
 	})

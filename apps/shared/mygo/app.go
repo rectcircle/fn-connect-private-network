@@ -46,8 +46,10 @@ type app struct {
 	readMu              sync.Mutex
 	authFlow            authorizationFlow
 	detectGen           uint64
-	privilegedNotified  bool
-	footerFeedbackGen   uint64
+	privilegedNotified   bool
+	postLoginGrace       bool
+	accessCodeProbedFNID string
+	footerFeedbackGen    uint64
 	footerFeedbackTimer *time.Timer
 
 	// Main status & diagnostics state.
@@ -79,6 +81,7 @@ type app struct {
 	needTwofa           *ui.Signal[bool]
 	loginMessage        *ui.Signal[string]
 	detectingAccessCode *ui.Signal[bool]
+	loginFocus          *ui.Signal[string]
 }
 
 func newApp(catalog map[string]string, backend daemonClient) *app {
@@ -123,6 +126,7 @@ func newApp(catalog map[string]string, backend daemonClient) *app {
 		needTwofa:           ui.NewSignal(false),
 		loginMessage:        ui.NewSignal(""),
 		detectingAccessCode: ui.NewSignal(false),
+		loginFocus:          ui.NewSignal(""),
 	}
 	a.settings = newSettingsController(a)
 	return a
@@ -778,11 +782,19 @@ func (a *app) applyStatus(st model.ClientStatus) {
 
 	if needsLoginState(st.State) {
 		a.loginRequired.Set(true)
-		if !a.showLogin.Peek() {
+		// Match legacy FnCPNApp.swift (`setup = editingServer || fnID.isEmpty`):
+		// only auto-open the login form when unconfigured (no saved NAS), never
+		// yank the user back to login on transient/post-login AUTH_REQUIRED.
+		if st.State == model.ClientUnconfigured && !a.postLoginGrace && !a.showLogin.Peek() {
 			a.prefillLoginFromDiagnostics(false)
 			a.showLogin.Set(true)
+			a.focusFirstLoginField()
+			if strings.TrimSpace(a.fnID.Peek()) != "" {
+				a.scheduleAccessCodeProbe(nil)
+			}
 		}
 	} else if st.State != model.ClientAuthorizing {
+		a.postLoginGrace = false
 		a.loginRequired.Set(false)
 		if a.showLogin.Peek() && !a.manualLogin.Peek() {
 			a.showLogin.Set(false)
@@ -876,8 +888,24 @@ func (a *app) openLogin(c *ui.Context, clearFields bool) {
 	a.trustDevice.Set(false)
 	a.needAccessCode.Set(false)
 	a.needTwofa.Set(false)
+	a.accessCodeProbedFNID = ""
 	a.loginMessage.Set("")
+
+	// Mirror legacy FnCPNApp.swift presentLogin: if the last daemon error for
+	// this saved NAS was an ACCESS_CODE_* challenge, reveal the field right away.
+	if !clearFields {
+		if normalized, err := client.NormalizeFNID(a.fnID.Peek()); err == nil {
+			diag := a.diagnostics.Peek()
+			st := a.status.Peek()
+			if normalized == diag.FNID && st.LastError != nil && strings.HasPrefix(st.LastError.RemoteCode, "ACCESS_CODE_") {
+				a.needAccessCode.Set(true)
+				a.accessCodeProbedFNID = normalized
+			}
+		}
+	}
+
 	a.showLogin.Set(true)
+	a.focusFirstLoginField()
 
 	if a.authFlow.hasPending() {
 		ctx := a.baseContext()
@@ -887,31 +915,75 @@ func (a *app) openLogin(c *ui.Context, clearFields bool) {
 			}
 		}()
 	}
+
+	// Automatically probe access-code requirement when opening with a prefilled FNID
+	// (aligned with legacy FnCPNApp.swift presentLogin -> scheduleAccessCodeProbe).
+	if !clearFields && strings.TrimSpace(a.fnID.Peek()) != "" {
+		a.scheduleAccessCodeProbe(c)
+	}
+}
+
+func (a *app) focusFirstLoginField() {
+	switch {
+	case strings.TrimSpace(a.fnID.Peek()) == "":
+		a.loginFocus.Set("fnID")
+	case a.needAccessCode.Peek():
+		a.loginFocus.Set("accessCode")
+	case strings.TrimSpace(a.username.Peek()) == "":
+		a.loginFocus.Set("username")
+	default:
+		a.loginFocus.Set("password")
+	}
 }
 
 func (a *app) detectAccessCodeAction(c *ui.Context) {
-	a.detectAccessCodeWithOptions(c, true)
+	a.scheduleAccessCodeProbe(c)
 }
 
-func (a *app) detectAccessCodeWithOptions(c *ui.Context, clearMessage bool) {
-	rawFNID := strings.TrimSpace(a.fnID.Peek())
-	if rawFNID == "" {
-		a.loginMessage.Set(a.trPeek("请输入 FN Connect ID、用户名和密码。"))
+// scheduleAccessCodeProbe mirrors apps/macos/FnCPNApp.swift scheduleAccessCodeProbe:
+// silently probes detect-access-code for the normalized FN Connect ID, caches
+// accessCodeProbedFNID to avoid redundant probes, resets access-code/2FA state
+// when the FNID changes or becomes invalid, and reveals the access-code input
+// without setting an error banner.
+func (a *app) scheduleAccessCodeProbe(c *ui.Context) {
+	if a.needTwofa.Peek() || a.busy.Peek() {
 		return
 	}
+	fnID, err := client.NormalizeFNID(a.fnID.Peek())
+	if err != nil {
+		if a.accessCodeProbedFNID == "" {
+			return
+		}
+		a.resetAccessCodeProbeState()
+		return
+	}
+	if fnID == a.accessCodeProbedFNID {
+		return
+	}
+	if a.accessCodeProbedFNID != "" {
+		a.resetAccessCodeProbeState()
+	}
+	if a.detectingAccessCode.Peek() {
+		return
+	}
+
 	a.mu.Lock()
 	a.detectGen++
 	gen := a.detectGen
 	a.mu.Unlock()
 
 	a.detectingAccessCode.Set(true)
-	if clearMessage {
-		a.loginMessage.Set("")
-	}
 	ctx := a.baseContext()
+	post := func(fn func()) {
+		if c != nil {
+			c.Post(fn)
+			return
+		}
+		a.postUI(func(*ui.Context) { fn() })
+	}
 
 	go func() {
-		required, err := detectAccessCode(ctx, a.backend, rawFNID)
+		required, probeErr := detectAccessCode(ctx, a.backend, fnID)
 		if ctx.Err() != nil {
 			return
 		}
@@ -921,21 +993,52 @@ func (a *app) detectAccessCodeWithOptions(c *ui.Context, clearMessage bool) {
 		if stale {
 			return
 		}
-		c.Post(func() {
+		post(func() {
 			if ctx.Err() != nil {
 				return
 			}
 			a.detectingAccessCode.Set(false)
-			if err != nil {
-				a.loginMessage.Set(describeError(err, a.trPeek))
+			if a.needTwofa.Peek() || a.busy.Peek() || !a.showLogin.Peek() {
 				return
 			}
+			curFNID, curErr := client.NormalizeFNID(a.fnID.Peek())
+			if curErr != nil || curFNID != fnID {
+				a.scheduleAccessCodeProbe(c)
+				return
+			}
+			if a.accessCodeProbedFNID == fnID {
+				return
+			}
+			if probeErr != nil {
+				return
+			}
+			a.accessCodeProbedFNID = fnID
 			a.needAccessCode.Set(required)
-			if required {
-				a.loginMessage.Set(a.trPeek("该 NAS 开启了访问码，请输入访问码"))
+			if required && a.accessCode.Peek() == "" {
+				curFocus := a.loginFocus.Peek()
+				if curFocus == "" || curFocus == "fnID" || (curFocus == "password" && a.password.Peek() == "") {
+					a.loginFocus.Set("accessCode")
+				}
 			}
 		})
 	}()
+}
+
+func (a *app) resetAccessCodeProbeState() {
+	a.accessCodeProbedFNID = ""
+	a.accessCode.Set("")
+	a.twofaCode.Set("")
+	a.needAccessCode.Set(false)
+	a.needTwofa.Set(false)
+	a.loginMessage.Set("")
+	if a.authFlow.hasPending() {
+		ctx := a.baseContext()
+		go func() {
+			if err := a.authFlow.cancel(ctx, a.backend); err != nil {
+				appLogger().Warn("cancel pending authorization flow failed", "err", err)
+			}
+		}()
+	}
 }
 
 func (a *app) submitLogin(c *ui.Context) {
@@ -958,11 +1061,18 @@ func (a *app) submitLogin(c *ui.Context) {
 		a.loginMessage.Set(a.trPeek("请输入 FN Connect ID、用户名和密码。"))
 		return
 	}
+	if a.needAccessCode.Peek() && input.AccessCode == "" {
+		a.loginMessage.Set(a.trPeek("请输入 fnOS 访问码"))
+		return
+	}
+	if a.needTwofa.Peek() && input.TwofaCode == "" {
+		a.loginMessage.Set(a.trPeek("请输入 OTP"))
+		return
+	}
 
-	// Clear sensitive fields on submission, matching apps/shared/fyne/view.go.
-	a.password.Set("")
-	a.accessCode.Set("")
-	a.twofaCode.Set("")
+	// Keep entered password/credentials intact across challenge retries; clear
+	// sensitive fields only on login success or explicit challenge transitions
+	// (aligned with legacy apps/macos/FnCPNApp.swift submitLogin/operationFinished).
 	a.busy.Set(true)
 	a.loginMessage.Set("")
 	a.lastAction.Set(client.MethodAuthorizeNative)
@@ -976,17 +1086,45 @@ func (a *app) submitLogin(c *ui.Context) {
 		}
 		if err != nil {
 			msg, needAccess, needOTP := classifyAuthFactor(err, a.trPeek)
-			appLogger().Warn("login failed", "need_access_code", needAccess, "need_twofa", needOTP, "err", err)
+			var remoteCode string
+			if failure := model.AsError(err); failure != nil {
+				remoteCode = failure.RemoteCode
+			}
+			appLogger().Warn("login failed", "remote_code", remoteCode, "need_access_code", needAccess, "need_twofa", needOTP, "err", err)
 			c.Post(func() {
 				if ctx.Err() != nil {
 					return
 				}
 				a.busy.Set(false)
-				if needAccess {
+				switch remoteCode {
+				case "ACCESS_CODE_REQUIRED", "ACCESS_CODE_INVALID", "ACCESS_CODE_RATE_LIMITED":
 					a.needAccessCode.Set(true)
-				}
-				if needOTP {
+					if normalized, normErr := client.NormalizeFNID(a.fnID.Peek()); normErr == nil {
+						a.accessCodeProbedFNID = normalized
+					}
+					a.loginFocus.Set("accessCode")
+				case "TWO_FACTOR_REQUIRED", "TWO_FACTOR_CODE_INVALID":
+					a.needAccessCode.Set(false)
+					a.accessCode.Set("")
 					a.needTwofa.Set(true)
+					if remoteCode == "TWO_FACTOR_CODE_INVALID" {
+						a.twofaCode.Set("")
+					}
+					a.loginFocus.Set("twofa")
+				case "TWO_FACTOR_SETUP_REQUIRED":
+					a.needAccessCode.Set(false)
+					a.accessCode.Set("")
+					a.needTwofa.Set(false)
+					a.twofaCode.Set("")
+				default:
+					if needAccess {
+						a.needAccessCode.Set(true)
+						a.loginFocus.Set("accessCode")
+					}
+					if needOTP {
+						a.needTwofa.Set(true)
+						a.loginFocus.Set("twofa")
+					}
 				}
 				a.loginMessage.Set(msg)
 			})
@@ -997,11 +1135,16 @@ func (a *app) submitLogin(c *ui.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			a.postLoginGrace = true
 			a.busy.Set(false)
 			a.loginRequired.Set(false)
 			a.manualLogin.Set(false)
 			a.needAccessCode.Set(false)
 			a.needTwofa.Set(false)
+			a.password.Set("")
+			a.accessCode.Set("")
+			a.twofaCode.Set("")
+			a.trustDevice.Set(false)
 			a.loginMessage.Set("")
 			a.showLogin.Set(false)
 		})
@@ -1015,6 +1158,7 @@ func (a *app) cancelLogin(c *ui.Context) {
 	}
 	a.needAccessCode.Set(false)
 	a.needTwofa.Set(false)
+	a.accessCodeProbedFNID = ""
 	a.loginMessage.Set("")
 	a.password.Set("")
 	a.accessCode.Set("")
@@ -1241,7 +1385,9 @@ func (a *app) backToCredentials(c *ui.Context) {
 	}
 	a.needTwofa.Set(false)
 	a.twofaCode.Set("")
+	a.trustDevice.Set(false)
 	a.loginMessage.Set("")
+	a.loginFocus.Set("password")
 	if a.authFlow.hasPending() {
 		ctx := a.baseContext()
 		go func() {
@@ -1264,7 +1410,6 @@ func (a *app) handleExternalAuthURI(rawURI string) {
 		a.fnID.Set(fnID)
 		a.openLogin(c, false)
 		a.loginMessage.Set(fmt.Sprintf("%s (%s)", a.trPeek("已收到外部授权请求，请登录确认"), reqID))
-		a.detectAccessCodeWithOptions(c, false)
 	})
 }
 

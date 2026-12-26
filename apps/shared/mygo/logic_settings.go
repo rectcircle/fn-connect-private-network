@@ -168,24 +168,65 @@ func fetchMeasurementPreview(ctx context.Context, backend daemonClient, kind, li
 	return out, err
 }
 
-func streamSpeedTest(ctx context.Context, backend daemonClient, target string, onUpdate func(client.SpeedTestStatus)) (client.SpeedTestStatus, error) {
-	var last client.SpeedTestStatus
+func streamSpeedTest(ctx context.Context, backend daemonClient, target string, onUpdate func(speedTestSnapshot)) (speedTestSnapshot, error) {
+	var last speedTestSnapshot
 	req := client.SpeedTestRequest{Link: target}
 	err := backend.Stream(ctx, client.MethodSpeedTest, req, func(raw json.RawMessage) (bool, error) {
-		var st client.SpeedTestStatus
+		var snap speedTestSnapshot
 		if len(raw) > 0 {
-			if err := json.Unmarshal(raw, &st); err != nil {
+			if err := json.Unmarshal(raw, &snap); err != nil {
 				return true, err
 			}
-			last = st
+			last = snap
 			if onUpdate != nil {
-				onUpdate(st)
+				onUpdate(snap)
 			}
 		}
-		done := !st.Active && (st.Outcome != "" || st.Stage == "complete" || st.Stage == "completed" || st.Stage == "failed" || st.Stage == "canceled" || st.Error != "")
+		done := !snap.Active && (snap.Outcome != "" || snap.Stage == "complete" || snap.Stage == "completed" || snap.Stage == "failed" || snap.Stage == "canceled" || snap.Error != "")
 		return done, nil
 	})
 	return last, err
+}
+
+// formatSpeedTestFailures mirrors apps/macos/FnCPNApp.swift LinkSettingsController.render:
+// when a speedtest finishes, any per-link failures reported in view.rows (or
+// SpeedTestStatus.Results as fallback) are surfaced as localized failure lines
+// instead of silently leaving "—" cells with no explanation.
+func formatSpeedTestFailures(snap speedTestSnapshot, tr func(string) string) string {
+	var failures []string
+	if len(snap.View.Rows) > 0 {
+		for _, row := range snap.View.Rows {
+			if row.State != "failed" {
+				continue
+			}
+			reason := strings.TrimSpace(row.Status)
+			if reason != "" {
+				reason = tr(reason)
+			} else if strings.TrimSpace(row.Detail) != "" {
+				reason = strings.TrimSpace(row.Detail)
+			} else {
+				reason = tr("测速失败")
+			}
+			failures = append(failures, speedTestLinkLabel(row.ID, tr)+" · "+reason)
+		}
+		return strings.Join(failures, "\n")
+	}
+	for _, r := range snap.Results {
+		if r.Outcome != "failed" && r.Outcome != "unavailable" && strings.TrimSpace(r.Error) == "" {
+			continue
+		}
+		raw := strings.TrimSpace(r.Error + r.Message)
+		reason := cf.FailureSummary(raw)
+		if reason != "" {
+			reason = tr(reason)
+		} else if raw != "" {
+			reason = raw
+		} else {
+			reason = tr("测速失败")
+		}
+		failures = append(failures, speedTestLinkLabel(r.Link, tr)+" · "+reason)
+	}
+	return strings.Join(failures, "\n")
 }
 
 // Speedtest link selector helpers.

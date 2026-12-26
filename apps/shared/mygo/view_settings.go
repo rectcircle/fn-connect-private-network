@@ -648,26 +648,138 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 				})
 			})
 
-			// Live status line while entry optimization is running (no 4-step workflow box)
+			// Live entry optimization progress view (aligned with legacy macOS MeasurementSnapshotView:
+			// renders steps, scope, summary, and live candidate rows table while screening/testing).
 			ui.Show(func() bool {
+				v := sc.cfProgressView.Get()
+				if len(v.Steps) > 0 || len(v.Rows) > 0 || v.Summary != "" {
+					return true
+				}
 				if !sc.cfOptimizing.Get() {
 					return false
 				}
-				return sc.cfProgressView.Get().Summary != "" || sc.cfStatus.Get().Message != "" || sc.cfStatus.Get().Stage != ""
+				st := sc.cfStatus.Get()
+				return st.Message != "" || st.Stage != ""
 			}, func() {
-				ui.Text(func() string {
-					if sum := sc.cfProgressView.Get().Summary; sum != "" {
-						return sum
-					}
-					st := sc.cfStatus.Get()
-					if st.Message != "" {
-						return st.Message
-					}
-					if st.Total > 0 {
-						return fmt.Sprintf("%s (%d/%d · %.1f Mbps)", st.Stage, st.Candidate, st.Total, st.Mbps)
-					}
-					return st.Stage
-				}).Selectable().Style(styleCaption)
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(12, 14),
+					s.Gap(10),
+					s.Radius(radiusBanner),
+					s.BorderWidth(1),
+					s.BorderColor(colorNativeDivider),
+				).Children(func() {
+					// Step flow indicator
+					ui.Show(func() bool { return len(sc.cfProgressView.Get().Steps) > 0 }, func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+							ui.For(func() []cf.MeasurementStep { return sc.cfProgressView.Get().Steps }, func(step cf.MeasurementStep) string { return step.Label }, func(step cf.MeasurementStep) {
+								label := step.Label
+								ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+									ui.Text(func() string {
+										st := findMeasurementStepState(sc.cfProgressView.Get().Steps, label)
+										return measurementStepGlyph(st)
+									}).Style(s.FontSize(11), s.TextColor(func() s.Color {
+										st := findMeasurementStepState(sc.cfProgressView.Get().Steps, label)
+										return measurementStepColor(st)
+									}))
+									ui.Text(func() string { return a.tr(label) }).Style(styleCaption, s.TextColor(func() s.Color {
+										st := findMeasurementStepState(sc.cfProgressView.Get().Steps, label)
+										return measurementStepColor(st)
+									}))
+								})
+							})
+						})
+					})
+
+					// Scope
+					ui.Show(func() bool { return sc.cfProgressView.Get().Scope != "" }, func() {
+						ui.Text(func() string { return a.tr(sc.cfProgressView.Get().Scope) }).Selectable().Style(styleCaption)
+					})
+
+					// Summary / fallback status line
+					ui.Show(func() bool {
+						if sc.cfProgressView.Get().Summary != "" {
+							return true
+						}
+						st := sc.cfStatus.Get()
+						return sc.cfOptimizing.Get() && (st.Message != "" || st.Stage != "")
+					}, func() {
+						ui.Text(func() string {
+							if sum := sc.cfProgressView.Get().Summary; sum != "" {
+								parts := strings.Split(sum, "\n")
+								for i, p := range parts {
+									parts[i] = a.tr(p)
+								}
+								return strings.Join(parts, "\n")
+							}
+							st := sc.cfStatus.Get()
+							if st.Message != "" {
+								return st.Message
+							}
+							if st.Total > 0 {
+								return fmt.Sprintf("%s (%d/%d · %.1f Mbps)", st.Stage, st.Candidate, st.Total, st.Mbps)
+							}
+							return st.Stage
+						}).Selectable().Style(styleCaption)
+					})
+
+					// Live candidate rows table
+					ui.Show(func() bool { return len(sc.cfProgressView.Get().Rows) > 0 }, func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+							uiEntryProgressRow(
+								a.trFn("测试目标"),
+								a.trFn("延迟"),
+								a.trFn("下载"),
+								a.trFn("上传"),
+								a.trFn("状态"),
+								nil,
+								true,
+							)
+							ui.For(func() []cf.MeasurementRow { return sc.cfProgressView.Get().Rows }, func(r cf.MeasurementRow) string { return r.ID }, func(r cf.MeasurementRow) {
+								rowID := r.ID
+								uiEntryProgressRow(
+									func() string {
+										if cur, ok := findMeasurementRow(sc.cfProgressView.Get().Rows, rowID); ok {
+											return formatEntryProgressTarget(cur, a.tr)
+										}
+										return rowID
+									},
+									func() string {
+										if cur, ok := findMeasurementRow(sc.cfProgressView.Get().Rows, rowID); ok {
+											return formatLatencyMS(cur.Latency)
+										}
+										return "—"
+									},
+									func() string {
+										if cur, ok := findMeasurementRow(sc.cfProgressView.Get().Rows, rowID); ok {
+											return formatMbps(cur.Download)
+										}
+										return "—"
+									},
+									func() string {
+										if cur, ok := findMeasurementRow(sc.cfProgressView.Get().Rows, rowID); ok {
+											return formatMbps(cur.Upload)
+										}
+										return "—"
+									},
+									func() string {
+										if cur, ok := findMeasurementRow(sc.cfProgressView.Get().Rows, rowID); ok {
+											return formatEntryProgressStatus(cur, a.tr)
+										}
+										return ""
+									},
+									func() s.Color {
+										if cur, ok := findMeasurementRow(sc.cfProgressView.Get().Rows, rowID); ok {
+											return measurementStepColor(cur.State)
+										}
+										return colorNativeMuted
+									},
+									false,
+								)
+							})
+						})
+					})
+				})
 			})
 
 			// Recent Entry History (reverse chronological, aligned with legacy renderEntryHistory)
@@ -722,7 +834,7 @@ func (a *app) settingsNetworkTab(c *ui.Context) {
 			uiSectionHeader(a.trFn("链路测速"))
 
 			ui.Show(func() bool { return sc.speedError.Get() != "" }, func() {
-				ui.Text(sc.speedError).Style(styleDangerTxt)
+				ui.Text(sc.speedError).Selectable().Style(styleDangerTxt)
 			})
 
 			// Target selector dropdown popover + Start / Cancel buttons (aligned with legacy macOS selector)
@@ -881,4 +993,116 @@ func uiSpeedTestTableRow(col0, col1, col2, col3 func() string, header bool) {
 			ui.Text(col3).Style(valStyle)
 		})
 	})
+}
+
+func uiEntryProgressRow(col0, col1, col2, col3, col4 func() string, statusColor func() s.Color, header bool) {
+	targetStyle := styleCaption
+	valStyle := styleMonoMuted
+	statusStyle := styleCaption
+	if !header {
+		targetStyle = styleBody
+		valStyle = styleMono
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Box().Style(s.Width(190), s.Shrink(0)).Children(func() {
+			ui.Text(col0).Selectable().Style(targetStyle)
+		})
+		ui.Box().Style(s.Width(68), s.Shrink(0)).Children(func() {
+			ui.Text(col1).Style(valStyle)
+		})
+		ui.Box().Style(s.Width(82), s.Shrink(0)).Children(func() {
+			ui.Text(col2).Style(valStyle)
+		})
+		ui.Box().Style(s.Width(82), s.Shrink(0)).Children(func() {
+			ui.Text(col3).Style(valStyle)
+		})
+		ui.Box().Style(s.Grow(1)).Children(func() {
+			if statusColor != nil && !header {
+				ui.Text(col4).Selectable().Style(statusStyle, s.TextColor(statusColor))
+			} else {
+				ui.Text(col4).Selectable().Style(statusStyle)
+			}
+		})
+	})
+}
+
+func findMeasurementStepState(steps []cf.MeasurementStep, label string) string {
+	for _, step := range steps {
+		if step.Label == label {
+			return step.State
+		}
+	}
+	return "pending"
+}
+
+func measurementStepGlyph(state string) string {
+	switch state {
+	case "complete":
+		return toneGlyph(toneSuccess)
+	case "running":
+		return toneGlyph(toneWarning)
+	case "failed":
+		return toneGlyph(toneDanger)
+	default:
+		return toneGlyph(toneMuted)
+	}
+}
+
+func measurementStepColor(state string) s.Color {
+	switch state {
+	case "running":
+		return s.Palette.Accent
+	case "failed":
+		return s.Palette.Danger
+	default:
+		return colorNativeMuted
+	}
+}
+
+func findMeasurementRow(rows []cf.MeasurementRow, id string) (cf.MeasurementRow, bool) {
+	for _, row := range rows {
+		if row.ID == id {
+			return row, true
+		}
+	}
+	return cf.MeasurementRow{}, false
+}
+
+func formatEntryProgressTarget(row cf.MeasurementRow, tr func(string) string) string {
+	parts := make([]string, 0, 5)
+	if row.Label != "" {
+		parts = append(parts, tr(row.Label))
+	}
+	if row.Protocol != "" {
+		parts = append(parts, row.Protocol)
+	}
+	if row.Family != "" {
+		parts = append(parts, "IPv"+row.Family)
+	}
+	if row.IP != "" {
+		parts = append(parts, row.IP)
+	}
+	if row.Location != "" {
+		parts = append(parts, row.Location)
+	}
+	line := strings.Join(parts, " · ")
+	tags := make([]string, 0, 2)
+	if row.Current {
+		tags = append(tags, tr("当前"))
+	}
+	if row.Recommended {
+		tags = append(tags, tr("推荐"))
+	}
+	if len(tags) > 0 {
+		line += " (" + strings.Join(tags, " · ") + ")"
+	}
+	return line
+}
+
+func formatEntryProgressStatus(row cf.MeasurementRow, tr func(string) string) string {
+	status := tr(row.Status)
+	if row.State == "running" && row.ElapsedMS > 0 {
+		status += fmt.Sprintf(" · %.1f s", float64(row.ElapsedMS)/1000.0)
+	}
+	return status
 }
