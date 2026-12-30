@@ -5,10 +5,13 @@ package windowsinstall
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/Microsoft/go-winio"
 	"github.com/rectcircle/fn-connect-private-network/internal/ipc"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
+	"golang.org/x/sys/windows"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -128,5 +131,27 @@ func TestStopReleasedDaemonProtocol(t *testing.T) {
 				t.Fatal("historical server did not stop")
 			}
 		})
+	}
+}
+
+func TestShouldRetryStopDaemonInUserSession(t *testing.T) {
+	for _, err := range []error{
+		fmt.Errorf("identify daemon for maintenance: %w", windows.ERROR_BROKEN_PIPE),
+		fmt.Errorf("identify daemon for maintenance: %w", io.EOF),
+		fmt.Errorf("identify daemon for maintenance: %w", io.ErrUnexpectedEOF),
+	} {
+		if !shouldRetryStopDaemonInUserSession(err) {
+			t.Fatalf("expected session-user fallback for %v", err)
+		}
+	}
+	for _, err := range []error{
+		nil,
+		errors.New("daemon refused maintenance: denied"),
+		context.DeadlineExceeded,
+		windows.ERROR_ACCESS_DENIED,
+	} {
+		if shouldRetryStopDaemonInUserSession(err) {
+			t.Fatalf("unexpected session-user fallback for %v", err)
+		}
 	}
 }

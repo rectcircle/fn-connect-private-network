@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -88,6 +89,14 @@ func cleanupNetwork(ctx context.Context, state string, recover func(context.Cont
 	return recover(ctx)
 }
 
+func StopCurrentSessionDaemon() error {
+	var session uint32
+	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &session); err != nil {
+		return err
+	}
+	return stopClientDaemonInSession(session)
+}
+
 func StopAllClientDaemons() error {
 	if !IsLocalSystem() {
 		return errors.New("internal-stop-daemons must run as LocalSystem")
@@ -111,8 +120,78 @@ func StopAllClientDaemons() error {
 	sort.Slice(sessionIDs, func(i, j int) bool { return sessionIDs[i] < sessionIDs[j] })
 	for _, sessionID := range sessionIDs {
 		if err := stopClientDaemonInSession(sessionID); err != nil {
+			if shouldRetryStopDaemonInUserSession(err) {
+				if fallbackErr := stopClientDaemonAsSessionUser(sessionID); fallbackErr == nil {
+					continue
+				} else {
+					return fmt.Errorf("stop client daemon in session %d: %w (session-user fallback failed: %v)", sessionID, err, fallbackErr)
+				}
+			}
 			return fmt.Errorf("stop client daemon in session %d: %w", sessionID, err)
 		}
+	}
+	return nil
+}
+
+// shouldRetryStopDaemonInUserSession detects when a pre-fix user-mode client
+// daemon drops a LocalSystem maintenance connection before replying because its
+// IdentifyPeer called OpenProcess on the LocalSystem installer process.
+func shouldRetryStopDaemonInUserSession(err error) bool {
+	return errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func stopClientDaemonAsSessionUser(sessionID uint32) error {
+	var token windows.Token
+	if err := windows.WTSQueryUserToken(sessionID, &token); err != nil {
+		return fmt.Errorf("query user token for session %d: %w", sessionID, err)
+	}
+	defer token.Close()
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve installer helper path: %w", err)
+	}
+	appName, err := windows.UTF16PtrFromString(executable)
+	if err != nil {
+		return err
+	}
+	cmdLine, err := windows.UTF16PtrFromString(fmt.Sprintf(`"%s" stop-session-daemon`, executable))
+	if err != nil {
+		return err
+	}
+	var startupInfo windows.StartupInfo
+	startupInfo.Cb = uint32(unsafe.Sizeof(startupInfo))
+	var processInfo windows.ProcessInformation
+	if err := windows.CreateProcessAsUser(
+		token,
+		appName,
+		cmdLine,
+		nil,
+		nil,
+		false,
+		windows.CREATE_NO_WINDOW,
+		nil,
+		nil,
+		&startupInfo,
+		&processInfo,
+	); err != nil {
+		return fmt.Errorf("start session-user stop helper in session %d: %w", sessionID, err)
+	}
+	defer windows.CloseHandle(processInfo.Thread)
+	defer windows.CloseHandle(processInfo.Process)
+	event, err := windows.WaitForSingleObject(processInfo.Process, 15000)
+	if err != nil {
+		return fmt.Errorf("wait for session-user stop helper: %w", err)
+	}
+	if event != windows.WAIT_OBJECT_0 {
+		_ = windows.TerminateProcess(processInfo.Process, 1)
+		return fmt.Errorf("session-user stop helper timed out in session %d (wait result %d)", sessionID, event)
+	}
+	var exitCode uint32
+	if err := windows.GetExitCodeProcess(processInfo.Process, &exitCode); err != nil {
+		return fmt.Errorf("read session-user stop helper exit code: %w", err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("session-user stop helper exited with code %d in session %d", exitCode, sessionID)
 	}
 	return nil
 }
