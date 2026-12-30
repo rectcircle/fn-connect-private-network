@@ -635,6 +635,18 @@ func formatPrivilegedStatus(diag model.ClientDiagnostics, tr func(string) string
 	return tr("不可用")
 }
 
+// privilegedServiceNeedsRepair reports whether the Windows privileged helper
+// service requires repair. Aligned with native Windows UI (main.cpp:
+// `g_configured && !g_privilegedAvailable`) and formatPrivilegedStatus:
+// only show repair when the service is degraded or unavailable, never when it
+// is already active ("已就绪") or installed and available ("可用").
+func privilegedServiceNeedsRepair(diag model.ClientDiagnostics) bool {
+	if diag.PrivilegedActive {
+		return false
+	}
+	return diag.PrivilegedDegraded || !diag.PrivilegedAvailable
+}
+
 // effectiveDiagnostics overlays live watch-client-status fields (especially
 // LastError and DNS.LastError) onto the latest diagnose snapshot so the
 // diagnostics box reflects connection/probe/DNS failures immediately without

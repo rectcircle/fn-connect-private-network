@@ -111,11 +111,15 @@ func uiNativeKVRow(label func() string, value func() string, mono bool, trailing
 		valStyle = styleNativeKVValMono
 	}
 	ui.Row().Style(styleNativeKVRow).Children(func() {
-		ui.Text(label).Style(styleNativeKVKey)
-		ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM), s.Grow(1)).Children(func() {
-			ui.Text(value).Selectable().Style(valStyle)
-			for _, fn := range trailing {
-				fn()
+		ui.Text(label).Style(styleNativeKVKey, s.Shrink(0))
+		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(spaceSM), s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Text(value).Selectable().Style(valStyle, s.Grow(1), s.MinWidth(0))
+			if len(trailing) > 0 {
+				ui.Row().Style(s.Align(s.Center), s.Gap(spaceSM), s.Shrink(0)).Children(func() {
+					for _, fn := range trailing {
+						fn()
+					}
+				})
 			}
 		})
 	})

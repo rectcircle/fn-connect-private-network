@@ -490,12 +490,19 @@ func (a *app) cleanupOnQuit() {
 // cleanupOnSessionEnding handles OS session shutdown / Windows MSI maintenance
 // (WM_ENDSESSION via mygo.QuitEvent.SessionEnding). It stops UI loops and tears
 // down UI windows/tray synchronously WITHOUT calling shutdown-client-daemon or
-// altering the daemon's connection intent.
+// altering the daemon's connection intent, and requests event-loop quit so
+// Windows (where mygo's WM_ENDSESSION handler calls Terminating without
+// PostQuitMessage) exits GetMessageW cleanly instead of lingering as a
+// windowless zombie process during MSI Restart Manager / Wix4CloseApplications.
 func (a *app) cleanupOnSessionEnding() {
 	a.mu.Lock()
 	a.quitting = true
+	host := a.host
 	if a.cleanedUp {
 		a.mu.Unlock()
+		if host != nil {
+			host.RequestQuit()
+		}
 		return
 	}
 	a.cleanedUp = true
@@ -518,6 +525,9 @@ func (a *app) cleanupOnSessionEnding() {
 	}
 	if tray != nil {
 		tray.Destroy()
+	}
+	if host != nil {
+		host.RequestQuit()
 	}
 }
 
@@ -1292,14 +1302,31 @@ func formatHandshake(st model.ClientStatus) string {
 	return st.LastHandshake.Local().Format("15:04:05")
 }
 
-func formatDNS(st model.ClientStatus) string {
+func formatDNS(st model.ClientStatus, tr func(string) string) string {
 	if st.DNS.State == "" && st.DNS.Suffix == "" {
 		return "—"
 	}
-	if st.DNS.Suffix != "" {
-		return st.DNS.State + " · " + st.DNS.Suffix
+	if tr == nil {
+		tr = func(s string) string { return s }
 	}
-	return st.DNS.State
+	stateLabel := st.DNS.State
+	switch strings.ToLower(strings.TrimSpace(st.DNS.State)) {
+	case "ready":
+		stateLabel = tr("就绪")
+	case "preparing":
+		stateLabel = tr("正在读取")
+	case "degraded":
+		stateLabel = tr("降级")
+	case "inactive":
+		stateLabel = tr("未连接")
+	}
+	if st.DNS.Suffix != "" {
+		if stateLabel == "" {
+			return st.DNS.Suffix
+		}
+		return stateLabel + " · " + st.DNS.Suffix
+	}
+	return stateLabel
 }
 
 func clientStatusEqual(a, b model.ClientStatus) bool {

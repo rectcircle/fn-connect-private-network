@@ -195,6 +195,9 @@ func describeError(err error, tr func(string) string) string {
 	if err == nil {
 		return ""
 	}
+	if tr == nil {
+		tr = func(s string) string { return s }
+	}
 	failure := model.AsError(err)
 	if failure == nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
@@ -207,6 +210,45 @@ func describeError(err error, tr func(string) string) string {
 	}
 	if isIPCConnectionClosed(err, failure) {
 		return tr("客户端服务不可用")
+	}
+	switch failure.RemoteCode {
+	case "ACCESS_CODE_REQUIRED":
+		return tr("该 NAS 开启了访问码，请输入访问码")
+	case "ACCESS_CODE_INVALID":
+		return tr("访问码不正确，请重试")
+	case "ACCESS_CODE_RATE_LIMITED":
+		return tr("访问码尝试次数过多，请稍后重试")
+	case "TWO_FACTOR_REQUIRED":
+		return tr("该账号需要两步验证，请输入 OTP")
+	case "TWO_FACTOR_CODE_INVALID":
+		return tr("OTP 不正确，请重试")
+	case "TWO_FACTOR_SETUP_REQUIRED":
+		return tr("该账号要求两步验证，请先在 fnOS 网页端完成绑定")
+	}
+	if failure.Operation == "native_session.connect" && (failure.Code == model.ErrorUnavailable || failure.Code == model.ErrorTimeout) {
+		return tr("服务不可用。请检查网络连接、NAS 上的 FN Connect 是否已启用，以及 FN Connect ID 是否正确。")
+	}
+	switch failure.Code {
+	case model.ErrorAuthRequired:
+		if strings.Contains(failure.Operation, "native_session.authenticate") {
+			return tr("用户名或密码无效，请重试")
+		}
+		if strings.TrimSpace(failure.Message) == "请先登录 NAS" {
+			return tr("请先登录 NAS")
+		}
+		return tr("登录已失效，请重新登录。")
+	case model.ErrorDeviceRevoked:
+		return tr("设备授权已撤销，请重新登录。")
+	case model.ErrorServerUnavailable:
+		return tr("未找到 FnCPN 服务，请在 fnOS 安装或启动 FnCPN 后重新连接。")
+	case model.ErrorPermissionDenied:
+		return tr("权限不足，无法完成操作。")
+	case model.ErrorVersionIncompatible:
+		return versionUpgradeHint(failure, tr)
+	case model.ErrorFailedPrecondition:
+		if strings.EqualFold(strings.TrimSpace(failure.Message), "DNS lease is no longer active") {
+			return tr("DNS 降级")
+		}
 	}
 	if failure.Detail != "" && failure.Message != "" {
 		if strings.EqualFold(strings.TrimSpace(failure.Detail), strings.TrimSpace(failure.Message)) {

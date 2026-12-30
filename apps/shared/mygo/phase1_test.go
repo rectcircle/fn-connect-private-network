@@ -316,8 +316,10 @@ func TestPhase1SessionEndingDoesNotStopDaemon(t *testing.T) {
 	lc := &fakeDaemonLifecycle{startedByUs: true}
 	tray := &fakeTray{}
 	sh := &fakeSettingsHost{}
+	host := &fakeWindowHost{}
 	a := newApp(nil, daemon)
 	a.setDaemonLifecycle(lc)
+	a.setWindowHost(host)
 	a.setTray(tray)
 	a.setSettingsHost(sh)
 	a.daemonStartedUs = true
@@ -331,6 +333,39 @@ func TestPhase1SessionEndingDoesNotStopDaemon(t *testing.T) {
 	}
 	if sh.closed == 0 {
 		t.Fatalf("expected settings window closed on session ending")
+	}
+	if host.quits != 1 {
+		t.Fatalf("cleanupOnSessionEnding must request loop quit so Windows WM_ENDSESSION exits GetMessageW, got %d quit requests", host.quits)
+	}
+	if prevented := a.handleWindowClose(); prevented {
+		t.Fatalf("expected window close not to be prevented after session ending")
+	}
+
+	// Second call (e.g. duplicate WM_ENDSESSION) must remain idempotent on
+	// teardown without stopping daemon, while still permitting loop quit.
+	a.cleanupOnSessionEnding()
+	if lc.stopCalls != 0 {
+		t.Fatalf("repeated cleanupOnSessionEnding must NOT stop daemon, got %d stop calls", lc.stopCalls)
+	}
+	if host.quits != 2 {
+		t.Fatalf("expected repeated cleanupOnSessionEnding to request quit again, got %d", host.quits)
+	}
+}
+
+func TestDescribeErrorLocalizesDNSLeaseInactive(t *testing.T) {
+	err := model.NewError(model.ErrorFailedPrecondition, "DNS lease is no longer active", true)
+	trZH := func(s string) string { return s }
+	trEN := func(s string) string {
+		if s == "DNS 降级" {
+			return "DNS degraded"
+		}
+		return s
+	}
+	if got := describeError(err, trZH); got != "DNS 降级" {
+		t.Fatalf("describeError(dns lease inactive, zh) = %q, want %q", got, "DNS 降级")
+	}
+	if got := describeError(err, trEN); got != "DNS degraded" {
+		t.Fatalf("describeError(dns lease inactive, en) = %q, want %q", got, "DNS degraded")
 	}
 }
 

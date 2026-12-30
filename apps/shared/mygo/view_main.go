@@ -213,7 +213,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 			}, true)
 			uiNativeKVRow(a.trFn("网络接口"), func() string { return formatInterface(a.status.Get()) }, true)
 			uiNativeKVRow(a.trFn("最近握手"), func() string { return formatHandshake(a.status.Get()) }, true)
-			uiNativeKVRow(func() string { return "DNS" }, func() string { return formatDNS(a.status.Get()) }, true, func() {
+			uiNativeKVRow(func() string { return "DNS" }, func() string { return formatDNS(a.status.Get(), a.tr) }, true, func() {
 				ui.Show(func() bool { return a.status.Get().DNS.Suffix != "" }, func() {
 					uiIconButton(
 						iconCopy,
@@ -228,8 +228,7 @@ func (a *app) mainPanelView(c *ui.Context) {
 			})
 			uiNativeKVRow(a.trFn("特权服务"), func() string { return formatPrivilegedStatus(a.diagnostics.Get(), a.tr) }, false, func() {
 				ui.Show(func() bool {
-					d := a.diagnostics.Get()
-					return runtime.GOOS == "windows" && !d.PrivilegedActive
+					return runtime.GOOS == "windows" && a.statusLoaded.Get() && a.daemonReachable.Get() && privilegedServiceNeedsRepair(a.diagnostics.Get())
 				}, func() {
 					ui.Button(a.trFn("修复服务")).
 						Style(styleNativeInlineBtn).
@@ -282,15 +281,17 @@ func (a *app) mainPanelView(c *ui.Context) {
 				s.MinWidth(108),
 			)
 
-			uiLabeledIconButton(
-				iconPersonKey,
-				a.trFn("重新登录"),
-				a.trFn("重新登录"),
-				false,
-				func() bool { return a.busy.Get() },
-				func() { a.openLogin(c, false) },
-				styleNativeActionBtn,
-			)
+			ui.Show(func() bool { return !needsLoginState(a.status.Get().State) }, func() {
+				uiLabeledIconButton(
+					iconPersonKey,
+					a.trFn("重新登录"),
+					a.trFn("重新登录"),
+					false,
+					func() bool { return a.busy.Get() },
+					func() { a.openLogin(c, false) },
+					styleNativeActionBtn,
+				)
+			})
 
 			uiLabeledIconButton(
 				iconRefresh,
