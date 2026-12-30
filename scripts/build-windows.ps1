@@ -2,7 +2,6 @@
 [CmdletBinding()]
 param(
     [ValidateSet('all', 'arm64', 'x64')][string]$Architecture = 'all',
-    [ValidateSet('mygo', 'native')][string]$Ui = 'mygo',
     [string]$OutputRoot = 'dist/windows-native'
 )
 
@@ -47,11 +46,8 @@ $wixUiExtension = Join-Path $projectRoot '.dev/tools/wix/.wix/extensions/WixTool
 $wintunRoot = Join-Path $projectRoot '.dev/dependencies/wintun/0.14.1'
 $wintunLicense = Join-Path $wintunRoot 'LICENSE.txt'
 $webView2Bootstrapper = Join-Path $projectRoot '.dev/dependencies/webview2/MicrosoftEdgeWebView2Setup.exe'
-$nativeUiSource = Join-Path $projectRoot 'apps/windows'
+$windowsPackagingDir = Join-Path $projectRoot 'apps/windows/packaging'
 $mygoUiSource = Join-Path $projectRoot 'apps/shared/mygo'
-$nativeUiSdkProject = Join-Path $nativeUiSource 'WebView2SDK.csproj'
-$nativeUiNuget = Join-Path $projectRoot '.dev/native-ui-nuget'
-$nativeUiSdkRoot = Join-Path $nativeUiNuget 'microsoft.web.webview2/1.0.4258.31'
 $architectures = if ($Architecture -eq 'all') { @('arm64', 'x64') } else { @($Architecture) }
 
 function Invoke-Checked([string]$File, [string[]]$Arguments) {
@@ -217,7 +213,7 @@ public static class FnCPNResEmbedder {
 function Build-MyGoWindowsUI([string]$Architecture, [string]$GoArch, [string]$StageDir, [string]$OutputExecutable) {
     $rcTool = Find-WindowsSdkTool 'rc.exe'
     $iconPath = (Join-Path $projectRoot 'assets/branding/AppIcon.ico') -replace '\\', '/'
-    $manifestPath = (Join-Path $nativeUiSource 'app.manifest') -replace '\\', '/'
+    $manifestPath = (Join-Path $windowsPackagingDir 'app.manifest') -replace '\\', '/'
     $numericParts = @($installerVersion.Split('.'))
     while ($numericParts.Count -lt 3) { $numericParts += '0' }
     $versionResource = ($numericParts[0..2] -join ',')
@@ -706,14 +702,9 @@ if (-not (Test-Path -LiteralPath $wixUtilExtension -PathType Leaf)) { throw "WiX
 if (-not (Test-Path -LiteralPath $wintunLicense -PathType Leaf)) { throw "Wintun 0.14.1 缺失：$wintunRoot。先运行 scripts/setup-windows.ps1。" }
 if (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'assets/branding/AppIcon.ico') -PathType Leaf)) { throw 'Windows application icon is missing: assets/branding/AppIcon.ico' }
 if (-not (Test-Path -LiteralPath $webView2Bootstrapper -PathType Leaf)) { throw "WebView2 官方 Evergreen Bootstrapper 缺失：$webView2Bootstrapper。先运行 scripts/setup-windows.ps1。" }
-$appManifest = Join-Path $nativeUiSource 'app.manifest'
+$appManifest = Join-Path $windowsPackagingDir 'app.manifest'
 Assert-WindowsDpiAwarenessManifest $appManifest
 $manifestTool = Find-WindowsManifestTool
-if ($Ui -eq 'native') {
-    $null = New-Item -ItemType Directory -Force -Path $nativeUiNuget
-    Invoke-Checked 'dotnet' @('restore', $nativeUiSdkProject, "-p:RestorePackagesPath=$nativeUiNuget")
-    if (-not (Test-Path -LiteralPath (Join-Path $nativeUiSdkRoot 'build/native/include/WebView2.h') -PathType Leaf)) { throw 'Restored WebView2 native SDK is incomplete' }
-}
 $webView2Signature = Get-AuthenticodeSignature -LiteralPath $webView2Bootstrapper
 if ($webView2Signature.Status -ne 'Valid' -or $webView2Signature.SignerCertificate.Subject -notlike '*Microsoft Corporation*') { throw "WebView2 Bootstrapper Authenticode 签名无效：$($webView2Signature.Status)" }
 
@@ -743,24 +734,9 @@ foreach ($architecture in $architectures) {
     $uiOutput = Join-Path $payload 'ui'
     $null = New-Item -ItemType Directory -Force -Path $uiOutput
     $publishedExecutable = Join-Path $uiOutput 'FnCPN.UI.exe'
-    $hostArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-    if ($Ui -eq 'mygo') {
-        Build-MyGoWindowsUI -Architecture $architecture -GoArch $goArch -StageDir $stage -OutputExecutable $publishedExecutable
-        $hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
-        Write-Host "[windows-build] [$architecture] MyGo UI built with Go ($goArch, CGO_ENABLED=0, host process: $hostArchitecture)"
-    }
-    else {
-        $nativeBuild = Join-Path $projectRoot ".dev/windows-ui-$architecture"
-        $cmakeArch = if ($architecture -eq 'arm64') { 'ARM64' } else { 'x64' }
-        Invoke-Checked 'cmake' @('--fresh', '-S', $nativeUiSource, '-B', $nativeBuild, '-G', 'Visual Studio 17 2022', '-A', $cmakeArch, "-DWEBVIEW2_SDK_ROOT=$nativeUiSdkRoot", "-DFNCPN_UI_REVISION=$sourceRevision")
-        Invoke-Checked 'cmake' @('--build', $nativeBuild, '--config', 'Release', '--clean-first')
-        if ($architecture -eq $hostArch -or ($hostArch -eq 'arm64' -and $architecture -eq 'x64')) {
-            Invoke-Checked 'ctest' @('--test-dir', $nativeBuild, '-C', 'Release', '--output-on-failure')
-        }
-        Copy-Item -LiteralPath (Join-Path $nativeBuild 'Release/FnCPN.UI.exe') -Destination $publishedExecutable
-        $hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
-        Write-Host "[windows-build] [$architecture] native UI built with the $cmakeArch toolchain (host process: $hostArchitecture)"
-    }
+    Build-MyGoWindowsUI -Architecture $architecture -GoArch $goArch -StageDir $stage -OutputExecutable $publishedExecutable
+    $hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
+    Write-Host "[windows-build] [$architecture] MyGo UI built with Go ($goArch, CGO_ENABLED=0, host process: $hostArchitecture)"
     # Verify the published UI executable's own embedded revision, version, manifest, and icon.
     if ((Get-Item -LiteralPath $publishedExecutable).VersionInfo.Comments -ne "Source: $sourceRevision") {
         throw 'Windows UI source revision does not match this package build'
@@ -923,7 +899,7 @@ foreach ($architecture in $architectures) {
         productVersion = $version; installerVersion = $installerVersion; commit = $revision; workingTreeDirty = $sourceDirty; sourceFingerprint = $sourceFingerprint; architecture = $architecture
         installerLanguages = @('en-US', 'zh-CN')
         installerHelperBytes = (Get-Item -LiteralPath $installerHelper).Length; goDebugInfo = $false
-        uiTechnology = if ($Ui -eq 'mygo') { 'MyGo' } else { 'Win32' }; uiRuntime = if ($Ui -eq 'mygo') { 'static Go (CGO_ENABLED=0, Direct3D 11)' } else { 'static MSVC' }; webViewRuntime = 'shared Evergreen'
+        uiTechnology = 'MyGo'; uiRuntime = 'static Go (CGO_ENABLED=0, Direct3D 11)'; webViewRuntime = 'shared Evergreen'
         uiSourceRevision = $sourceRevision; uiSha256 = (Get-FileHash -LiteralPath $publishedExecutable -Algorithm SHA256).Hash
         builtAtUtc = [DateTime]::UtcNow.ToString('o'); signed = $false
         managedPaths = @((Split-Path -Leaf $msi), 'payload')

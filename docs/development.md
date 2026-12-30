@@ -27,16 +27,13 @@ go install ./cmd/fncpn
 
 ```bash
 ./scripts/build-all.sh
-./scripts/build-macos-pkg.sh                 # 默认 Swift/AppKit
-./scripts/build-macos-pkg.sh --ui wails      # Wails v2
+./scripts/build-macos-pkg.sh                 # MyGo 桌面 UI
 ./scripts/build-fpk.sh
 ```
 
-原生 macOS 与 fnOS 产物写入 `dist/`；Wails macOS PKG 默认写入 `dist/wails-v2/`，
-可用 `DIST_DIR` 指定其他输出目录。打包中间文件使用系统临时目录。
-macOS 两种 UI 共用应用标识、固定安装路径和安装维护流程，默认发布仍使用原生 UI。
-只构建 App 可使用 `build-native-macos.sh` 或 `build-wails-macos.sh`，详见
-[Wails 构建](#macos-wails-ui)。
+macOS 与 fnOS 产物写入 `dist/`，可用 `DIST_DIR` 指定其他输出目录。打包中间文件使用系统临时目录。
+只构建 App 可使用 `scripts/build-mygo-macos.sh`，详见
+[macOS MyGo UI](#macos-mygo-ui)。
 
 使用 `fnpack 1.3.4` 时，本地调试可显式设置 `FNOS_UNSIGNED=1`。使用已导入的
 开发者证书打包时直接运行 `./scripts/build-fpk.sh`，也可传入私钥和证书文件路径：
@@ -88,41 +85,27 @@ CI 检查不替代 fnOS x86/ARM 的真实 FPK 安装、升级、直连和中继�
 
 macOS 打包自动生成图标；需要手动更新时运行 `swift scripts/generate-icons.swift assets/branding`，生成资源随源码提交。其他平台使用已提交的生成资源，构建时不依赖 Swift。
 
-### macOS Wails UI
+### macOS MyGo UI
 
-依赖 Go（与根模块一致）、Node/npm、Xcode Command Line Tools、macOS 13+。
+依赖 Go（与根模块一致）、Xcode Command Line Tools、macOS 13+。
 
 ```sh
-go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
 # 从仓库根目录构建当前架构 App
-scripts/build-wails-macos.sh
-# 统一安装包入口：默认 native，显式选择 Wails
-scripts/build-macos-pkg.sh --ui wails
+scripts/build-mygo-macos.sh
+# 统一安装包入口
+scripts/build-macos-pkg.sh
 # 等价的便捷入口
-scripts/build-wails-macos.sh --pkg
+scripts/build-mygo-macos.sh --pkg
 # Intel 构建
-ARCH=x64 scripts/build-wails-macos.sh --pkg
+ARCH=x64 scripts/build-mygo-macos.sh --pkg
 ```
 
-App：`dist/macos-ui/wails/<架构>/FnCPN.app`。
-原生 App 可通过 `scripts/build-native-macos.sh` 构建，输出到
-`dist/macos-ui/native/<架构>/FnCPN.app`。两个构建器均支持 `--output /绝对路径/FnCPN.app`，
-输出必须不存在；默认开发输出允许重复构建。`apps/shared/wails/build/bin/` 是 Wails CLI 中间产物。
-安装包：`dist/wails-v2/fncpn-<产品版本>-macos-<架构>-unsigned.pkg`。
-产物使用本地 ad-hoc 签名，尚未公证。
-两种 UI 共用应用标识 `cn.rectcircle.fncpn`、URL scheme 和产品版本；PKG 都安装至
-`/Applications/FnCPN.app`，用于相互替换，不能作为两个独立产品并行安装。
-`build-macos-pkg.sh` 不带参数等价于 `--ui native`，默认输出目录仍为 `dist/`。
-Wails 默认 PKG 目录为 `dist/wails-v2/`；显式设置 `DIST_DIR` 可覆盖两者的输出目录。
+App：`dist/macos-ui/mygo/<架构>/FnCPN.app`，支持 `--output /绝对路径/FnCPN.app`（输出必须不存在；默认开发输出允许重复构建）。
+安装包：`dist/fncpn-<产品版本>-macos-<架构>-unsigned.pkg`。
+产物使用本地 ad-hoc 签名，尚未公证。`DIST_DIR` 可覆盖默认输出目录。
 
 直接运行 App 需要当前用户可访问的特权服务已安装；它会启动同源码构建并随 App
-携带的普通用户 daemon。首次安装应使用完整 PKG。PKG 使用现有原生安装器，安装到
-`/Applications/FnCPN.app` 并配套更新 Core 与特权组件，使用相同用户数据及卸载入口。
-不要同时运行原生和 Wails 两个 UI：两者共享 socket、身份及连接意图。
-开发 App 发现已有 daemon 时只复用它，退出不终止别的 UI 启动的服务；若版本不匹配，
-现有 IPC client 会明确拒绝通信，不放宽产品版本或 IPC 校验。
-
-只开发前端或调试绑定时可在 `apps/shared/wails/` 运行 `wails dev`，先通过完整 App/安装器准备 daemon。
+携带的普通用户 daemon。首次安装应使用完整 PKG，安装到 `/Applications/FnCPN.app` 并配套更新 Core 与特权组件，使用相同用户数据及卸载入口。
 
 ## Windows 开发与构建
 
@@ -168,20 +151,10 @@ pwsh -NoProfile -File scripts/check-windows.ps1
 build 默认按 ARM64、x64 构建，可指定 `-Architecture arm64` 或 `x64`，并通过 `-OutputRoot dist/<目录>` 选择输出位置。
 默认产物位于 `dist/windows-native/<架构>/`，包含未签名 MSI、解包 payload 和 `build-manifest.json`。清单记录产品版本、commit、dirty 状态、源码指纹、架构、构建时间及 MSI SHA256；构建拒绝覆盖输出目录中的未登记文件。
 
-check 验证版本/本地化生成资源、setup 回归、Go test/vet、安装维护协议历史/未来版本互通、原生 UI 与 MSI。它使用已有候选，不自动重建或安装；只检查源码用 `-SkipPackage`，单架构用 `-Architecture`，自定义产物目录用 `-PackageRoot`。
+check 验证版本/本地化生成资源、setup 回归、Go test/vet、安装维护协议历史/未来版本互通、MyGo UI 与 MSI。它使用已有候选，不自动重建或安装；只检查源码用 `-SkipPackage`，单架构用 `-Architecture`，自定义产物目录用 `-PackageRoot`。
 
-原生 UI 源码位于 `apps/windows/`，独立编译示例：
-
-```powershell
-cmake --fresh -S apps/windows -B .dev/windows-ui-arm64 -G "Visual Studio 17 2022" -A ARM64 -DWEBVIEW2_SDK_ROOT="$PWD/.dev/native-ui-nuget/microsoft.web.webview2/1.0.4258.31"
-cmake --build .dev/windows-ui-arm64 --config Release
-ctest --test-dir .dev/windows-ui-arm64 -C Release --output-on-failure
-```
-
-源码与 MSI 语言资源统一位于 `apps/windows/`，交付配置位于其 `packaging/`；共享图标仍引用 `assets/branding/`。
-构建入口保持不变，CMake 配置使用 `--fresh` 重建缓存，支持复用迁移前的构建目录。
-
-首次执行先运行 setup。构建 x64 时替换构建目录并使用 `-A x64`。UI 的中英文资源位于 `apps/windows/messages.json`，执行 `python scripts/sync-native-localizations.py` 更新 `Localization.h`。
+Windows 桌面 UI 源码位于 `apps/shared/mygo/`，交付配置（`app.manifest` 与 MSI 中英文语言资源）位于 `apps/windows/packaging/`；共享图标引用 `assets/branding/`。
+UI 的中英文资源统一维护在 `localization/messages.json`，执行 `python3 scripts/sync-localizations.py` 同步生成。
 维护协议测试需要完整 Git 历史（含 v1.0.7–v1.0.10 tag），
 在 `.dev/maintenance-compatibility/` 构建隔离进程并保存 commit/哈希清单；不会安装软件或操作用户 daemon。
 测试还把业务 IPC 改为 99、产品版本改为 9.0.0，验证新旧维护客户端双向退出和拒绝行为。
@@ -841,7 +814,7 @@ go test -race ./internal/client ./internal/ipc ./internal/platform/darwin
 ```sh
 (cd apps/shared/wails && MACOSX_DEPLOYMENT_TARGET=13.0 go test -race ./...)
 (cd apps/shared/wails/frontend && npm ci && npm test && npm run build)
-bash -n scripts/build-native-macos.sh scripts/build-wails-macos.sh scripts/build-macos-pkg.sh scripts/macos-app-common.sh
+bash -n scripts/build-mygo-macos.sh scripts/build-macos-pkg.sh scripts/macos-app-common.sh
 ```
 
 自动测试覆盖真实 IPC 编解码、多因子错误、组件版本不匹配、管理后台地址边界，以及
@@ -899,9 +872,8 @@ python3 scripts/sync-localizations.py --check
 node --test internal/server/web/index.test.cjs
 ```
 
-脚本生成 macOS `.lproj/Localizable.strings`、HarmonyOS `Messages.ets` 和管理页内嵌词典，并检查缺失翻译和参数一致性。
-生成文件需一起提交；macOS 打包会复制两种语言资源。`go test ./...` 包含资源同步检查及
-macOS 中英文/回退运行测试；`FNCPN_LAYOUT_CHECK=1 go test ./packaging -count=1` 检查两种语言的窗口布局。
+脚本生成 MyGo `resources/en.json`、Wails `en.json`、HarmonyOS `Messages.ets` 和管理页内嵌词典，并检查缺失翻译和参数一致性。
+生成文件需一起提交；`go test ./...` 包含资源同步检查。
 
 ## 产品版本与正式发布准备
 

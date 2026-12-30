@@ -116,9 +116,9 @@ jobs:
           $webview2Signature = Get-AuthenticodeSignature $webview2Cache
           if ($webview2Signature.Status -ne 'Valid' -or $webview2Signature.SignerCertificate.Subject -notlike '*Microsoft Corporation*') { throw 'Invalid Microsoft WebView2 bootstrapper signature' }
           Copy-Item -LiteralPath $webview2Cache -Destination $webview2
-      - name: Build ARM64 and x64 native Win32 clients and MSI packages
+      - name: Build ARM64 and x64 Windows clients and MSI packages
         run: ./scripts/build-windows.ps1
-      - name: Native UI and MSI smoke (x64)
+      - name: Windows UI and MSI smoke (x64)
         run: ./scripts/windows/test-ui-smoke.ps1 -Architecture x64
 
   check:

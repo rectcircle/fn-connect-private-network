@@ -8,35 +8,28 @@ export COPYFILE_DISABLE=1
 export COPY_EXTENDED_ATTRIBUTES_DISABLE=1
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UI=mygo
 BUNDLE_ID="${BUNDLE_ID:-cn.rectcircle.fncpn}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 PKG_SIGN_IDENTITY="${PKG_SIGN_IDENTITY:-}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --ui)
-      [ "$#" -ge 2 ] || { echo 'Missing --ui value' >&2; exit 2; }
-      UI="$2"; shift 2 ;;
     --bundle-id)
       [ "$#" -ge 2 ] && [ -n "$2" ] || { echo 'Missing --bundle-id value' >&2; exit 2; }
       BUNDLE_ID="$2"; shift 2 ;;
     --dev)
       BUNDLE_ID="cn.rectcircle.fncpn.mygo"; shift ;;
     --help|-h)
-      echo "Usage: $0 [--ui mygo|native|wails] [--bundle-id <id>] [--dev] (default: --ui mygo --bundle-id cn.rectcircle.fncpn)"
+      echo "Usage: $0 [--bundle-id <id>] [--dev] (default: --bundle-id cn.rectcircle.fncpn)"
       exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
-case "$UI" in mygo|native|wails) ;; *) echo 'UI must be mygo, native, or wails' >&2; exit 2 ;; esac
-# The default MyGo release location stays stable; dev and alternate UI packages are isolated.
+# The default MyGo release location stays stable; dev packages are isolated.
 if [ -z "${DIST_DIR:-}" ]; then
   if [ "$BUNDLE_ID" != "cn.rectcircle.fncpn" ]; then
     DIST_DIR="${ROOT_DIR}/dist/dev"
-  elif [ "$UI" = mygo ]; then
-    DIST_DIR="${ROOT_DIR}/dist"
   else
-    DIST_DIR="${ROOT_DIR}/dist/${UI}"
+    DIST_DIR="${ROOT_DIR}/dist"
   fi
 fi
 source "${ROOT_DIR}/scripts/release-version.sh"
@@ -92,9 +85,9 @@ mkdir -p \
     ./cmd/fncpn
 )
 
-# UI builders output a complete App bundle with parameterized Bundle ID (ADR-005).
+# UI builder outputs a complete MyGo App bundle with parameterized Bundle ID (ADR-005).
 ARCH="$ARCH" BUNDLE_ID="$BUNDLE_ID" CODESIGN_IDENTITY="$CODESIGN_IDENTITY" \
-  "$ROOT_DIR/scripts/build-${UI}-macos.sh" \
+  "$ROOT_DIR/scripts/build-mygo-macos.sh" \
   --output "$APP_DIR" --daemon "${TOOL_DIR}/fncpn" --bundle-id "$BUNDLE_ID"
 # Installed Apps use the fixed helper path. Standalone Apps bundle their daemon.
 rm "${APP_DIR}/Contents/Resources/fncpn"

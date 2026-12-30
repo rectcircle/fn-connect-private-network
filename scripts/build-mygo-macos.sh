@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ "${1:-}" = "--pkg" ]; then
   shift
-  exec "$ROOT_DIR/scripts/build-macos-pkg.sh" --ui mygo "$@"
+  exec "$ROOT_DIR/scripts/build-macos-pkg.sh" "$@"
 fi
 
 UI=mygo

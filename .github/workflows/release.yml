@@ -80,9 +80,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Generated product versions are stale' }
           python -X warn_default_encoding -W error::EncodingWarning scripts/sync-localizations.py --check
           if ($LASTEXITCODE -ne 0) { throw 'Generated localization catalogs are stale' }
-          python scripts/sync-native-localizations.py --check
-          if ($LASTEXITCODE -ne 0) { throw 'Generated native localization catalog is stale' }
-          ./scripts/windows/check-localization.ps1
           go test ./...
           if ($LASTEXITCODE -ne 0) { throw 'Windows Go tests failed' }
           go vet ./...
