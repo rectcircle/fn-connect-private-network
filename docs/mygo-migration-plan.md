@@ -1,6 +1,6 @@
 # MyGo 框架调研与多端 UI 收敛迁移方案
 
-状态：指引性文档（非详细执行文档；执行细节、验收状态与排期记录在 Orca Item 与各阶段 E2E 报告中）。调研基线：2026-12-14，目标开发分支：`feat/mygo`。进度：Phase 0 桌面 PoC 验证已完成（2026-12-18，E2E 全绿，见 [mygo-phase0-e2e.md](mygo-phase0-e2e.md)）；尚未进入正式替换阶段。
+状态：指引性文档（非详细执行文档；执行细节、验收状态与排期记录在 Orca Item 与仓库外各阶段 E2E 报告中）。调研基线：2026-12-14，目标开发分支：`feat/mygo`。进度：Phase 0 桌面 PoC 验证已完成（2026-12-18）、Phase 1 桌面 UI 对齐已完成、Phase 2 macOS 与 Windows 正式迁移及旧桌面 UI 清理已完成；Phase 3（Linux 与移动端）待后续按需启动。
 
 本文汇总对 [egoist/mygo](https://github.com/egoist/mygo) 框架的版本调研、与 FnCPN 现有架构的逐端适配评估、UI 收敛目标以及分阶段落地与验证门槛。遵循 [项目布局](project-layout.md) 与 [版本与兼容性](versioning-and-compatibility.md) 约束，调研结论与方案草稿不代表目标平台已完成验收。
 
