@@ -155,3 +155,84 @@ func TestShouldRetryStopDaemonInUserSession(t *testing.T) {
 		}
 	}
 }
+
+func TestIsSessionUIWindow(t *testing.T) {
+	isFnCPN := func(pid uint32) bool { return pid == 42 }
+	if !isSessionUIWindow(legacyUIWindowClass, 99, isFnCPN) {
+		t.Fatal("expected legacy FnCPN.NativeWindow to match")
+	}
+	if !isSessionUIWindow(mygoAppWindowClass, 42, isFnCPN) {
+		t.Fatal("expected MyGoApp owned by FnCPN.UI.exe to match")
+	}
+	if isSessionUIWindow(mygoAppWindowClass, 99, isFnCPN) {
+		t.Fatal("unrelated MyGoApp process must not match")
+	}
+	if isSessionUIWindow("MyGoWindow", 42, isFnCPN) {
+		t.Fatal("MyGoWindow content window must not match")
+	}
+	if isSessionUIWindow("OtherClass", 42, isFnCPN) {
+		t.Fatal("unrelated window class must not match")
+	}
+}
+
+func TestStopSessionClientOrchestration(t *testing.T) {
+	t.Run("ui running uses session-user helper directly", func(t *testing.T) {
+		directCalls, userCalls := 0, 0
+		err := stopSessionClient(1,
+			func(uint32) bool { return true },
+			func(uint32) error { directCalls++; return nil },
+			func(uint32) error { userCalls++; return nil },
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if directCalls != 0 || userCalls != 1 {
+			t.Fatalf("got direct=%d user=%d, want direct=0 user=1", directCalls, userCalls)
+		}
+	})
+
+	t.Run("no ui and direct pipe succeeds skips session-user helper", func(t *testing.T) {
+		directCalls, userCalls := 0, 0
+		err := stopSessionClient(1,
+			func(uint32) bool { return false },
+			func(uint32) error { directCalls++; return nil },
+			func(uint32) error { userCalls++; return nil },
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if directCalls != 1 || userCalls != 0 {
+			t.Fatalf("got direct=%d user=%d, want direct=1 user=0", directCalls, userCalls)
+		}
+	})
+
+	t.Run("no ui and legacy daemon broken pipe falls back to session-user helper", func(t *testing.T) {
+		directCalls, userCalls := 0, 0
+		err := stopSessionClient(1,
+			func(uint32) bool { return false },
+			func(uint32) error { directCalls++; return fmt.Errorf("identify: %w", windows.ERROR_BROKEN_PIPE) },
+			func(uint32) error { userCalls++; return nil },
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if directCalls != 1 || userCalls != 1 {
+			t.Fatalf("got direct=%d user=%d, want direct=1 user=1", directCalls, userCalls)
+		}
+	})
+
+	t.Run("no ui and explicit refusal does not fall back", func(t *testing.T) {
+		directCalls, userCalls := 0, 0
+		err := stopSessionClient(1,
+			func(uint32) bool { return false },
+			func(uint32) error { directCalls++; return errors.New("daemon refused maintenance: denied") },
+			func(uint32) error { userCalls++; return nil },
+		)
+		if err == nil || !strings.Contains(err.Error(), "daemon refused maintenance") {
+			t.Fatalf("expected refusal error, got %v", err)
+		}
+		if directCalls != 1 || userCalls != 0 {
+			t.Fatalf("got direct=%d user=%d, want direct=1 user=0", directCalls, userCalls)
+		}
+	})
+}
