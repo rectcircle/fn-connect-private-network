@@ -236,3 +236,14 @@ func TestStopSessionClientOrchestration(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatSessionHelperStderr(t *testing.T) {
+	if got := formatSessionHelperStderr(nil); got != "" {
+		t.Fatalf("nil stderr = %q, want empty", got)
+	}
+	raw := []byte("  2026-12-31T00:00:00Z operation=[\"stop-session-daemon\"] start\r\n\r\nfncpn installer: FnCPN UI did not exit\r\n")
+	want := `2026-12-31T00:00:00Z operation=["stop-session-daemon"] start | fncpn installer: FnCPN UI did not exit`
+	if got := formatSessionHelperStderr(raw); got != want {
+		t.Fatalf("formatSessionHelperStderr = %q, want %q", got, want)
+	}
+}

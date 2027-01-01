@@ -20,6 +20,7 @@
 ### 2. MSI 升级停机严禁 `taskkill` 强杀，采用维护协议 + 旧版会话用户回退
 - **禁止进程强杀**：升级停机必须通过冻结的维护 IPC 协议通知客户端 daemon 优雅退出并完成状态落盘，禁止用 `taskkill` / `TerminateProcess` 绕过协议直接强杀业务进程。
 - **兼容旧版运行中 daemon 的覆盖升级**：`internal/windowsinstall/operations_windows.go` 的 `StopAllClientDaemons` 优先以 `LocalSystem` 直接调用 `ipc.StopDaemonForMaintenance`（新版 daemon 直接识别并停机）；仅当收到 `ERROR_BROKEN_PIPE` / `io.EOF` / `io.ErrUnexpectedEOF`（旧版未修复 daemon 因 `OpenProcess` 被拒而断管的特征，绝不吞掉 `PERMISSION_DENIED` 或协议拒绝）时，通过 `WTSQueryUserToken(sessionID)` + `CreateProcessAsUser`（`CREATE_NO_WINDOW`）以目标会话用户身份执行自身白名单子命令 `stop-session-daemon`，沿用同一维护 IPC 协议完成优雅停机。
+- **静默升级（`/qn`）同会话 UI 优雅退出（D3 补充）**：Session 0 隔离下 MSI `Wix4CloseApplications` 无法向用户会话投递 `WM_ENDSESSION`。当 `StopAllClientDaemons` 在目标用户会话检测到运行中的 `FnCPN.UI.exe` 时，直接通过 `WTSQueryUserToken(sessionID)` + `CreateProcessAsUser`（显式绑定 `winsta0\default`）执行 `stop-session-daemon`，在用户会话内先经 `WM_QUERYENDSESSION`/`WM_ENDSESSION` 优雅关闭同会话 UI（覆盖旧版 `FnCPN.NativeWindow` 与新版 `MyGoApp`）并等待退出，再经维护 IPC 协议停机 daemon；同时改用 `CreateToolhelp32Snapshot`（`ProcessEntry32.ExeFile`）识别 `FnCPN.UI.exe` PID，规避 MSI `RemoveExistingProducts` 先行将运行中可执行文件重命名为 `C:\Config.Msi\*.rbf` 导致 `QueryFullProcessImageName` 失效的边界。
 
 ### 3. `WM_ENDSESSION` 退出闭环与 DNS 租约自愈
 - **UI 会话结束退出**：`apps/shared/mygo/app.go` 的 `cleanupOnSessionEnding` 在同步清理窗口/托盘且不干扰 daemon 连接意图的前提下，必须显式调用 `host.RequestQuit()` 退出 Windows 消息循环（且保持幂等），由 `apps/shared/mygo/phase1_test.go` 护栏单测守护。

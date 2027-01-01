@@ -224,3 +224,25 @@ func TestConsoleReconciliationCannotRemoveTunnelAppliedByNewOwner(t *testing.T) 
 		t.Fatalf("new owner's tunnel state was lost: interface=%q owner=%q session=%d", engine.interfaceName, engine.ownerSID, engine.ownerSession)
 	}
 }
+
+func TestConsoleReturnNotifiesLifecycleWhenNoTunnelActive(t *testing.T) {
+	notified := 0
+	engine := &ClientEngine{
+		logger: slog.Default(),
+		notify: func() { notified++ },
+	}
+	// Transition from unavailable console (e.g. during hibernate/lock) to active user console.
+	engine.reconcileConsoleOwnerWith(func() (uint32, string) { return 0xffffffff, "" })
+	if notified != 0 {
+		t.Fatalf("unavailable console should not notify, got %d", notified)
+	}
+	engine.reconcileConsoleOwnerWith(func() (uint32, string) { return 1, "S-1-5-21-100" })
+	if notified != 1 {
+		t.Fatalf("returning console owner should notify once, got %d", notified)
+	}
+	// Repeated check for the same console owner must not spam notifications.
+	engine.reconcileConsoleOwnerWith(func() (uint32, string) { return 1, "S-1-5-21-100" })
+	if notified != 1 {
+		t.Fatalf("unchanged console owner spammed notifications: got %d", notified)
+	}
+}

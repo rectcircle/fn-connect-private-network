@@ -1,7 +1,7 @@
 {
   "name": "FnCPN",
   "identifier": "cn.rectcircle.fncpn.mygo",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "out": "build",
   "icon": "resources/icon.png",
   "macos": {

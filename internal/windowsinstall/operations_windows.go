@@ -291,9 +291,24 @@ func stopClientDaemonAsSessionUser(sessionID uint32) error {
 	if err != nil {
 		return err
 	}
+	var stderrRead, stderrWrite windows.Handle
+	sa := windows.SecurityAttributes{
+		Length:        uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
+		InheritHandle: 1,
+	}
+	if err := windows.CreatePipe(&stderrRead, &stderrWrite, &sa, 0); err != nil {
+		return fmt.Errorf("create stderr pipe for session-user stop helper in session %d: %w", sessionID, err)
+	}
+	if err := windows.SetHandleInformation(stderrRead, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+		_ = windows.CloseHandle(stderrRead)
+		_ = windows.CloseHandle(stderrWrite)
+		return fmt.Errorf("configure stderr pipe for session-user stop helper in session %d: %w", sessionID, err)
+	}
 	var startupInfo windows.StartupInfo
 	startupInfo.Cb = uint32(unsafe.Sizeof(startupInfo))
 	startupInfo.Desktop = desktop
+	startupInfo.Flags = windows.STARTF_USESTDHANDLES
+	startupInfo.StdErr = stderrWrite
 	var processInfo windows.ProcessInformation
 	if err := windows.CreateProcessAsUser(
 		token,
@@ -301,23 +316,44 @@ func stopClientDaemonAsSessionUser(sessionID uint32) error {
 		cmdLine,
 		nil,
 		nil,
-		false,
+		true,
 		windows.CREATE_NO_WINDOW,
 		nil,
 		nil,
 		&startupInfo,
 		&processInfo,
 	); err != nil {
+		_ = windows.CloseHandle(stderrRead)
+		_ = windows.CloseHandle(stderrWrite)
 		return fmt.Errorf("start session-user stop helper in session %d: %w", sessionID, err)
 	}
+	_ = windows.CloseHandle(stderrWrite)
+	stderrDone := make(chan []byte, 1)
+	go func() {
+		file := os.NewFile(uintptr(stderrRead), "stop-session-daemon-stderr")
+		defer file.Close()
+		data, _ := io.ReadAll(io.LimitReader(file, maxSessionHelperStderrBytes))
+		stderrDone <- data
+	}()
 	defer windows.CloseHandle(processInfo.Thread)
 	defer windows.CloseHandle(processInfo.Process)
+	readStderr := func() string {
+		select {
+		case data := <-stderrDone:
+			return formatSessionHelperStderr(data)
+		case <-time.After(2 * time.Second):
+			return ""
+		}
+	}
 	event, err := windows.WaitForSingleObject(processInfo.Process, 30000)
 	if err != nil {
 		return fmt.Errorf("wait for session-user stop helper: %w", err)
 	}
 	if event != windows.WAIT_OBJECT_0 {
 		_ = windows.TerminateProcess(processInfo.Process, 1)
+		if detail := readStderr(); detail != "" {
+			return fmt.Errorf("session-user stop helper timed out in session %d (wait result %d): %s", sessionID, event, detail)
+		}
 		return fmt.Errorf("session-user stop helper timed out in session %d (wait result %d)", sessionID, event)
 	}
 	var exitCode uint32
@@ -325,9 +361,28 @@ func stopClientDaemonAsSessionUser(sessionID uint32) error {
 		return fmt.Errorf("read session-user stop helper exit code: %w", err)
 	}
 	if exitCode != 0 {
+		if detail := readStderr(); detail != "" {
+			return fmt.Errorf("session-user stop helper exited with code %d in session %d: %s", exitCode, sessionID, detail)
+		}
 		return fmt.Errorf("session-user stop helper exited with code %d in session %d", exitCode, sessionID)
 	}
+	_ = readStderr()
 	return nil
+}
+
+const maxSessionHelperStderrBytes = 4096
+
+func formatSessionHelperStderr(raw []byte) string {
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	return strings.Join(kept, " | ")
 }
 
 func stopClientDaemonInSession(sessionID uint32) error {
