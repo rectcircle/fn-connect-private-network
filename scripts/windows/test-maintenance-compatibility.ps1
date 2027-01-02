@@ -4,6 +4,22 @@ param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$requiredTags = @('v1.0.7', 'v1.0.8', 'v1.0.9', 'v1.0.10')
+$tagRevisions = [ordered]@{}
+Push-Location $root
+try {
+    foreach ($tag in $requiredTags) {
+        $rawRevision = & git rev-parse --verify "$tag^{commit}" 2>$null
+        $gitExit = $LASTEXITCODE
+        $revision = if ($null -ne $rawRevision) { (@($rawRevision) -join "`n").Trim() } else { '' }
+        if ($gitExit -ne 0 -or [string]::IsNullOrWhiteSpace($revision)) {
+            throw "Required historical tag missing: $tag (required tags: $($requiredTags -join ', ')); fetch repository tags before validation."
+        }
+        $tagRevisions[$tag] = $revision
+    }
+} finally {
+    Pop-Location
+}
 # Unique workspace-owned directory; retained with exact fixture provenance.
 $stage = Join-Path $root ('.dev/maintenance-compatibility/' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Force -Path $stage
@@ -26,9 +42,8 @@ function Build-Fixture([string]$Name, [string]$Source, [bool]$Maintenance, [stri
 Push-Location $root
 $previousFixtures = $env:FNCPN_MAINTENANCE_FIXTURES
 try {
-    foreach ($tag in @('v1.0.7', 'v1.0.8', 'v1.0.9', 'v1.0.10')) {
-        $revision = (& git rev-parse --verify "$tag^{commit}").Trim()
-        if ($LASTEXITCODE) { throw "Required historical tag missing: $tag; fetch repository tags before validation." }
+    foreach ($tag in $requiredTags) {
+        $revision = $tagRevisions[$tag]
         $archive = Join-Path $stage "$tag.zip"
         & git archive --format=zip -o $archive $revision
         if ($LASTEXITCODE) { throw "Archive failed: $tag" }

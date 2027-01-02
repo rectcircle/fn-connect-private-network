@@ -27,7 +27,10 @@ fi
 console_uid="$(/usr/bin/stat -f %u /dev/console 2>/dev/null || true)"
 case "$console_uid" in
   ''|*[!0-9]*|0) ;;
-  *) /bin/launchctl bootout "gui/${console_uid}/cn.rectcircle.fncpn.install-prompt" 2>/dev/null || true ;;
+  *)
+    /bin/launchctl bootout "gui/${console_uid}/cn.rectcircle.fncpn.install-prompt" 2>/dev/null || true
+    /bin/launchctl bootout "gui/${console_uid}/cn.rectcircle.fncpn.ui.autostart" 2>/dev/null || true
+    ;;
 esac
 /bin/ps -axo uid=,pid=,command= | while read -r uid pid command; do
   case "$command" in
@@ -76,7 +79,10 @@ fi
 /bin/rm -f /usr/local/bin/fncpn
 /bin/rm -f /Library/LaunchAgents/cn.rectcircle.fncpn.client.plist
 /bin/rm -f /Library/LaunchDaemons/cn.rectcircle.fncpn.privileged.plist
-for plist in /Users/*/Library/LaunchAgents/cn.rectcircle.fncpn.client.plist; do
+for plist in \
+  /Users/*/Library/LaunchAgents/cn.rectcircle.fncpn.client.plist \
+  /Users/*/Library/LaunchAgents/cn.rectcircle.fncpn.ui.autostart.plist; do
+  [ -e "$plist" ] || continue
   /bin/rm -f "$plist"
 done
 /bin/rm -rf /Applications/FnCPN.app

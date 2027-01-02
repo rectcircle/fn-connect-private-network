@@ -17,6 +17,9 @@ updates = {
 wails_config = root / 'apps/shared/wails/wails.json'
 if wails_config.exists():
     updates[wails_config] = (r'("productVersion"\s*:\s*")[^"]+(")', rf'\g<1>{version}\g<2>')
+mygo_config = root / 'apps/shared/mygo/mygo.json'
+if mygo_config.exists():
+    updates[mygo_config] = (r'("version"\s*:\s*")[^"]+(")', rf'\g<1>{version}\g<2>')
 harmony_app = root / 'apps/harmonyos/AppScope/app.json5'
 if harmony_app.exists():
     number = (root / 'apps/harmonyos/BUILD_NUMBER').read_text().strip()

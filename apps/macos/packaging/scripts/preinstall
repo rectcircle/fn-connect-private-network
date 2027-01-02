@@ -16,12 +16,20 @@ fi
 /bin/chmod -N "$HELPER_ROOT"
 /bin/chmod 0755 "$HELPER_ROOT"
 
-# Dismiss a previous installation's prompt before replacing its app bundle.
+# Dismiss a previous installation's prompt and legacy MyGo LaunchAgent autostart plist
+# before replacing the app bundle (bundled FnCPN uses SMAppService.mainApp).
 console_uid="$(/usr/bin/stat -f %u /dev/console 2>/dev/null || true)"
 case "$console_uid" in
   ''|*[!0-9]*|0) ;;
-  *) /bin/launchctl bootout "gui/${console_uid}/cn.rectcircle.fncpn.install-prompt" 2>/dev/null || true ;;
+  *)
+    /bin/launchctl bootout "gui/${console_uid}/cn.rectcircle.fncpn.install-prompt" 2>/dev/null || true
+    /bin/launchctl bootout "gui/${console_uid}/cn.rectcircle.fncpn.ui.autostart" 2>/dev/null || true
+    ;;
 esac
+for legacy_plist in /Users/*/Library/LaunchAgents/cn.rectcircle.fncpn.ui.autostart.plist; do
+  [ -e "$legacy_plist" ] || continue
+  /bin/rm -f "$legacy_plist"
+done
 
 # Stop the running UI before replacing its daemon and app bundle.
 /bin/ps -axo uid=,pid=,command= | while read -r uid pid command; do

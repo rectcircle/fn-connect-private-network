@@ -1,6 +1,6 @@
-# macos 客户端
+# macOS 客户端打包配置
 
-Swift/AppKit 原生 UI 与 packaging/ 交付配置；可选 Wails 应用在 apps/shared/wails。
+macOS 桌面 UI 已统一至 `apps/shared/mygo`；本目录的 `packaging/` 包含 `Info.plist`、LaunchDaemon/LaunchAgent 模板、安装脚本与卸载脚本。
 
 - [开发与构建](../../docs/development.md)
 - [布局与依赖约束](../../docs/project-layout.md)

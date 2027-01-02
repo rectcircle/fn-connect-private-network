@@ -27,6 +27,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		err = windowsinstall.StopAllClientDaemons()
 	case "stop-current-daemon":
 		err = windowsinstall.StopCurrentClientDaemon()
+	case "stop-session-daemon":
+		err = windowsinstall.StopCurrentSessionDaemon()
 	case "cleanup-network":
 		err = windowsinstall.CleanupNetwork(ctx)
 	default:

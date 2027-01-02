@@ -22,6 +22,7 @@ const (
 	workPrivileged
 	workRelay
 	workAuthRecovery
+	workPowerResume
 )
 
 func (w connectionWork) String() string {
@@ -31,7 +32,8 @@ func (w connectionWork) String() string {
 		name string
 	}{
 		{workStartup, "startup"}, {workManual, "manual"}, {workReconcile, "network_or_configuration"},
-		{workHealth, "health_or_retry"}, {workPrivileged, "privileged"}, {workRelay, "relay"}, {workAuthRecovery, "authentication"},
+		{workHealth, "health_or_retry"}, {workPrivileged, "privileged"}, {workRelay, "relay"},
+		{workAuthRecovery, "authentication"}, {workPowerResume, "power_resume"},
 	} {
 		if w&entry.work != 0 {
 			reasons = append(reasons, entry.name)
@@ -169,6 +171,22 @@ func (m *Manager) allowConnections() {
 		c.mu.Unlock()
 		c.submit(workHealth)
 	}
+}
+
+func (c *connectionCoordinator) powerResumed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped || c.suspended {
+		return
+	}
+	c.invalidateLocked()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	c.waiters = append(c.waiters, c.activeWaiters...)
+	c.activeWaiters = nil
+	c.pending |= workPrivileged | workHealth | workPowerResume | (c.active & workManual)
+	c.signal()
 }
 
 func (c *connectionCoordinator) networkChanged() {
@@ -458,6 +476,12 @@ func (m *Manager) runCoordinator(ctx context.Context) {
 				privilegedEvents = nil
 				continue
 			}
+			if event.powerResumed {
+				promotionChecks = 0
+				m.resetReconnectCooldown()
+				c.powerResumed()
+				continue
+			}
 			c.submit(privilegedLifecycleWork(event))
 		case err, ok := <-bridgeEvents:
 			if !ok {
@@ -479,7 +503,7 @@ func (m *Manager) runCoordinator(ctx context.Context) {
 func privilegedLifecycleWork(event privilegedLifecycleEvent) connectionWork {
 	work := workPrivileged
 	if event.powerResumed {
-		work |= workHealth
+		work |= workHealth | workPowerResume
 	}
 	return work
 }
@@ -567,11 +591,14 @@ func (m *Manager) runConnectionWork(ctx context.Context, work connectionWork, re
 		m.directRetryAfter = time.Time{}
 		return m.reconnect(ctx, *config)
 	}
+	if work&workPowerResume != 0 {
+		m.preparePowerResume()
+	}
 	if work&workPrivileged != 0 {
 		m.maintainPrivileged(ctx)
 	}
 	if work&workHealth != 0 && ctx.Err() == nil {
-		m.maintainHealth(ctx)
+		m.maintainHealthWithResume(ctx, work&workPowerResume != 0)
 	}
 	return ctx.Err()
 }
@@ -585,7 +612,18 @@ func (m *Manager) networkStatus(ctx context.Context) (model.ClientPrivilegedStat
 func (m *Manager) removeNetwork(ctx context.Context) error {
 	stage, cancel := context.WithTimeout(ctx, networkRemoveTimeout)
 	defer cancel()
-	return m.privileged.Remove(stage)
+	err := m.privileged.Remove(stage)
+	if err == nil {
+		return nil
+	}
+	var typed *model.Error
+	if errors.As(err, &typed) {
+		return err
+	}
+	return model.WithOperation(
+		model.NormalizeError(err, model.ErrorUnavailable, "client network removal failed", true),
+		"network.remove",
+	)
 }
 
 type connectionAttemptKey struct{}

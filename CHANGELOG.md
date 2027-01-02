@@ -4,7 +4,21 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本规则见
 [版本与兼容性](docs/versioning-and-compatibility.md)。
 
-## [1.2.0] - Unreleased
+## [1.2.1] - Unreleased
+
+### Changed
+
+- macOS 与 Windows 桌面客户端统一迁移至共享 MyGo 原生界面实现，并移除旧 macOS Swift / Wails macOS 与 Windows C++ Win32 桌面 UI 工程及构建脚本；保留既有正式版 Bundle ID、安装升级标识、本地配置与服务数据路径。
+- 2FA 绑定错误提示同步提供明确的引导文案与可点击的 fnOS 网页登录入口。
+
+### Fixed
+
+- 修复 Windows 覆盖升级时若用户会话仍存在运行中的客户端 daemon，MSI 安装因 `StopAllUserDaemons` 无法跨权限识别 `LocalSystem` 命名管道对端而回滚报错 1603 的问题，确保新旧版本覆盖升级均可安全停机完成。
+- 修复 Windows 端 MSI 维护/关机触发 `WM_ENDSESSION` 时界面退出不彻底残留无窗口进程的问题，以及 DNS 租约失效后自动重新申请并清除降级状态。
+- 修复 Windows 桌面端首屏重复「重新登录」按钮、「修复服务」按钮状态门控及认证/DNS 状态错误文案本地化问题。
+- 修复直连 NAS 获取访问码时的 `Host`/`Origin` 与 Cookie 透传问题，以及服务端 `cloudflared` 未就绪看门狗恢复逻辑。
+
+## [1.2.0] - 2026-12-07
 
 ### Added
 

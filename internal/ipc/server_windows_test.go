@@ -466,11 +466,69 @@ func TestNamedPipeServiceListenerRejectsPreexistingName(t *testing.T) {
 	defer preexisting.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err = (Server{
+	if err := (Server{
 		SocketPath: pipe, PipeSecurityDescriptor: descriptor,
 		Handler: HandlerFunc(func(context.Context, Request) Response { return Response{} }),
-	}).Serve(ctx)
-	if err == nil {
+	}).Serve(ctx); err == nil {
 		t.Fatal("service listener accepted a preexisting named pipe")
+	}
+}
+
+func TestIdentifyPipePeerByImpersonation(t *testing.T) {
+	pipe := fmt.Sprintf(`\\.\pipe\fncpn-impersonate-test-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	descriptor, err := CurrentUserPipeSecurityDescriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := winio.ListenPipe(pipe, &winio.PipeConfig{SecurityDescriptor: descriptor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	type result struct {
+		identity PeerIdentity
+		err      error
+	}
+	identified := make(chan result, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			identified <- result{err: acceptErr}
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, readErr := ReadFrame(conn); readErr != nil {
+			identified <- result{err: readErr}
+			return
+		}
+		identity, idErr := identifyPipePeerByImpersonation(conn)
+		identified <- result{identity: identity, err: idErr}
+	}()
+
+	clientConn, err := dialIPC(context.Background(), pipe, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientConn.Close()
+	if err := WriteFrame(clientConn, []byte(`{"ping":true}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	got := <-identified
+	if got.err != nil {
+		t.Fatalf("identifyPipePeerByImpersonation() error = %v", got.err)
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expectedSession uint32
+	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &expectedSession); err != nil {
+		t.Fatal(err)
+	}
+	if got.identity.PID != os.Getpid() || got.identity.SID != user.User.Sid.String() || got.identity.SessionID != expectedSession {
+		t.Fatalf("impersonated peer = %+v, want pid=%d sid=%s session=%d", got.identity, os.Getpid(), user.User.Sid.String(), expectedSession)
 	}
 }

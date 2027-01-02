@@ -10,7 +10,7 @@ import (
 )
 
 func TestInstallerRejectsOtherCommandsAndArguments(t *testing.T) {
-	for _, args := range [][]string{nil, {"client"}, {"server"}, {"stop-daemons", "--anything"}, {"cleanup-network", "--state-dir", "C:\\other"}} {
+	for _, args := range [][]string{nil, {"client"}, {"server"}, {"stop-daemons", "--anything"}, {"stop-session-daemon", "--anything"}, {"cleanup-network", "--state-dir", "C:\\other"}} {
 		var output bytes.Buffer
 		if code := run(context.Background(), args, &output); code != 2 {
 			t.Fatalf("%v: code %d, output %s", args, code, output.String())

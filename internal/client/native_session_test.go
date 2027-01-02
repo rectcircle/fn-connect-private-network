@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +23,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
 	"github.com/rectcircle/fn-connect-private-network/internal/version"
 )
@@ -884,5 +887,37 @@ func nativeTestResponse(
 	defer cancel()
 	if err := connection.Write(writeContext, websocket.MessageText, data); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLogTwofaChallengeRedactsSecrets(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	ctx := logging.WithLogger(context.Background(), logger)
+	logTwofaChallenge(ctx, map[string]any{
+		"result":            "fail",
+		"isTwofaEnforced":   true,
+		"isBindTwofaSecret": false,
+		"isTrustedDevice":   false,
+		"accessToken":       "super-secret-challenge-token",
+		"secureEmail":       "owner@example.com",
+	}, true, false, "CLI")
+
+	out := buf.String()
+	for _, want := range []string{
+		`"msg":"fnOS two-factor challenge received"`,
+		`"device_type":"CLI"`,
+		`"is_twofa_enforced_raw":"bool:true"`,
+		`"is_bind_twofa_secret_raw":"bool:false"`,
+		`"has_access_token":true`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %s in log output: %s", want, out)
+		}
+	}
+	for _, secret := range []string{"super-secret-challenge-token", "owner@example.com"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("secret %q leaked into log output: %s", secret, out)
+		}
 	}
 }

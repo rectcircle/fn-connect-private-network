@@ -373,22 +373,11 @@ try {
         }
     }
 
-    Invoke-Stage 'WebView2 原生 SDK 还原' {
-        $nativeSource = Join-Path $ProjectRoot 'apps/windows'
-        $nativePackages = Join-Path $ProjectRoot '.dev/native-ui-nuget'
-        $nativeSdkRoot = Join-Path $nativePackages 'microsoft.web.webview2/1.0.4258.31'
-        Invoke-Tool $script:dotnet @('restore', (Join-Path $nativeSource 'WebView2SDK.csproj'), "-p:RestorePackagesPath=$nativePackages")
-        if (-not (Test-Path -LiteralPath (Join-Path $nativeSdkRoot 'build/native/include/WebView2.h'))) { throw 'WebView2 native SDK restore is incomplete.' }
-    }
-
     if (-not $SkipSmoke) {
-        Invoke-Stage 'ARM64/x64 原生 UI、Go 与 MSI 构建验证' {
+        Invoke-Stage 'ARM64/x64 Go 与 MSI 构建验证' {
             $smoke = Join-Path $devRoot 'smoke'
             $output = Join-Path $ProjectRoot 'dist\smoke'
             $null = New-Item -ItemType Directory -Force -Path $smoke, $output
-            $nativeSource = Join-Path $ProjectRoot 'apps/windows'
-            $nativePackages = Join-Path $ProjectRoot '.dev/native-ui-nuget'
-            $nativeSdkRoot = Join-Path $nativePackages 'microsoft.web.webview2/1.0.4258.31'
             $goSource = Join-Path $smoke 'main.go'
             [IO.File]::WriteAllText($goSource, "package main`nfunc main() { println(`"FnCPN build smoke`") }`n", $utf8)
             $wixSource = Join-Path $smoke 'Package.wxs'
@@ -398,14 +387,6 @@ try {
             try {
                 $env:GOOS = 'windows'; $env:CGO_ENABLED = '0'
                 foreach ($target in @('arm64', 'x64')) {
-                    $cmakeArch = if ($target -eq 'arm64') { 'ARM64' } else { 'x64' }
-                    $nativeBuild = Join-Path $output "windows-ui-$target"
-                    Invoke-Tool $script:cmake @('--fresh', '-S', $nativeSource, '-B', $nativeBuild, '-G', 'Visual Studio 17 2022', '-A', $cmakeArch, "-DWEBVIEW2_SDK_ROOT=$nativeSdkRoot")
-                    Invoke-Tool $script:cmake @('--build', $nativeBuild, '--config', 'Release')
-                    if ($target -eq $hostArch -or $hostArch -eq 'arm64') {
-                        Invoke-Tool (Join-Path (Split-Path -Parent $script:cmake) 'ctest.exe') @('--test-dir', $nativeBuild, '-C', 'Release', '--output-on-failure')
-                    } else { Write-SetupLog '跳过' 'x64 主机不能运行 ARM64 回归；已交叉编译，需 ARM64 主机执行。' }
-                    Copy-Item -LiteralPath (Join-Path $nativeBuild 'Release/FnCPN.UI.exe') -Destination (Join-Path $output "FnCPN-$target.exe")
                     $env:GOARCH = $target
                     if ($target -eq 'x64') { $env:GOARCH = 'amd64' }
                     $exe = Join-Path $output "go-$target.exe"

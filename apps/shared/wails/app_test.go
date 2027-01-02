@@ -156,3 +156,18 @@ func TestQuitFailureKeepsUIAvailableForRetry(t *testing.T) {
 		t.Fatal("successful retry did not close UI")
 	}
 }
+
+func TestIsSupportedFNOSLoginURL(t *testing.T) {
+	fnos := func(id string) string { return "https://" + id + ".fnos.net/login" }
+	lan := func(host string) string { return "http://" + host + ":5666/login" }
+	for _, valid := range []string{fnos("rectcircle-mi-nuc"), fnos("home-nas"), lan("192.168.1.10"), lan("[fd00::1]")} {
+		if !isSupportedFNOSLoginURL(valid) {
+			t.Fatalf("expected %q to be allowed", valid)
+		}
+	}
+	for _, invalid := range []string{"", "https://" + "evil.example" + "/login", "https://" + "home-nas" + ".fnos.net/app", "http://" + "192.168.1.10" + ":8080/login", "https://" + "home-nas" + ".fnos.net/login?x=1"} {
+		if isSupportedFNOSLoginURL(invalid) {
+			t.Fatalf("expected %q to be rejected", invalid)
+		}
+	}
+}

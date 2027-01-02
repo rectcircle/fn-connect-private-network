@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeFNID,presentation,describeFailure} from './presentation.js';
+import {normalizeFNID,fnOSWebLoginURL,presentation,describeFailure} from './presentation.js';
+test('fnOSWebLoginURL prefers input FNID and falls back to diagnostics',()=>{
+ const fnos=id=>'https://'+id+'.fnos.net/login';
+ const lan=host=>'http://'+host+':5666/login';
+ assert.equal(fnOSWebLoginURL('rectcircle-mi-nuc',{fnId:'old-nas',nasAddress:'192.168.1.10'}),fnos('rectcircle-mi-nuc'));
+ assert.equal(fnOSWebLoginURL('',{fnId:'home-nas',nasAddress:'192.168.1.10'}),fnos('home-nas'));
+ assert.equal(fnOSWebLoginURL('',{nasAddress:'192.168.1.10'}),lan('192.168.1.10'));
+ assert.equal(fnOSWebLoginURL('',{nasAddress:'fd00::1'}),lan('[fd00::1]'));
+ assert.equal(fnOSWebLoginURL('',{}),'');
+});
 test('FN Connect ID normalization matches supported login forms',()=>{
  for(const value of ['Home-Nas','https://fnos.net/home-nas','https://home-nas.fnos.net','home-nas.fnos.net'])assert.equal(normalizeFNID(value),'home-nas');
  for(const value of ['-bad','bad-','http://evil.example/a','a/b','中','a'.repeat(64)])assert.equal(normalizeFNID(value),null);

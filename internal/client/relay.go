@@ -225,7 +225,7 @@ func (b *RelayBridge) run(
 	packets := make(chan relayPacket, maxRelayQueue)
 	go readWireGuardDatagrams(ctx, udp, packets, &b.expectedPeer, func(err error) {
 		if ctx.Err() == nil {
-			failure := model.WithOperation(model.WrapError(model.ErrorUnavailable, "local WireGuard receive failed", false, err), "relay.udp_read")
+			failure := model.WithOperation(model.WrapError(model.ErrorUnavailable, "local WireGuard receive failed", true, err), "relay.udp_read")
 			b.logFailure(failure)
 			publishRelayEvent(events, failure)
 		}

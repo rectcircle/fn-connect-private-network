@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -388,5 +389,140 @@ func TestRelayAuthenticationFailureRecoversNativeSession(t *testing.T) {
 		manager.Status().State != model.ClientLocal {
 		t.Fatalf("relay recovery state=%s calls=%d",
 			manager.Status().State, authenticator.recoverCalls.Load())
+	}
+}
+
+func TestPowerResumeReconnectsImmediatelyDespiteCooldownAndDeadRelay(t *testing.T) {
+	store := configuredManagerStore(t)
+	now := time.Now()
+	watcher := &powerResumeLifecycleWatcher{
+		fakePrivilegedNetwork: &fakePrivilegedNetwork{
+			status: model.ClientPrivilegedStatus{Active: true, Interface: "FnCPN", LastHandshake: &now},
+		},
+		result: privileged.WatchResult[privileged.ClientStatus]{
+			Changed:    true,
+			Generation: 1,
+			Status:     privileged.ClientStatus{PowerResumeGeneration: 1},
+		},
+	}
+	bridge := &fakeBridge{connected: false, events: make(chan error, 1)}
+	manager, err := NewManager(ManagerOptions{
+		Store:      store,
+		Discoverer: fakeDiscoverer{},
+		Remote: func(string, []Cookie, func([]Cookie) error) (RemoteService, error) {
+			return &fakeRemoteService{
+				bootstrap:     Bootstrap{ServerVersion: version.Current, Administrator: true},
+				configuration: managerClientConfiguration(),
+			}, nil
+		},
+		Privileged: watcher,
+		Bridge:     bridge,
+		Probe:      fakeLocalProbe{reachable: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate pre-sleep state: ClientRelay with active Wintun, dead relay bridge,
+	// armed 60s reconnect backoff, and cached network fingerprint.
+	manager.setStatus(model.ClientRelay, "fn-connect", "FnCPN", nil)
+	manager.mu.Lock()
+	manager.reconnectBackoff = maxReconnectBackoff
+	manager.reconnectRetryAfter = time.Now().Add(maxReconnectBackoff)
+	manager.directRetryAfter = time.Now().Add(5 * time.Minute)
+	manager.lastNetworkFingerprint = "unchanged-wifi"
+	manager.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); manager.Run(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for manager.Status().State != model.ClientLocal && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	if manager.Status().State != model.ClientLocal {
+		t.Fatalf("power resume did not reconnect immediately despite cooldown and dead relay: state=%s err=%+v",
+			manager.Status().State, manager.Status().LastError)
+	}
+	if manager.lastNetworkFingerprint == "unchanged-wifi" {
+		t.Fatal("power resume did not clear stale network fingerprint")
+	}
+}
+
+func TestPowerResumeRespectsUserDisconnectedIntent(t *testing.T) {
+	store := configuredManagerStore(t)
+	cfg, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AutoConnect = false
+	if err := store.Save(*cfg); err != nil {
+		t.Fatal(err)
+	}
+	network := &fakePrivilegedNetwork{}
+	manager := newRecoveryTestManager(t, store, network, nil)
+	manager.setStatus(model.ClientPaused, "", "", nil)
+	if err := manager.runConnectionWork(context.Background(), workPowerResume|workPrivileged|workHealth, nil); err != nil {
+		t.Fatal(err)
+	}
+	if manager.Status().State != model.ClientPaused {
+		t.Fatalf("power resume reconnected a user-paused client: state=%s", manager.Status().State)
+	}
+}
+
+func TestApplyPlanNormalizesTransientErrorAsRetryable(t *testing.T) {
+	store := configuredManagerStore(t)
+	network := &fakePrivilegedNetwork{err: errors.New("create Wintun adapter: device not ready")}
+	manager := newRecoveryTestManager(t, store, network, nil)
+	_, err := manager.applyPlan(context.Background(), model.ClientPlan{Mode: "relay"})
+	if err == nil {
+		t.Fatal("expected applyPlan error")
+	}
+	typed := model.AsError(err)
+	if !typed.Retryable || typed.Code != model.ErrorUnavailable {
+		t.Fatalf("untyped applyPlan error must normalize to retryable unavailable, got code=%s retryable=%v", typed.Code, typed.Retryable)
+	}
+	_ = manager.fail(err)
+	cfg, _ := store.Load()
+	if manager.Status().State != model.ClientReconnecting || !canAutoConnect(cfg, manager.Status()) {
+		t.Fatalf("transient apply failure must stay auto-reconnectable, got state=%s canAutoConnect=%v",
+			manager.Status().State, canAutoConnect(cfg, manager.Status()))
+	}
+
+	// Typed non-retryable permission errors must remain preserved.
+	network.err = model.NewError(model.ErrorPermissionDenied, "not console owner", false)
+	_, permErr := manager.applyPlan(context.Background(), model.ClientPlan{Mode: "relay"})
+	permTyped := model.AsError(permErr)
+	if permTyped.Code != model.ErrorPermissionDenied || permTyped.Retryable {
+		t.Fatalf("typed permission error was altered: code=%s retryable=%v", permTyped.Code, permTyped.Retryable)
+	}
+}
+
+func TestRelayUDPReadErrorReconnectsInsteadOfTerminalError(t *testing.T) {
+	store := configuredManagerStore(t)
+	bridge := &fakeBridge{connected: true, events: make(chan error, 1)}
+	network := &fakePrivilegedNetwork{}
+	manager, err := NewManager(ManagerOptions{
+		Store: store, Discoverer: fakeDiscoverer{},
+		Remote: func(string, []Cookie, func([]Cookie) error) (RemoteService, error) {
+			return &fakeRemoteService{
+				bootstrap:     Bootstrap{ServerVersion: version.Current, Administrator: true},
+				configuration: managerClientConfiguration(),
+			}, nil
+		},
+		Privileged: network, Bridge: bridge, Probe: fakeLocalProbe{reachable: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.setStatus(model.ClientRelay, "fn-connect", "FnCPN", nil)
+	udpErr := model.WithOperation(model.WrapError(model.ErrorUnavailable, "local WireGuard receive failed", true, errors.New("wsarecvfrom: connection reset")), "relay.udp_read")
+	manager.handleRelayFailure(context.Background(), udpErr)
+	if manager.Status().State != model.ClientLocal {
+		t.Fatalf("relay.udp_read did not recover automatically: state=%s err=%+v",
+			manager.Status().State, manager.Status().LastError)
 	}
 }

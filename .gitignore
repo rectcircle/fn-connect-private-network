@@ -29,3 +29,7 @@ __pycache__/
 /apps/harmonyos/entry/src/main/resources/rawfile/COMMUNITY_GO_LICENSE
 
 /apps/harmonyos/entry/src/main/resources/rawfile/privacy/
+
+# MyGo build binaries (never commit)
+apps/shared/mygo/mygo
+apps/shared/mygo/mygo.exe

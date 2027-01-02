@@ -377,6 +377,24 @@ func (t controlTransport) RoundTrip(request *http.Request) (*http.Response, erro
 		}
 	}
 	if err == nil {
+		// Defense-in-depth: if NAS local nginx still challenges an access-code
+		// request on the direct route (e.g. host-binding mismatch), fall back to
+		// the WAN gateway on safe read-only requests instead of failing with AUTH_REQUIRED.
+		if readOnly && accessCodeChallenged(response.Header) && hasRequestCookie(request, accessCodeCookieName) {
+			response.Body.Close()
+			t.router.failed(endpoint, fnID)
+			retry := request.Clone(request.Context())
+			if request.Body != nil && request.Body != http.NoBody {
+				if request.GetBody == nil {
+					return nil, model.NewError(model.ErrorUnavailable, "request body cannot be replayed", false)
+				}
+				retry.Body, err = request.GetBody()
+				if err != nil {
+					return nil, err
+				}
+			}
+			return t.gateway.RoundTrip(retry)
+		}
 		// Cookie persistence and error reporting use the original logical origin.
 		response.Request = request
 		return response, nil
@@ -408,6 +426,14 @@ func (t controlTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	return t.gateway.RoundTrip(retry)
 }
 
+func hasRequestCookie(request *http.Request, name string) bool {
+	if request == nil {
+		return false
+	}
+	_, err := request.Cookie(name)
+	return err == nil
+}
+
 func directControlRequest(request *http.Request, origin url.URL) *http.Request {
 	direct := request.Clone(request.Context())
 	direct.URL.Scheme = origin.Scheme
@@ -415,15 +441,31 @@ func directControlRequest(request *http.Request, origin url.URL) *http.Request {
 	direct.Host = origin.Host
 	direct.Header.Del("Cookie")
 	// Browser-domain/Secure cookie selection already happened at the canonical
-	// origin. Adapt only the account token; relay/access-code cookies stay on WAN.
+	// origin. Forward the account token and access-code session cookie (fnOS
+	// local nginx safe_code_access enforces os-access-code on LAN/direct routes
+	// too); keep relay routing cookies (mode=relay) on WAN only.
+	hasAccessCode := false
 	for _, cookie := range request.Cookies() {
-		if cookie.Name == "fnos-token" {
+		if cookie.Name == "fnos-token" || cookie.Name == accessCodeCookieName {
 			direct.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
-			break
+			if cookie.Name == accessCodeCookieName {
+				hasAccessCode = true
+			}
 		}
 	}
+	// os-access-code is minted via FN Connect relay (/access_code_verify), where
+	// NAS nginx receives Host: localhost and binds the session cookie to localhost.
+	// Send Host: localhost when carrying os-access-code so fnOS security_service
+	// does not reject the direct LAN request with "Not eq host".
+	if hasAccessCode {
+		direct.Host = "localhost"
+	}
 	if direct.Header.Get("Origin") != "" {
-		direct.Header.Set("Origin", origin.String())
+		if hasAccessCode {
+			direct.Header.Set("Origin", origin.Scheme+"://localhost")
+		} else {
+			direct.Header.Set("Origin", origin.String())
+		}
 	}
 	return direct
 }

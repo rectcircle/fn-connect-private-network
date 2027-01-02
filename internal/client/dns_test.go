@@ -23,19 +23,27 @@ type dnsTestNetwork struct {
 	mu                         sync.Mutex
 	plan                       model.DNSPlan
 	applies, removes, renewals int
+	applyErr                   error
+	renewErr                   error
 }
 
 func (n *dnsTestNetwork) ApplyDNS(_ context.Context, p model.DNSPlan) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.plan = p
 	n.applies++
+	if n.applyErr != nil {
+		return n.applyErr
+	}
+	n.plan = p
 	return nil
 }
 func (n *dnsTestNetwork) RenewDNS(context.Context, model.DNSPlan) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.renewals++
+	if n.renewErr != nil {
+		return n.renewErr
+	}
 	return nil
 }
 func (n *dnsTestNetwork) RemoveDNS(context.Context, model.DNSPlan) error {
@@ -216,5 +224,126 @@ func TestDNSAddressBoundariesAcrossPaths(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDNSRenewInactiveLeaseReappliesAndRecovers(t *testing.T) {
+	store := configuredManagerStore(t)
+	network := &dnsTestNetwork{}
+	key := bytes.Repeat([]byte{4}, 32)
+	if err := store.SavePrivateAPIConfig("home-nas", model.PrivateAPIConfiguration{
+		Endpoints: []string{"192.168.71.2:54790"},
+		Key:       base64.RawURLEncoding.EncodeToString(key),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var failLookup sync.Mutex
+	lookupShouldFail := false
+	httpClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		failLookup.Lock()
+		shouldFail := lookupShouldFail
+		failLookup.Unlock()
+		if shouldFail {
+			return nil, model.NewError(model.ErrorUnavailable, "upstream DNS unreachable", true)
+		}
+		var input model.DNSQuery
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := model.DecodeStrict(data, &input); err != nil {
+			t.Fatal(err)
+		}
+		answer := model.DNSAnswer{Name: input.Name, Type: input.Type, Result: "answer", Source: "mdns", Addresses: []string{"192.168.71.20"}}
+		out, _ := json.Marshal(answer)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(out)), Header: make(http.Header)}, nil
+	})}
+	m, err := NewManager(ManagerOptions{
+		DNSHTTPClient: httpClient,
+		Store:         store,
+		Discoverer:    fakeDiscoverer{},
+		Remote: func(string, []Cookie, func([]Cookie) error) (RemoteService, error) {
+			t.Fatal("DNS must not use the FN Connect gateway")
+			return nil, nil
+		},
+		Privileged: network,
+		Bridge:     &fakeBridge{},
+		Probe:      fakeLocalProbe{reachable: true, prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.71.0/24")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.setStatus(model.ClientLocal, "local", "", nil)
+	m.reconcileDNS(t.Context())
+	defer m.stopDNS(context.Background())
+
+	if st := m.Status().DNS; st.State != "ready" || st.LastError != nil {
+		t.Fatalf("initial DNS status = %+v, want ready without error", st)
+	}
+
+	// 1. Privileged daemon restarted / owner changed -> RenewDNS returns
+	//    ErrorFailedPrecondition ("DNS lease is no longer active"). renewDNS
+	//    must immediately reapply the active plan and keep DNS ready.
+	network.mu.Lock()
+	network.renewErr = model.NewError(model.ErrorFailedPrecondition, "DNS lease is no longer active", true)
+	network.mu.Unlock()
+	if !m.renewDNS(t.Context()) {
+		t.Fatalf("expected renewDNS to recover via ApplyDNS, status=%+v", m.Status().DNS)
+	}
+	if st := m.Status().DNS; st.State != "ready" || st.LastError != nil {
+		t.Fatalf("DNS status after inactive-lease reapply = %+v, want ready with nil LastError", st)
+	}
+	network.mu.Lock()
+	appliesAfterRecover := network.applies
+	network.mu.Unlock()
+	if appliesAfterRecover != 2 {
+		t.Fatalf("expected ApplyDNS to be called for recovery (total 2), got %d", appliesAfterRecover)
+	}
+
+	// 2. Transient failure during service restart (both RenewDNS and ApplyDNS
+	//    fail) degrades DNS; once ApplyDNS succeeds again in reconcileDNS,
+	//    status must recover from degraded back to ready and clear LastError.
+	network.mu.Lock()
+	network.applyErr = model.NewError(model.ErrorUnavailable, "privileged service restarting", true)
+	network.mu.Unlock()
+	if m.renewDNS(t.Context()) {
+		t.Fatal("expected renewDNS to return false when recovery ApplyDNS also fails")
+	}
+	if st := m.Status().DNS; st.State != "degraded" || st.LastError == nil {
+		t.Fatalf("expected degraded status on failed recovery, got %+v", st)
+	}
+	network.mu.Lock()
+	network.applyErr = nil
+	network.renewErr = nil
+	network.mu.Unlock()
+	m.reconcileDNS(t.Context())
+	if st := m.Status().DNS; st.State != "ready" || st.LastError != nil {
+		t.Fatalf("reconcileDNS must clear lease-induced degraded state after ApplyDNS succeeds, got %+v", st)
+	}
+
+	// 3. Query-induced degraded state must NOT be masked by a routine
+	//    reconcileDNS ApplyDNS refresh until an actual lookup succeeds.
+	failLookup.Lock()
+	lookupShouldFail = true
+	failLookup.Unlock()
+	q := new(wire.Msg)
+	q.SetQuestion("abc.local.home-nas.fncpn.", wire.TypeA)
+	_, _, _ = (&wire.Client{}).Exchange(q, net.JoinHostPort(network.plan.Address, strconv.Itoa(int(network.plan.Port))))
+	if st := m.Status().DNS; st.State != "degraded" {
+		t.Fatalf("expected query failure to mark DNS degraded, got %+v", st)
+	}
+	m.reconcileDNS(t.Context())
+	if st := m.Status().DNS; st.State != "degraded" {
+		t.Fatalf("reconcileDNS ApplyDNS refresh must preserve query-induced degraded state, got %+v", st)
+	}
+	failLookup.Lock()
+	lookupShouldFail = false
+	failLookup.Unlock()
+	answer, _, err := (&wire.Client{}).Exchange(q, net.JoinHostPort(network.plan.Address, strconv.Itoa(int(network.plan.Port))))
+	if err != nil || len(answer.Answer) != 1 {
+		t.Fatalf("expected DNS lookup to succeed after recovery: %+v %v", answer, err)
+	}
+	if st := m.Status().DNS; st.State != "ready" || st.LastError != nil {
+		t.Fatalf("expected successful lookup to restore ready status, got %+v", st)
 	}
 }

@@ -1052,6 +1052,16 @@ func (m *Manager) handleRelayFailure(ctx context.Context, err error) {
 			err = recoverErr
 		}
 	}
+	if model.AsError(err).Operation == "relay.udp_read" {
+		m.bridge.Stop()
+		if cleanupErr := m.removeNetwork(ctx); cleanupErr != nil {
+			m.logger.Error("clean up network after relay UDP failure", "error", cleanupErr)
+		}
+		_ = m.fail(err)
+		m.logger.Info("client reconnect requested", "reason", "relay_udp_reset", "device_id", config.DeviceID)
+		_ = m.reconnect(ctx, *config)
+		return
+	}
 	if model.AsError(err).Retryable {
 		m.recordMaintenanceError("relay", err)
 		return
@@ -1590,7 +1600,22 @@ func (m *Manager) maintainPrivileged(ctx context.Context) {
 	_ = m.reconnect(ctx, *config)
 }
 
+func (m *Manager) preparePowerResume() {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	m.directRetryAfter = time.Time{}
+	m.tunnelTraffic = tunnelTrafficEvidence{}
+	if m.tunnelHealthFailures < tunnelHealthFailureThreshold-1 {
+		m.tunnelHealthFailures = tunnelHealthFailureThreshold - 1
+	}
+	m.lastNetworkFingerprint = ""
+}
+
 func (m *Manager) maintainHealth(ctx context.Context) {
+	m.maintainHealthWithResume(ctx, false)
+}
+
+func (m *Manager) maintainHealthWithResume(ctx context.Context, powerResumed bool) {
 	m.operation.Lock()
 	defer m.operation.Unlock()
 	if ctx.Err() != nil {
@@ -1691,8 +1716,8 @@ func (m *Manager) maintainHealth(ctx context.Context) {
 				m.statusChanges.Notify()
 			}
 		}
-		if healthErr != nil && status.State == model.ClientRelay && statusErr == nil &&
-			networkStatus.Active && !networkStatus.Degraded && !m.bridge.Connected() {
+		if healthErr != nil && !powerResumed && status.State == model.ClientRelay && status.Path != "cloudflare" &&
+			statusErr == nil && networkStatus.Active && !networkStatus.Degraded && !m.bridge.Connected() {
 			m.recordMaintenanceError("relay", healthErr)
 			return
 		}
@@ -2777,7 +2802,10 @@ func (m *Manager) applyPlan(
 		err = status.LastError
 	}
 	if err != nil {
-		return status, model.WithOperation(err, "network.apply."+plan.Mode)
+		return status, model.WithOperation(
+			model.NormalizeError(err, model.ErrorUnavailable, "client network apply failed", true),
+			"network.apply."+plan.Mode,
+		)
 	}
 	logger.Info("client network applied", "mode", plan.Mode, "interface", status.Interface,
 		"listen_port", status.ListenPort, "mtu", status.MTU)

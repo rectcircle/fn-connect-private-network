@@ -12,8 +12,6 @@ Push-Location $root
 try {
     Invoke-Check 'python' @('scripts/sync-version.py', '--check')
     Invoke-Check 'python' @('scripts/sync-localizations.py', '--check')
-    Invoke-Check 'python' @('scripts/sync-native-localizations.py', '--check')
-    & "$PSScriptRoot/windows/check-localization.ps1"
     & "$PSScriptRoot/windows/test-setup-proxy.ps1"
     & "$PSScriptRoot/windows/test-setup-tools.ps1"
     Invoke-Check 'go' @('test', './...')

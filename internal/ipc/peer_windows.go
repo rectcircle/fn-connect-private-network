@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -18,6 +19,14 @@ import (
 
 const windowsSystemSID = "S-1-5-18"
 const windowsAuthenticatedUsersSID = "S-1-5-11"
+
+var (
+	kernel32DLL                     = windows.NewLazySystemDLL("kernel32.dll")
+	procGetNamedPipeClientSessionId = kernel32DLL.NewProc("GetNamedPipeClientSessionId")
+	advapi32DLL                     = windows.NewLazySystemDLL("advapi32.dll")
+	procImpersonateNamedPipeClient  = advapi32DLL.NewProc("ImpersonateNamedPipeClient")
+	procRevertToSelf                = advapi32DLL.NewProc("RevertToSelf")
+)
 
 func IdentifyPeer(connection net.Conn) (PeerIdentity, error) {
 	pipe, ok := connection.(winio.PipeConn)
@@ -33,6 +42,51 @@ func IdentifyPeer(connection net.Conn) (PeerIdentity, error) {
 		return PeerIdentity{}, fmt.Errorf("identify named pipe client process: %w", err)
 	}
 	return identifyWindowsProcess(pid)
+}
+
+// identifyPipePeerByImpersonation identifies a named pipe client whose process
+// token cannot be opened directly via OpenProcess (for example, a LocalSystem
+// maintenance installer connecting to an unprivileged user client daemon).
+// Windows requires the server to have read at least one byte from the pipe
+// before ImpersonateNamedPipeClient succeeds.
+func identifyPipePeerByImpersonation(connection net.Conn) (PeerIdentity, error) {
+	pipe, ok := connection.(winio.PipeConn)
+	if !ok {
+		return PeerIdentity{}, errors.New("connection is not a Windows named pipe")
+	}
+	handle, err := pipeHandle(pipe)
+	if err != nil {
+		return PeerIdentity{}, err
+	}
+	var pid uint32
+	if err := windows.GetNamedPipeClientProcessId(handle, &pid); err != nil {
+		return PeerIdentity{}, fmt.Errorf("identify named pipe client process: %w", err)
+	}
+	var sessionID uint32
+	if r1, _, callErr := procGetNamedPipeClientSessionId.Call(uintptr(handle), uintptr(unsafe.Pointer(&sessionID))); r1 == 0 {
+		return PeerIdentity{}, fmt.Errorf("read named pipe client session: %w", callErr)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if r1, _, callErr := procImpersonateNamedPipeClient.Call(uintptr(handle)); r1 == 0 {
+		return PeerIdentity{}, fmt.Errorf("impersonate named pipe client: %w", callErr)
+	}
+	defer procRevertToSelf.Call()
+	var token windows.Token
+	if err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY, true, &token); err != nil {
+		return PeerIdentity{}, fmt.Errorf("open impersonated named pipe client token: %w", err)
+	}
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return PeerIdentity{}, fmt.Errorf("read impersonated named pipe client SID: %w", err)
+	}
+	groups, err := token.GetTokenGroups()
+	if err != nil {
+		return PeerIdentity{}, fmt.Errorf("read impersonated named pipe client token groups: %w", err)
+	}
+	authenticated := tokenHasEnabledGroup(groups, windowsAuthenticatedUsersSID)
+	return PeerIdentity{PID: int(pid), SID: user.User.Sid.String(), SessionID: sessionID, Authenticated: authenticated}, nil
 }
 
 func IdentifyServerPeer(connection net.Conn) (PeerIdentity, error) {

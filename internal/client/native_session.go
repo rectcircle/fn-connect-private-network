@@ -19,11 +19,13 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/coder/websocket"
+	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
 )
 
@@ -179,6 +181,7 @@ func submitTwofaCode(
 	login NativeLogin,
 	deviceType string,
 ) (map[string]any, error) {
+	logTwofaChallenge(ctx, challenge, accessToken != "", login.TwofaCode != "", deviceType)
 	if login.TwofaCode == "" || (nativeBool(challenge, "isTwofaEnforced") && !nativeBool(challenge, "isBindTwofaSecret")) {
 		failure := model.NewError(
 			model.ErrorFailedPrecondition,
@@ -835,6 +838,39 @@ func nativeBool(response map[string]any, name string) bool {
 		return value
 	}
 	return false
+}
+
+// logTwofaChallenge records non-sensitive 2FA challenge metadata (field types,
+// boolean flags, and response key names only — never tokens, emails, or codes)
+// to aid diagnosing fnOS 2FA protocol behavior in client.log.
+func logTwofaChallenge(ctx context.Context, challenge map[string]any, hasAccessToken, hasTwofaCode bool, deviceType string) {
+	keys := make([]string, 0, len(challenge))
+	for k := range challenge {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var dataKeys []string
+	if data, ok := challenge["data"].(map[string]any); ok {
+		dataKeys = make([]string, 0, len(data))
+		for k := range data {
+			dataKeys = append(dataKeys, k)
+		}
+		slices.Sort(dataKeys)
+	}
+	logging.FromContext(ctx, nil).Info("fnOS two-factor challenge received",
+		"device_type", deviceType,
+		"result", nativeString(challenge, "result"),
+		"is_twofa_enforced_raw", fmt.Sprintf("%T:%v", challenge["isTwofaEnforced"], challenge["isTwofaEnforced"]),
+		"is_bind_twofa_secret_raw", fmt.Sprintf("%T:%v", challenge["isBindTwofaSecret"], challenge["isBindTwofaSecret"]),
+		"is_trusted_device_raw", fmt.Sprintf("%T:%v", challenge["isTrustedDevice"], challenge["isTrustedDevice"]),
+		"is_twofa_enforced", nativeBool(challenge, "isTwofaEnforced"),
+		"is_bind_twofa_secret", nativeBool(challenge, "isBindTwofaSecret"),
+		"is_trusted_device", nativeBool(challenge, "isTrustedDevice"),
+		"has_access_token", hasAccessToken,
+		"has_twofa_code", hasTwofaCode,
+		"challenge_keys", strings.Join(keys, ","),
+		"data_keys", strings.Join(dataKeys, ","),
+	)
 }
 
 func nativeAuthenticationError(message string, response map[string]any) error {

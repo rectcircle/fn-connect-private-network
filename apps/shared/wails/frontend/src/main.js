@@ -2,12 +2,12 @@ import {openNativeSettings} from './settings.js';
 import './style.css';
 import {fallbackSymbols} from './icons.js';
 import translations from './en.json';
-import {Ready,Call,Info,OpenSettings,SetAutoStart,UpdateTray,OpenAdmin,OpenNAS,OpenLogs,Copy,Quit} from '../wailsjs/go/main/App';
+import {Ready,Call,Info,OpenSettings,SetAutoStart,UpdateTray,OpenAdmin,OpenNAS,OpenExternal,OpenLogs,Copy,Quit} from '../wailsjs/go/main/App';
 import {EventsOn,WindowShow,WindowGetSize,WindowSetSize} from '../wailsjs/runtime/runtime';
-import {normalizeFNID,presentation,describeFailure,directReasons,factorMessages} from './presentation.js';
+import {normalizeFNID,fnOSWebLoginURL,presentation,describeFailure,directReasons,factorMessages} from './presentation.js';
 
 const $=id=>document.getElementById(id);
-let language='zh', diagnostics={}, busy=false, editing=false, challenge=false, accessRequired=false, requestId='', operationError=null, autoStart=false, refreshInFlight=false, probeGeneration=0, currentPane='', symbols={};
+let language='zh', diagnostics={}, busy=false, editing=false, challenge=false, accessRequired=false, twofaSetupURL='', requestId='', operationError=null, autoStart=false, refreshInFlight=false, probeGeneration=0, currentPane='', symbols={};
 const L=(key,...args)=>(language==='en'?(translations[key]||key):key).replace(/\{(\d+)\}/g,(m,i)=>args[i]??m);
 const set=(id,text)=>{const element=$(id);(element.querySelector('.button-label')||element).textContent=text;};
 function applyIcons(){document.querySelectorAll('[data-symbol]').forEach(image=>{const source=symbols[image.dataset.symbol];if(source&&image.getAttribute('src')!==source)image.src=source;});}
@@ -23,7 +23,7 @@ function render() {
  document.querySelectorAll('.credentials').forEach(row=>{row.hidden=challenge;row.querySelector('input').required=!challenge;});
  show('access-row',accessRequired&&!challenge);$('access').required=accessRequired&&!challenge;
  show('otp-row',challenge);$('otp').required=challenge;
- show('back',challenge);show('return',!!diagnostics.fnId&&!challenge);show('spinner',busy||status.localNetworkWaiting);
+ show('back',challenge);show('return',!!diagnostics.fnId&&!challenge);show('twofa-setup-guide',setup&&!!twofaSetupURL);set('twofa-setup-url',twofaSetupURL);show('spinner',busy||status.localNetworkWaiting);
  document.querySelector('body>main').querySelectorAll('button,input').forEach(el=>{el.disabled=busy;});$('quit').disabled=false;$('settings').disabled=false;
  if(status.localNetworkWaiting){$('primary').disabled=false;$('login-form').querySelector('button[type=submit]').disabled=false;}
  set('submit-login',L(status.localNetworkWaiting?'继续远程连接':'登录并连接'));
@@ -56,21 +56,22 @@ async function perform(task) {
 }
 async function cancelAuthorization(){ const previous=requestId;requestId='';if(previous){try{await call('authorization-cancel',{requestId:previous});}catch(error){operationError=error;render();}} }
 function clearSecrets(){for(const id of ['password','access','otp'])$(id).value='';$('trust').checked=false;}
-async function login(change=false){await cancelAuthorization();editing=true;challenge=false;accessRequired=false;operationError=null;set('notice','');clearSecrets();$('fnid').value=change?'':diagnostics.fnId||'';$('username').value=change?'':diagnostics.username||'';set('login-error','');render();WindowShow();$(change?'fnid':'password').focus();}
+async function login(change=false){await cancelAuthorization();editing=true;challenge=false;accessRequired=false;twofaSetupURL='';operationError=null;set('notice','');clearSecrets();$('fnid').value=change?'':diagnostics.fnId||'';$('username').value=change?'':diagnostics.username||'';set('login-error','');render();WindowShow();$(change?'fnid':'password').focus();}
 async function primary(){if(busy)return;if(diagnostics.status?.localNetworkWaiting)return perform(()=>call('continue-remote'));if(connected().needsLogin||!diagnostics.fnId)return login();return perform(()=>call(connected().connected?'disconnect':'connect'));}
 $('login-form').addEventListener('submit',async event=>{
  event.preventDefault();if(busy)return;
  if(diagnostics.status?.localNetworkWaiting){await perform(()=>call('continue-remote'));return;}
- const fnId=normalizeFNID(value('fnid'));if(!fnId){set('login-error',L('FN Connect ID 格式不正确'));return;}
- busy=true;operationError=null;set('notice','');set('login-error','');render();
+ const fnId=normalizeFNID(value('fnid'));if(!fnId){twofaSetupURL='';set('login-error',L('FN Connect ID 格式不正确'));render();return;}
+ busy=true;operationError=null;twofaSetupURL='';set('notice','');set('login-error','');render();
  try {
   if(!requestId){const result=await call('authorization-begin',{fnId});if(!result.requestId)throw {code:'PROTOCOL_ERROR',message:L('授权请求无效')};requestId=result.requestId;}
   await call('authorize-native',{requestId,fnId,username:value('username').trim(),password:value('password'),...(value('access')?{accessCode:value('access')}:{}),...(value('otp')?{twofaCode:value('otp').trim()}:{}),...($('trust').checked?{trustDevice:true}:{})});
-  requestId='';editing=false;challenge=false;accessRequired=false;operationError=null;set('notice','');set('login-error','');clearSecrets();
+  requestId='';editing=false;challenge=false;accessRequired=false;twofaSetupURL='';operationError=null;set('notice','');set('login-error','');clearSecrets();
  } catch(error) {
   if(error.remoteCode?.startsWith('ACCESS_CODE_')){accessRequired=true;challenge=false;}
   if(['TWO_FACTOR_REQUIRED','TWO_FACTOR_CODE_INVALID'].includes(error.remoteCode)){challenge=true;accessRequired=false;$('access').value='';$('otp').value='';}
-  if(error.remoteCode==='TWO_FACTOR_SETUP_REQUIRED'){challenge=false;accessRequired=false;}
+  if(error.remoteCode==='TWO_FACTOR_SETUP_REQUIRED'){challenge=false;accessRequired=false;twofaSetupURL=fnOSWebLoginURL(fnId,diagnostics);}
+  else{twofaSetupURL='';}
   editing=true;set('login-error',describeFailure(error,L));
  } finally {busy=false;render();await refresh();if(challenge)$('otp').focus();}
 });
@@ -81,8 +82,9 @@ $('fnid').addEventListener('blur',async()=>{
 $('settings').onclick=()=>OpenSettings();
 $('primary').onclick=primary;$('retry').onclick=()=>perform(()=>call('retry'));
 $('change').onclick=()=>login(true);$('relogin').onclick=()=>login();
-$('back').onclick=()=>{challenge=false;$('otp').value='';$('trust').checked=false;set('login-error','');render();$('password').focus();};
-$('return').onclick=async()=>{await cancelAuthorization();editing=false;challenge=false;accessRequired=false;clearSecrets();set('login-error','');set('notice','');operationError=null;render();};
+$('back').onclick=()=>{challenge=false;twofaSetupURL='';$('otp').value='';$('trust').checked=false;set('login-error','');render();$('password').focus();};
+$('return').onclick=async()=>{await cancelAuthorization();editing=false;challenge=false;accessRequired=false;twofaSetupURL='';clearSecrets();set('login-error','');set('notice','');operationError=null;render();};
+$('open-twofa-setup').onclick=()=>{if(twofaSetupURL)perform(()=>OpenExternal(twofaSetupURL));};
 $('admin').onclick=()=>perform(async()=>{const reply=await OpenAdmin();if(reply.error){if(reply.error.code==='AUTH_REQUIRED'||factorMessages[reply.error.remoteCode]){await login();throw {...reply.error,message:L('管理后台登录已过期')+' — '+L('请重新登录 FnCPN。当前隧道连接不受影响。')};}throw reply.error;}});
 $('open-nas').onclick=()=>perform(()=>OpenNAS(diagnostics.nasAddress));
 $('copy-dns').onclick=()=>Copy(diagnostics.status?.dns?.suffix||'');

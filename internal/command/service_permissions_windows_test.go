@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -82,18 +83,54 @@ func TestPrivilegedCleanupRejectsUserOwnedJournalBeforeRecovery(t *testing.T) {
 	}
 }
 
-// Elevated runners may create directories owned by Administrators. Explicitly
-// use the account SID so these tests exercise an untrusted user-owned tree.
+// Elevated runners may create directories owned by Administrators, while
+// LocalSystem runners have S-1-5-18 as their token user SID. Assign a genuine
+// untrusted owner SID so these tests always exercise the untrusted-owner refusal.
 func setTestDirectoryUserOwner(t *testing.T, path string) {
 	t.Helper()
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		t.Fatal(err)
 	}
+	ownerSID := user.User.Sid
+	if ownerSID.String() == "S-1-5-18" || ownerSID.String() == "S-1-5-32-544" {
+		if err := enableTestPrivilege("SeRestorePrivilege"); err != nil {
+			t.Skipf("cannot enable SeRestorePrivilege to assign untrusted owner under %s: %v", ownerSID.String(), err)
+		}
+		usersSID, err := windows.StringToSid("S-1-5-32-545")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerSID = usersSID
+	}
 	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION, user.User.Sid, nil, nil, nil); err != nil {
+		windows.OWNER_SECURITY_INFORMATION, ownerSID, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func enableTestPrivilege(name string) error {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
+		return err
+	}
+	defer token.Close()
+	name16, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
+	var luid windows.LUID
+	if err := windows.LookupPrivilegeValue(nil, name16, &luid); err != nil {
+		return err
+	}
+	privileges := windows.Tokenprivileges{
+		PrivilegeCount: 1,
+		Privileges: [1]windows.LUIDAndAttributes{{
+			Luid:       luid,
+			Attributes: windows.SE_PRIVILEGE_ENABLED,
+		}},
+	}
+	return windows.AdjustTokenPrivileges(token, false, &privileges, uint32(unsafe.Sizeof(privileges)), nil, nil)
 }
 
 func TestSecurePrivilegedDirectoryRejectsReparsePoint(t *testing.T) {

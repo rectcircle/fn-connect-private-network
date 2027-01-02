@@ -58,6 +58,7 @@ struct Index {
   @State otp: string = '';
   @State trust: boolean = false;
   @State privacyAccepted: boolean = false;
+  @State twofaSetupURL: string = '';
   @State adminURL: string = '';
   @State settingsPage: string = '';
   @State settingsForward: boolean = true;
@@ -133,7 +134,20 @@ struct Index {
   }
   private closeMenu(): void { this.setMenu(false); }
   private clearLoginSecrets(): void {
-    this.password = ''; this.accessCode = ''; this.otp = ''; this.trust = false; this.challenge = false;
+    this.password = ''; this.accessCode = ''; this.otp = ''; this.trust = false; this.challenge = false; this.twofaSetupURL = '';
+  }
+  private normalizeFnId(raw: string): string {
+    let candidate = raw.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+    if (candidate.startsWith('fnos.net/')) { candidate = candidate.slice('fnos.net/'.length).split('/')[0] ?? ''; }
+    else if (candidate.endsWith('.fnos.net')) { candidate = candidate.slice(0, -'.fnos.net'.length); }
+    return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(candidate) ? candidate : '';
+  }
+  private fnOSWebLoginURL(rawFnId: string): string {
+    const id = this.normalizeFnId(rawFnId) || this.normalizeFnId(this.report?.fnId ?? '');
+    if (id) { return 'https://' + id + '.fnos.net/login'; }
+    const ip = this.nasAddress.trim();
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(ip)) { return 'http://' + ip + ':5666/login'; }
+    return '';
   }
   private async enterLogin(change: boolean): Promise<void> {
     if (this.busy) { return; }
@@ -289,7 +303,7 @@ struct Index {
     if (this.busy || !this.fnId.trim() || (!this.challenge && (!this.username || !this.password))) { return; }
     if (!this.privacyAccepted) { this.message = tr('请先阅读并同意隐私政策。'); return; }
     this.getUIContext().getFocusController().clearFocus();
-    this.busy = true; this.message = ''; this.sessionGeneration++;
+    this.busy = true; this.message = ''; this.twofaSetupURL = ''; this.sessionGeneration++;
     const password = this.password; const accessCode = this.accessCode; const otp = this.otp;
     try {
       this.password = ''; this.accessCode = ''; this.otp = '';
@@ -300,6 +314,7 @@ struct Index {
       this.message = (error as Error).message || String(error);
       const failure = error as ClientError;
       this.challenge = ['ACCESS_CODE_INVALID','ACCESS_CODE_REQUIRED','ACCESS_CODE_RATE_LIMITED','TWO_FACTOR_REQUIRED','TWO_FACTOR_SETUP_REQUIRED','TWO_FACTOR_CODE_INVALID'].includes(failure.failure?.remoteCode ?? '');
+      this.twofaSetupURL = failure.failure?.remoteCode === 'TWO_FACTOR_SETUP_REQUIRED' ? this.fnOSWebLoginURL(this.fnId) : '';
       this.otp = '';
       this.loginPage = true; this.initialized = true;
       if (!this.challenge) { this.password = password; this.accessCode = accessCode; }
@@ -556,6 +571,14 @@ struct Index {
       }.width('100%')
       if (vpnUnavailable(this.uiDebug)) { Text(tr(vpnUnavailable(this.uiDebug))).fontColor($r('app.color.danger')).width('100%') }
       if (this.message) { Text(this.message).fontSize(13).fontColor($r('app.color.danger')).width('100%').textAlign(TextAlign.Start) }
+      if (this.twofaSetupURL) {
+        Column({ space: 6 }) {
+          Text(this.twofaSetupURL).fontSize(12).fontColor($r('app.color.secondary')).width('100%').textAlign(TextAlign.Start)
+          this.secondaryAction('打开 fnOS 登录页', undefined, () => {
+            this.openBrowser(this.twofaSetupURL).catch((error: Error) => { this.message = (error as Error).message || String(error); });
+          })
+        }.width('100%')
+      }
       Button(this.busy ? tr('正在登录…') : tr('登录并连接')).type(ButtonType.Normal).height(this.controlHeight()).focusBox({ margin: LengthMetrics.vp(3), strokeWidth: LengthMetrics.vp(2), strokeColor: ColorMetrics.resourceColor($r('app.color.primary')) }).borderRadius(BUTTON_RADIUS).backgroundColor($r('app.color.primary')).fontColor($r('app.color.on_primary')).width('100%')
         .enabled(!this.busy && this.privacyAccepted && !vpnUnavailable(this.uiDebug) && this.fnId.trim().length > 0 && (this.challenge || (this.username.length > 0 && this.password.length > 0))).onClick(() => { this.login(); })
     }.width('100%').constraintSize({ maxWidth: this.tv ? 640 : 480 })

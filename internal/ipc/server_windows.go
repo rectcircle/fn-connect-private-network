@@ -16,6 +16,7 @@ import (
 	"github.com/rectcircle/fn-connect-private-network/internal/logging"
 	"github.com/rectcircle/fn-connect-private-network/internal/model"
 	"github.com/rectcircle/fn-connect-private-network/internal/version"
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -142,26 +143,48 @@ func (s Server) Serve(ctx context.Context) error {
 				_ = result.connection.Close()
 				continue
 			}
-			identity, err := IdentifyPeer(result.connection)
-			if err != nil {
-				_ = result.connection.Close()
-				logger.Error("identify IPC named pipe peer", "error", err)
-				continue
-			}
-			if !pipeACLAllowsSID(s.PipeSecurityDescriptor, identity.SID, identity.Authenticated) ||
-				(s.PeerSID != "" && identity.SID != s.PeerSID) {
-				_ = result.connection.Close()
-				logger.Error("reject IPC named pipe peer outside configured ACL identity", "peer_sid", identity.SID)
-				continue
-			}
-			go s.handleConnection(ctx, result.connection, identity, logger)
+			go s.handleConnection(ctx, result.connection, logger)
 		}
 	}
 }
 
-func (s Server) handleConnection(parent context.Context, connection net.Conn, identity PeerIdentity, logger *slog.Logger) {
+func (s Server) handleConnection(parent context.Context, connection net.Conn, logger *slog.Logger) {
 	defer connection.Close()
 	_ = connection.SetDeadline(time.Now().Add(defaultHandlerTimeout))
+	var (
+		identity   PeerIdentity
+		payload    []byte
+		payloadSet bool
+	)
+	var err error
+	identity, err = IdentifyPeer(connection)
+	if err != nil {
+		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			logger.Error("identify IPC named pipe peer", "error", err)
+			return
+		}
+		// Unprivileged servers cannot OpenProcess a more-privileged peer (such as
+		// a LocalSystem maintenance installer). Windows requires reading at least
+		// one byte from the pipe before ImpersonateNamedPipeClient succeeds. Read
+		// the bounded request frame without decoding or dispatching, then verify
+		// the impersonated peer identity against both the pipe ACL and Authorize.
+		payload, err = ReadFrame(connection)
+		if err != nil {
+			s.writeFailure(connection, "", normalizeRequestFailure(err), logger)
+			return
+		}
+		payloadSet = true
+		identity, err = identifyPipePeerByImpersonation(connection)
+		if err != nil {
+			logger.Error("identify IPC named pipe peer", "error", err)
+			return
+		}
+	}
+	if !pipeACLAllowsSID(s.PipeSecurityDescriptor, identity.SID, identity.Authenticated) ||
+		(s.PeerSID != "" && identity.SID != s.PeerSID) {
+		logger.Error("reject IPC named pipe peer outside configured ACL identity", "peer_sid", identity.SID)
+		return
+	}
 	if s.Authorize != nil {
 		if err := s.Authorize(parent, identity); err != nil {
 			s.writeFailure(connection, "", err, logger)
@@ -169,10 +192,12 @@ func (s Server) handleConnection(parent context.Context, connection net.Conn, id
 		}
 		parent = WithPeerIdentity(parent, identity)
 	}
-	payload, err := ReadFrame(connection)
-	if err != nil {
-		s.writeFailure(connection, "", normalizeRequestFailure(err), logger)
-		return
+	if !payloadSet {
+		payload, err = ReadFrame(connection)
+		if err != nil {
+			s.writeFailure(connection, "", normalizeRequestFailure(err), logger)
+			return
+		}
 	}
 	if s.handleMaintenance(connection, payload) {
 		return

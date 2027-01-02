@@ -24,9 +24,11 @@ type ClientEngine struct {
 	network        *NetworkConfigurator
 	logger         *slog.Logger
 	interfaceName  string
-	ownerSID       string
-	ownerSession   uint32
-	degraded       bool
+	ownerSID           string
+	ownerSession       uint32
+	lastConsoleSID     string
+	lastConsoleSession uint32
+	degraded           bool
 	powerResumes   atomic.Uint64
 	notify         func()
 	once           sync.Once
@@ -259,11 +261,18 @@ func (e *ClientEngine) reconcileConsoleOwnerWith(identity func() (uint32, string
 	// section. Otherwise a console switch can race with a successful Apply from
 	// the new owner and let a stale check remove the new owner's healthy tunnel.
 	e.mu.Lock()
+	console, consoleSID := identity()
 	if e.interfaceName == "" {
+		changed := consoleSID != "" && (console != e.lastConsoleSession || consoleSID != e.lastConsoleSID)
+		e.lastConsoleSession, e.lastConsoleSID = console, consoleSID
+		notify := e.notify
 		e.mu.Unlock()
+		if changed && notify != nil {
+			notify()
+		}
 		return
 	}
-	console, consoleSID := identity()
+	e.lastConsoleSession, e.lastConsoleSID = console, consoleSID
 	if sameConsoleOwner(e.ownerSID, e.ownerSession, consoleSID, console) {
 		e.mu.Unlock()
 		return

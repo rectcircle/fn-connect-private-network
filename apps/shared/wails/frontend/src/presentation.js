@@ -5,6 +5,13 @@ export function normalizeFNID(input) {
  catch { if(candidate.endsWith('.fnos.net'))candidate=candidate.slice(0,-9); }
  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(candidate)?candidate:null;
 }
+export function fnOSWebLoginURL(rawFNID, diagnostics={}) {
+ const id=normalizeFNID(rawFNID||'')||normalizeFNID(diagnostics?.fnId||'');
+ if(id)return 'https://'+id+'.fnos.net/login';
+ const ip=(diagnostics?.nasAddress||'').trim();
+ if(!ip)return '';
+ return 'http://'+(ip.includes(':')?`[${ip}]`:ip)+':5666/login';
+}
 export const factorMessages={ACCESS_CODE_REQUIRED:'该 NAS 开启了访问码，请输入访问码',ACCESS_CODE_INVALID:'访问码不正确，请重试',ACCESS_CODE_RATE_LIMITED:'访问码尝试次数过多，请稍后重试',TWO_FACTOR_REQUIRED:'该账号需要两步验证，请输入 OTP',TWO_FACTOR_CODE_INVALID:'OTP 不正确，请重试',TWO_FACTOR_SETUP_REQUIRED:'该账号要求两步验证，请先在 fnOS 网页端完成绑定'};
 export function presentation(status={}, L=identity) {
  const state=status.state||'UNCONFIGURED',error=status.lastError||{},op=error.operation||'';

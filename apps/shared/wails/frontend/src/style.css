@@ -67,6 +67,8 @@ pre { font: 11px ui-monospace, SFMono-Regular, monospace; white-space: pre-wrap;
 footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 32px; margin-top: 16px; }
 footer > div { display: flex; align-items: center; gap: 10px; }
 #login-error, #notice { color: light-dark(#bf2626, #ff8585); white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 0; }
+#twofa-setup-guide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+#twofa-setup-url { font: 11px ui-monospace, SFMono-Regular, monospace; color: light-dark(#666, #aaa); overflow-wrap: anywhere; user-select: text; }
 #notice:empty, #login-error:empty { display: none; }
 #spinner { width: 16px; display: inline-block; animation: spin 1s linear infinite; font-size: 20px; }
 @keyframes spin { to { transform: rotate(360deg); } }

@@ -45,6 +45,8 @@ type Service struct {
 	cfLaunch            atomic.Pointer[cloudflareLaunch]
 	cfCooldown          atomic.Int64
 	cfLastTest          atomic.Pointer[CloudflareOptimization]
+	cfUnreadyTimeout    time.Duration
+	cfPollInterval      time.Duration
 	configChanges       *notify.Change
 	adminChanges        *notify.Change
 }
